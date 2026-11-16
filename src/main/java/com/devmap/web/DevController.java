@@ -1,6 +1,7 @@
 package com.devmap.web;
 
 import com.devmap.agent.AgentService;
+import com.devmap.orchestration.Orchestrator;
 import com.devmap.sync.SyncService;
 import com.devmap.rule.QualityGate;
 import com.devmap.ticket.Task;
@@ -39,8 +40,10 @@ public class DevController {
   private final TaskService tasks;
   private final SyncService sync;
   private final AgentService agents;
+  private final Orchestrator orchestrator;
 
-  public DevController(TicketGitService dev, TaskService tasks, SyncService sync, AgentService agents) {
+  public DevController(TicketGitService dev, TaskService tasks, SyncService sync, AgentService agents, Orchestrator orchestrator) {
+    this.orchestrator = orchestrator;
     this.dev = dev;
     this.tasks = tasks;
     this.sync = sync;
@@ -102,7 +105,7 @@ public class DevController {
 
   @PostMapping("/dev/push")
   public TicketGitService.View push(@PathVariable String project, @PathVariable String id) {
-    return dev.confirmPush(project, id, Actor.PMO);
+    return orchestrator.confirmPush(project, id);
   }
 
   /** FR-55: what the handoff will commit and push, for the confirmation card. */

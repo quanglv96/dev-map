@@ -542,6 +542,10 @@ public class Orchestrator {
    */
   private void verifyAgain(String project, String id) {
     tasks.transition(project, id, TaskStatus.VERIFY.code(), Actor.DEVMAP);
+    gateThenVerify(project, id);
+  }
+
+  private void gateThenVerify(String project, String id) {
     boolean passed;
     try {
       passed = dev.gate(project, id, Actor.DEVMAP).stream().allMatch(r -> r.passed());
@@ -549,13 +553,52 @@ public class Orchestrator {
       passed = false;
       tasks.note(project, id, Actor.DEVMAP, "Không chạy được quality gate sau khi PMO sửa code: " + e.getMessage());
     }
-    agents.card(project, id, Card.notice("important", "PMO sửa code khi đang chờ duyệt kết quả: " + (passed
+    agents.card(project, id, Card.notice("important", "Code đổi khi đang chờ duyệt kết quả: " + (passed
         ? "quality gate đạt, SA kiểm chứng lại trước khi duyệt." : "quality gate không đạt, trả về Dev sửa.")));
     if (passed) {
       agents.verify(project, id);
     } else {
       tasks.transition(project, id, TaskStatus.IMPLEMENT.code(), Actor.DEVMAP);
       agents.implement(project, id);
+    }
+  }
+
+  /**
+   * "Đồng ý push" (FR-125, group G). The base branch moved since verification (AC-60) → no push: pull it, gate and SA verify again,
+   * then the PMO approves again. Otherwise push repo by repo (AC-61): a partial push keeps WAIT_CONFIRM and push_state, a retry
+   * pushes only what is left; a rejected push (remote moved) goes back to Dev to rebase; network or permission errors wait for
+   * the PMO's retry, never an automatic one.
+   */
+  public TicketGitService.View confirmPush(String project, String id) {
+    if (tasks.detail(project, id).task().status() == TaskStatus.WAIT_CONFIRM) {
+      List<String> moved = dev.baseMoved(project, id);
+      if (!moved.isEmpty()) {
+        tasks.transition(project, id, TaskStatus.VERIFY.code(), Actor.DEVMAP);
+        agents.card(project, id, Card.notice("important", "Nhánh nền có thay đổi mới ở " + moved + ", đang kiểm chứng lại; chưa push."));
+        try {
+          dev.start(project, id, Actor.DEVMAP);
+        } catch (RuntimeException e) {
+          tasks.transition(project, id, TaskStatus.IMPLEMENT.code(), Actor.DEVMAP);
+          tasks.block(project, id, "base_conflict", "Pull nhánh nền xung đột: " + e.getMessage());
+          agents.card(project, id, Card.notice("important", "Pull nhánh nền bị xung đột: " + e.getMessage()
+              + "\n\nXem file xung đột, để Dev thử lại hoặc tự xử lý."));
+          return dev.view(project, id);
+        }
+        gateThenVerify(project, id);
+        return dev.view(project, id);
+      }
+    }
+    try {
+      return dev.confirmPush(project, id, Actor.PMO);
+    } catch (TicketGitService.PushFailed e) {
+      if (e.rejected()) {
+        tasks.transition(project, id, TaskStatus.IMPLEMENT.code(), Actor.DEVMAP);
+        agents.card(project, id, Card.notice("important", e.getMessage() + "\n\nPush bị từ chối: Dev rebase rồi kiểm chứng lại."));
+        agents.implement(project, id);
+        return dev.view(project, id);
+      }
+      agents.card(project, id, Card.notice("important", e.getMessage() + "\n\nBấm \"Thử lại repo lỗi\" khi mạng/quyền đã ổn."));
+      throw e;
     }
   }
 

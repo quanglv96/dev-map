@@ -16,7 +16,9 @@ public record RoomConfig(
     List<String> devKeywords,
     List<String> bugKeywords,
     List<String> changeKeywords,
-    List<String> sensitiveModules) {
+    List<String> sensitiveModules,
+    Integer maxSelfFix,
+    List<Integer> agentRetrySeconds) {
 
   /** FR-72 (2): business, analysis, root cause → SA. */
   public static final List<String> SA_WORDS = List.of("nghiệp vụ", "quy tắc", "business", "rule", "phân tích", "nguyên nhân",
@@ -44,28 +46,37 @@ public record RoomConfig(
     bugKeywords = bugKeywords == null || bugKeywords.isEmpty() ? BUG_WORDS : List.copyOf(bugKeywords);
     changeKeywords = changeKeywords == null || changeKeywords.isEmpty() ? CHANGE_WORDS : List.copyOf(changeKeywords);
     sensitiveModules = sensitiveModules == null ? List.of() : List.copyOf(sensitiveModules);
+    maxSelfFix = maxSelfFix == null || maxSelfFix < 1 ? 3 : maxSelfFix;
+    agentRetrySeconds = agentRetrySeconds == null ? List.of(60, 300) : List.copyOf(agentRetrySeconds);
   }
 
-  public static final RoomConfig DEFAULT = new RoomConfig(null, null, null, null, null, null, null, null, null, null);
+  public static final RoomConfig DEFAULT = new RoomConfig(null, null, null, null, null, null, null, null, null, null, null, null);
 
   public RoomConfig withSkipReapproval(boolean v) {
     return new RoomConfig(devCanProposeBeforeApproval, v, maxRounds, maxAutoSessionsPerHour, safeStopSeconds, saKeywords,
-        devKeywords, bugKeywords, changeKeywords, sensitiveModules);
+        devKeywords, bugKeywords, changeKeywords, sensitiveModules, maxSelfFix, agentRetrySeconds);
   }
 
   public RoomConfig withSafeStopSeconds(int s) {
     return new RoomConfig(devCanProposeBeforeApproval, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, s,
-        saKeywords, devKeywords, bugKeywords, changeKeywords, sensitiveModules);
+        saKeywords, devKeywords, bugKeywords, changeKeywords, sensitiveModules, maxSelfFix, agentRetrySeconds);
   }
 
   /** FR-103: modules whose ticket is at least DEEP (for example payment, auth). */
   public RoomConfig withSensitiveModules(List<String> modules) {
     return new RoomConfig(devCanProposeBeforeApproval, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, safeStopSeconds,
-        saKeywords, devKeywords, bugKeywords, changeKeywords, modules);
+        saKeywords, devKeywords, bugKeywords, changeKeywords, modules, maxSelfFix,
+        agentRetrySeconds);
+  }
+
+  /** FR-107 limit and AC-57 retry delays (tests use 0 to retry at once). */
+  public RoomConfig withSelfFix(int max, List<Integer> retrySeconds) {
+    return new RoomConfig(devCanProposeBeforeApproval, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, safeStopSeconds,
+        saKeywords, devKeywords, bugKeywords, changeKeywords, sensitiveModules, max, retrySeconds);
   }
 
   public RoomConfig withDevCanPropose(boolean v) {
     return new RoomConfig(v, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, safeStopSeconds, saKeywords,
-        devKeywords, bugKeywords, changeKeywords, sensitiveModules);
+        devKeywords, bugKeywords, changeKeywords, sensitiveModules, maxSelfFix, agentRetrySeconds);
   }
 }

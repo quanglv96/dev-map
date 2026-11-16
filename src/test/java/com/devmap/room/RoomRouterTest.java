@@ -55,7 +55,7 @@ class RoomRouterTest {
   @Test
   void keywordsAreConfigurableAndMatchWholeWords() {
     assertThat(RoomRouter.hits("latest build", List.of("test"))).isZero();
-    RoomConfig custom = new RoomConfig(null, null, null, null, null, List.of("đối soát"), List.of("deploy"), null, null, null);
+    RoomConfig custom = new RoomConfig(null, null, null, null, null, List.of("đối soát"), List.of("deploy"), null, null, null, null, null);
     assertThat(only(router.route("đối soát ra sao", TaskStatus.ANALYSIS, custom)).role()).isEqualTo("SA");
     assertThat(only(router.route("deploy lại staging", TaskStatus.IMPLEMENT, custom)).role()).isEqualTo("DEV");
   }

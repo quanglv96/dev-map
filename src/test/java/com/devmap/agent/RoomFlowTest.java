@@ -122,10 +122,15 @@ class RoomFlowTest {
   static final class FakeAgent implements AgentProvider {
     final List<Call> calls = new ArrayList<>();
     final Deque<Function<Call, String>> scripts = new ArrayDeque<>();
+    int failures;
 
     @Override
     public Result run(Call call, java.util.function.Consumer<Event> sink) {
       calls.add(call);
+      if (failures > 0) {
+        failures--;
+        return new Result(false, "API Error: 529 overloaded", Usage.ZERO);
+      }
       return new Result(true, scripts.isEmpty() ? "ok" : scripts.poll().apply(call), new Usage(100, 20, 300, 50, 0.01));
     }
   }
@@ -399,7 +404,7 @@ class RoomFlowTest {
     // hourly cap: 2 automatic sessions per hour, the third event waits and the ticket pauses for the PMO
     String other = tasks.create("shop", "MAINT", "R-36B", "trần", "x").task().id();
     put(other, "implement");
-    config(new RoomConfig(null, null, null, 2, null, null, null, null, null, null));
+    config(new RoomConfig(null, null, null, 2, null, null, null, null, null, null, null, null));
     int before = fake.calls.size();
     for (int i = 0; i < 3; i++) {
       sync.enqueue("shop", other, Kind.PMO_CODE_CHANGE, Map.of("text", "commit " + i), null, 0);
@@ -620,8 +625,11 @@ class RoomFlowTest {
     assertThat(flags(old).fileOverlap()).containsExactly(id);
     assertThat(cards(id)).anySatisfy(c -> assertThat(c.options()).containsExactly("priority:" + id, "priority:" + old));
 
-    room.priority("shop", id, old);
-    assertThat(flags(id).syncPaused()).isTrue();
+    room.priority("shop", id, old); // CR-04: the ticket put second waits for the first and an implementing one is paused safely
+    assertThat(status(id)).isEqualTo(TaskStatus.PAUSED);
+    assertThat(flags(id).dependsOn()).containsExactly(old);
+    assertThat(flags(id).fileOverlap()).isEmpty();
+    assertThat(flags(old).fileOverlap()).isEmpty();
     assertThat(flags(old).syncPaused()).isFalse();
   }
 
@@ -935,5 +943,201 @@ class RoomFlowTest {
     assertThat(history(id)).contains("wait_confirm → verify", "Chạy quality gate: đạt");
     assertThat(dev.view("shop", id).repos().get(0).gatePassed()).isTrue(); // push would send the PMO's commit
     assertThat(cards(id)).anySatisfy(c -> assertThat(c.text()).contains("SA kiểm chứng lại trước khi duyệt"));
+  }
+
+  // ---------------------------------------------------------------- CR-04 step 2: blocking flags, group G (AC-56 → AC-61)
+
+  /** The unit-test step of the quality gate runs this shell command (cmd /c on Windows, sh -c elsewhere). */
+  void unitTest(String command) {
+    RuleService rules = new RuleService(projects, new RuleRepository(), new QualityGate());
+    Rules def = rules.projectDefault("shop");
+    rules.saveDefault("shop", new Rules("maven", def.git(), new Rules.Quality(false, true, List.of("git status"), true, command,
+        false, "", 2), def.scope()));
+  }
+
+  /** WAIT_CONFIRM with a committed, gated and verified change on order-service. */
+  String waitingForPush(String code) throws Exception {
+    String id = implementing(code);
+    devWrote(id, Map.of(CODE + "Refund.java", "package com.shop.order.service;\n\nclass Refund {\n}\n"), true);
+    dev.gate("shop", id, Actor.DEV);
+    tasks.transition("shop", id, "verify", Actor.DEV);
+    tasks.transition("shop", id, "wait_confirm", Actor.SA);
+    return id;
+  }
+
+  /** AC-56 / FR-107: the 4th failed self-check (limit 3) raises needs_pmo, the ticket stays in IMPLEMENT and shows in "Cần bạn". */
+  @Test
+  void selfFixFailsThreeTimesThenNeedsPmo() throws Exception {
+    String id = implementing("R-56");
+    unitTest("echo FAILED RefundTest expected 50 but was 100 && exit 1");
+    for (int i = 1; i <= 3; i++) {
+      dev.gate("shop", id, Actor.DEV);
+      assertThat(flags(id).needsPmo()).isNull();
+      assertThat(tasks.detail("shop", id).task().selfFixAttempts()).isEqualTo(i);
+    }
+    dev.gate("shop", id, Actor.DEV);
+    assertThat(flags(id).needsPmo()).startsWith("Dev tự sửa thất bại 4 lần").contains("unit_test", "expected 50 but was 100");
+    assertThat(status(id)).isEqualTo(TaskStatus.IMPLEMENT);
+    assertThat(tasks.detail("shop", id).task().needsYou()).isTrue();
+    assertThat(tasks.overview().get(0).pending()).extracting(Task::id).contains(id);
+
+    fake.scripts.add(c -> {
+      assertThat(c.prompt()).contains("PMO cho chạy tiếp sau khi gỡ cờ chặn");
+      return "Dev làm tiếp";
+    });
+    agents.clearFlag("shop", id, "needs_pmo");
+    assertThat(flags(id).needsPmo()).isNull();
+    assertThat(tasks.detail("shop", id).task().selfFixAttempts()).isZero();
+    assertThat(fake.calls).hasSize(1);
+
+    dev.gate("shop", id, Actor.DEV); // still failing: counts again from 1
+    assertThat(tasks.detail("shop", id).task().selfFixAttempts()).isEqualTo(1);
+    unitTest("java -version");
+    dev.gate("shop", id, Actor.DEV);
+    tasks.transition("shop", id, "verify", Actor.DEV);
+    assertThat(tasks.detail("shop", id).task().selfFixAttempts()).isZero(); // resets once past VERIFY
+  }
+
+  /** AC-57 / FR-110: an agent error is retried twice (delays 0 here, 1 and 5 minutes by default); only then the blocking card. */
+  @Test
+  void agentErrorRetriesTwiceThenBlocks() {
+    config(RoomConfig.DEFAULT.withSelfFix(3, List.of(0, 0)));
+    String id = implementing("R-57");
+    fake.failures = 2;
+    agents.ask("shop", id, "dev", "Làm tiếp", false);
+    assertThat(fake.calls).hasSize(3); // failed, failed, then the second retry works
+    assertThat(flags(id).agentError()).isNull();
+
+    fake.failures = 3;
+    agents.ask("shop", id, "dev", "Làm tiếp", false);
+    assertThat(fake.calls).hasSize(6);
+    assertThat(flags(id).agentError()).isNotNull();
+    assertThat(flags(id).agentError().reason()).contains("Dev lỗi sau 2 lần tự thử lại", "overloaded");
+    assertThat(status(id)).isEqualTo(TaskStatus.IMPLEMENT);
+    assertThat(cards(id)).anySatisfy(c -> assertThat(c.text()).contains("Thử lại", "Tạm dừng task"));
+    assertThat(Files.exists(tasks.folder("shop", id).resolve("history.md"))).isTrue();
+
+    agents.clearFlag("shop", id, "agent_error"); // "Thử lại": the session works now
+    assertThat(fake.calls).hasSize(7);
+    assertThat(flags(id).agentError()).isNull();
+  }
+
+  /** AC-58: the test environment is down → env_unavailable, no self-fix count; "Bỏ qua bước này" lands in verify.md. */
+  @Test
+  void envDownSkipStepIsRecordedInVerify() throws Exception {
+    String id = implementing("R-58");
+    unitTest("echo Cannot connect to the Docker daemon at unix:///var/run/docker.sock && exit 1");
+    dev.gate("shop", id, Actor.DEV);
+    assertThat(flags(id).envUnavailable()).isNotNull();
+    assertThat(flags(id).envUnavailable().reason()).contains("unit_test", "Docker daemon");
+    assertThat(tasks.detail("shop", id).task().selfFixAttempts()).isZero();
+    assertThat(dev.view("shop", id).repos().get(0).gatePassed()).isFalse();
+
+    fake.scripts.add(c -> "Dev chạy lại gate");
+    agents.skipStep("shop", id, "unit_test");
+    assertThat(flags(id).envUnavailable()).isNull();
+    assertThat(flags(id).skippedSteps()).containsExactly("unit_test");
+    dev.gate("shop", id, Actor.DEV);
+    assertThat(dev.view("shop", id).repos().get(0).gatePassed()).isTrue();
+    assertThat(tasks.readDoc("shop", id, "tests.md").content()).contains("PMO bỏ qua", "unit_test");
+    tasks.transition("shop", id, "verify", Actor.DEV);
+    tasks.writeDoc("shop", id, "verify.md", "# Kiểm chứng\n\nKết luận: ĐẠT\n", Actor.SA);
+    assertThat(tasks.readDoc("shop", id, "verify.md").content()).contains("Kết luận: ĐẠT", "## Bước đã bỏ qua",
+        "unit_test: PMO bỏ qua");
+  }
+
+  /** AC-59: two tickets touch the same file; the later one does not enter IMPLEMENT until the PMO chose, then waits for the first. */
+  @Test
+  void twoTicketsOnTheSameFileWaitForThePmo() throws Exception {
+    String a = implementing("R-59A");
+    tasks.writeDoc("shop", a, "plan.md", PLAN + "- File: " + CODE + "RefundService.java\n", Actor.SA);
+    String b = tasks.create("shop", "FEAT", "R-59B", "Hoàn phí", "Hoàn phí ở order-service").task().id();
+    tasks.setRepos("shop", b, List.of("order-service"), Actor.PMO);
+    tasks.transition("shop", b, "analysis", Actor.SA);
+    tasks.writeDoc("shop", b, "plan.md", "- sửa RefundService.java thêm phí\n", Actor.SA);
+    tasks.transition("shop", b, "wait_approval", Actor.SA);
+    tasks.transition("shop", b, "ready", Actor.PMO);
+
+    assertThatThrownBy(() -> dev.start("shop", b, Actor.DEV)).hasMessageContaining("Chạm cùng file với [R-59A]")
+        .hasMessageContaining("RefundService.java");
+    assertThat(status(b)).isEqualTo(TaskStatus.READY);
+    assertThat(flags(b).fileOverlap()).containsExactly(a);
+    assertThat(tasks.detail("shop", b).task().needsYou()).isTrue();
+    agents.implement("shop", b); // the queue or the PMO tries again: still refused, the choice card shows
+    assertThat(status(b)).isEqualTo(TaskStatus.READY);
+    assertThat(cards(b)).anySatisfy(c -> assertThat(c.options()).containsExactly("priority:" + b, "priority:" + a));
+    assertThat(fake.calls).isEmpty();
+
+    room.priority("shop", b, a); // A first
+    assertThat(flags(b).fileOverlap()).isEmpty();
+    assertThat(flags(b).dependsOn()).containsExactly(a);
+    assertThat(status(a)).isEqualTo(TaskStatus.IMPLEMENT);
+    assertThatThrownBy(() -> dev.start("shop", b, Actor.DEV)).hasMessageContaining("Chờ [R-59A] xong trước");
+
+    for (String s : List.of("verify", "wait_confirm", "done")) {
+      tasks.forceStatus("shop", a, s, "test", Actor.PMO);
+    }
+    assertThat(flags(b).dependsOn()).isEmpty(); // cleared by itself
+    dev.start("shop", b, Actor.DEV);
+    assertThat(status(b)).isEqualTo(TaskStatus.IMPLEMENT);
+  }
+
+  /** AC-60: the base branch moved while waiting for approval → "Đồng ý push" pulls and verifies again instead of pushing. */
+  @Test
+  void baseMovedAtApprovalVerifiesAgain() throws Exception {
+    String id = waitingForPush("R-60");
+    baseMoved("BASE60.md");
+    fake.scripts.add(c -> "SA kiểm chứng lại");
+    sync.confirmPush("shop", id);
+    assertThat(status(id)).isEqualTo(TaskStatus.VERIFY);
+    Path repo = repos.resolve("order-service");
+    assertThat(git.run(repo, "log", "--format=%s").output()).contains("base moved BASE60.md");
+    assertThat(dev.view("shop", id).repos().get(0).pushedHead()).isNull();
+    assertThat(dev.view("shop", id).repos().get(0).gatePassed()).isTrue();
+    assertThat(cards(id)).anySatisfy(c -> assertThat(c.text()).contains("Nhánh nền có thay đổi mới", "chưa push"));
+    assertThat(agents.chat("shop", id).messages()).last().satisfies(m -> assertThat(m.mode()).isEqualTo("verify"));
+  }
+
+  /** AC-61: push works for 1 of 2 repos → still WAIT_CONFIRM with push_state; the retry pushes only the other repo. */
+  @Test
+  void partialPushKeepsWaitingAndRetriesOnlyTheRest() throws Exception {
+    String id = tasks.create("shop", "FEAT", "R-61", "Hoàn tiền hai service", "Hoàn tiền ở order-service và payment-service")
+        .task().id();
+    tasks.setRepos("shop", id, List.of("order-service", "payment-service"), Actor.PMO);
+    tasks.transition("shop", id, "analysis", Actor.SA);
+    tasks.writeDoc("shop", id, "analysis.md", ANALYSIS, Actor.SA);
+    tasks.writeDoc("shop", id, "plan.md", PLAN, Actor.SA);
+    tasks.transition("shop", id, "wait_approval", Actor.SA);
+    tasks.transition("shop", id, "ready", Actor.PMO);
+    dev.start("shop", id, Actor.DEV);
+    devWrote(id, Map.of(CODE + "Refund.java", "package com.shop.order.service;\n\nclass Refund {\n}\n"), true);
+    Path pay = repos.resolve("payment-service");
+    Files.writeString(pay.resolve("REFUND.md"), "refund\n");
+    dev.commit("shop", id, "payment-service", "refund note", Actor.DEV);
+    dev.gate("shop", id, Actor.DEV);
+    tasks.transition("shop", id, "verify", Actor.DEV);
+    tasks.transition("shop", id, "wait_confirm", Actor.SA);
+
+    Path order = repos.resolve("order-service");
+    Path bareOrder = tmp.resolve("origin-order.git");
+    git.run(tmp, "init", "--bare", "-q", bareOrder.toString());
+    git.run(order, "remote", "add", "origin", bareOrder.toString());
+    assertThatThrownBy(() -> sync.confirmPush("shop", id)).hasMessageContaining("Chưa push được 1 repo")
+        .hasMessageContaining("payment-service");
+    Task t = tasks.detail("shop", id).task();
+    assertThat(t.status()).isEqualTo(TaskStatus.WAIT_CONFIRM);
+    assertThat(t.pushState()).containsEntry("order-service", "PUSHED").containsEntry("payment-service", "FAILED");
+    String branch = t.branch();
+    assertThat(git.run(bareOrder, "branch", "--list", branch).output()).contains(branch);
+
+    Path barePay = tmp.resolve("origin-pay.git");
+    git.run(tmp, "init", "--bare", "-q", barePay.toString());
+    git.run(pay, "remote", "add", "origin", barePay.toString());
+    sync.confirmPush("shop", id);
+    assertThat(status(id)).isEqualTo(TaskStatus.DONE);
+    assertThat(tasks.detail("shop", id).task().pushState()).containsEntry("payment-service", "PUSHED")
+        .containsEntry("order-service", "PUSHED");
+    String log = history(id);
+    assertThat(log.split("order-service: PMO xác nhận push", -1)).hasSize(2); // pushed once, not again on the retry
   }
 }

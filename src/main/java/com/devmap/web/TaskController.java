@@ -48,6 +48,15 @@ public class TaskController {
   public record RiskRequest(String level) {
   }
 
+  public record FlagRequest(String flag) {
+  }
+
+  public record StepRequest(String step) {
+  }
+
+  public record DependsRequest(List<String> tasks) {
+  }
+
   private final TaskService tasks;
   private final AgentService agents;
   private final Orchestrator sync;
@@ -124,6 +133,23 @@ public class TaskController {
   @PostMapping("/projects/{project}/tasks/{id}/risk")
   public Task risk(@PathVariable String project, @PathVariable String id, @RequestBody RiskRequest req) {
     return agents.setRisk(project, id, req.level());
+  }
+
+  /** FR-108: the PMO clears a blocking flag ("Thử lại", "Bỏ phụ thuộc", "để Dev thử lại"); the ticket goes on where it stopped. */
+  @PostMapping("/projects/{project}/tasks/{id}/flags/clear")
+  public Task clearFlag(@PathVariable String project, @PathVariable String id, @RequestBody FlagRequest req) {
+    return agents.clearFlag(project, id, req.flag());
+  }
+
+  /** AC-58 "Bỏ qua bước này" while the test environment is down. */
+  @PostMapping("/projects/{project}/tasks/{id}/skip-step")
+  public Task skipStep(@PathVariable String project, @PathVariable String id, @RequestBody StepRequest req) {
+    return agents.skipStep(project, id, req.step());
+  }
+
+  @PutMapping("/projects/{project}/tasks/{id}/depends-on")
+  public Task dependsOn(@PathVariable String project, @PathVariable String id, @RequestBody DependsRequest req) {
+    return tasks.dependsOn(project, id, req.tasks(), Actor.PMO);
   }
 
   @PostMapping("/projects/{project}/tasks/{id}/status")

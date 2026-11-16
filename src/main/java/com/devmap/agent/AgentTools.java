@@ -102,6 +102,8 @@ class AgentTools {
           + "thông thường), DEEP (tiền, thanh toán, phân quyền, nhiều service, đổi DB schema/contract API). DevMap không cho hạ dưới "
           + "luật cứng (DB, migration, OpenAPI/proto, từ 2 service → tối thiểu STANDARD; module nhạy cảm → DEEP).", Set.of(Role.SA),
           "level:string:LIGHT | STANDARD | DEEP", "reason:string:Lý do ngắn"),
+      tool("set_depends_on", "Ghi các task phải xong trước task này (FR-108). Dev không triển khai cho tới khi chúng Done; DevMap tự gỡ "
+          + "khi task kia Done. Mảng rỗng để bỏ phụ thuộc.", Set.of(Role.SA), "tasks:array:Mã task, ví dụ [\"FEAT-012\"]"),
       tool("write_proposal", "Ghi phát hiện/đề xuất có cấu trúc (FR-75); bên kia tự nhận qua sự kiện, PMO thấy thẻ trong room. Dev dùng "
           + "khi thấy bug, cần đổi giải pháp/phạm vi; trước khi PMO chốt, Dev chỉ được ghi đề xuất.", Set.of(Role.SA, Role.DEV),
           "type:string:BUG_FOUND | SOLUTION_CHANGE | SCOPE_CHANGE | QUESTION", "summary:string:Tóm tắt một câu",
@@ -185,6 +187,7 @@ class AgentTools {
       case "write_ticket_doc" -> writeDoc(s, text(args, "name"), text(args, "content"));
       case "set_status" -> setStatus(s, text(args, "to"));
       case "set_risk" -> setRisk(s, text(args, "level"), args.path("reason").asText(""));
+      case "set_depends_on" -> dependsOn(s, args.path("tasks"));
       case "set_repos" -> setRepos(s, args.path("repos"), args.path("branch").asText(""));
       case "write_proposal" -> writeProposal(s, args);
       case "resolve_proposal" -> {
@@ -594,7 +597,26 @@ class AgentTools {
       r.steps().forEach(st -> sb.append("- ").append(st.name()).append(" (").append(st.command()).append("): ")
           .append(st.passed() ? "đạt" : "không đạt\n" + st.output()).append('\n'));
     }
+    Task t = tasks.detail(s.project, s.taskId).task();
+    if (t.flags().needsPmo() != null && t.flags().needsPmo().startsWith("Dev tự sửa thất bại")) {
+      s.stop = t.flags().needsPmo(); // FR-107: stop and wait for the PMO, every later tool call is refused
+      sb.append("DỪNG: ").append(t.flags().needsPmo()).append(". PMO sẽ quyết; tóm tắt lỗi vào summary.md rồi kết thúc.\n");
+    } else if (t.flags().envUnavailable() != null) {
+      sb.append("Môi trường test không chạy được: ").append(t.flags().envUnavailable().reason())
+          .append(". Không sửa code vì lỗi này; DevMap chờ PMO thử lại hoặc bỏ qua bước.\n");
+    }
     return sb.append("Chi tiết trong tests.md").toString();
+  }
+
+  /** FR-108 depends_on: SA names tickets that must be Done before this one is implemented. */
+  private String dependsOn(AgentSession s, JsonNode ids) {
+    if (!ids.isArray()) {
+      throw new IllegalArgumentException("tasks phải là mảng mã task");
+    }
+    List<String> list = new ArrayList<>();
+    ids.forEach(x -> list.add(x.asText()));
+    Task t = tasks.dependsOn(s.project, s.taskId, list, s.role.actor);
+    return t.flags().dependsOn().isEmpty() ? "Không còn phụ thuộc task nào chưa Done" : "Chờ " + t.flags().dependsOn() + " xong trước";
   }
 
   private String commit(AgentSession s, String repo, String message) {
@@ -690,7 +712,7 @@ class AgentTools {
       case "write_file", "edit_file", "delete_file" -> "scope + chặn file bí mật (FR-32, FR-34)";
       case "commit" -> "git.commit_template, scope";
       case "run_quality_gate" -> "quality: tách lớp, phân tích tĩnh, unit test";
-      case "set_status", "set_repos", "set_risk" -> "bảng chuyển trạng thái CR-04 §7, cổng duyệt PMO, luật cứng FR-103";
+      case "set_status", "set_repos", "set_risk", "set_depends_on" -> "bảng chuyển trạng thái CR-04 §7, cổng duyệt PMO, luật cứng FR-103";
       case "write_proposal", "resolve_proposal" -> "đề xuất có cấu trúc, che bí mật (FR-75)";
       default -> "lọc bí mật, ngữ cảnh 2–3 tầng, không nguyên file (FR-34/35)";
     };

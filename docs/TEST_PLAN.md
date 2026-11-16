@@ -28,6 +28,7 @@ Chạy toàn bộ: `./mvnw verify` (JUnit 5 + Checkstyle + ESLint). Dự án m�
 | AC-20 Bí mật | SYNC | Đạt (tự động) | `SyncServiceTest.secretInAChangedFileBlocksTheCommit`, `SyncServiceTest.remoteUrlNeverCarriesAToken` |
 | AC-31 → AC-50 Room | ROOM | Đạt (agent giả, tự động); K-12 với Claude Code thật chưa chạy | Mục "Room và đồng bộ giữa agent" |
 | AC-51 → AC-55, AC-62 → AC-65 Luồng mới | CR-04 bước 1 | Đạt (tự động, agent giả); K-13 chưa chạy | Mục "Luồng vận hành ticket mới" |
+| AC-56 → AC-61 Cờ chặn, push | CR-04 bước 2 | Đạt (tự động, agent giả, git thật); K-13 chưa chạy | Mục "Luồng vận hành ticket mới" |
 
 ## Test tự động Phase 1
 
@@ -352,7 +353,14 @@ Bước 1: máy trạng thái, mức rủi ro, bất biến, migration. Agent gi
 | `TaskServiceTest.raisingLightBeforeApprovalGoesToTheGate`, `RoomFlowTest.raisingLightWhileImplementingStopsDevAndAsksApproval` | AC-64 |
 | `RoomFlowTest.pmoEditWhileWaitingForApprovalVerifiesAgain` | AC-65 |
 | `TaskServiceTest.sixDisplayStates` | FR-99 |
-| `TaskServiceTest.oldStatusesMigrate` | CR-04 §12: `task.md.bak`, `risk_level`, chạy lại không đổi |
+| `TaskServiceTest.oldStatusesMigrate` | CR-04 §12: `task.md.bak`, `risk_level`, `approval_round` của task đã chốt, chạy lại không đổi |
+| `RoomFlowTest.selfFixFailsThreeTimesThenNeedsPmo` | AC-56, FR-107 |
+| `RoomFlowTest.agentErrorRetriesTwiceThenBlocks` | AC-57, FR-110 |
+| `RoomFlowTest.envDownSkipStepIsRecordedInVerify` | AC-58 |
+| `RoomFlowTest.twoTicketsOnTheSameFileWaitForThePmo`, `RoomFlowTest.caseB3ReopensTheOtherTicketAndFlagsOverlap` | AC-59 |
+| `RoomFlowTest.baseMovedAtApprovalVerifiesAgain` | AC-60 |
+| `RoomFlowTest.partialPushKeepsWaitingAndRetriesOnlyTheRest` | AC-61 |
+| `TaskServiceTest.blockingFlagsAndDependsOn` | FR-108: lý do + thời điểm, che bí mật, chỉ PMO/DevMap gỡ, `depends_on` tự gỡ |
 
 **K-13 (Claude Code thật trên `samples/shop`)** — chưa chạy
 
@@ -360,5 +368,8 @@ Bước 1: máy trạng thái, mức rủi ro, bất biến, migration. Agent gi
 - [ ] Ticket có plan nhắc file `db/migration/…sql`: SA đề xuất LIGHT, history.md ghi "không hạ xuống LIGHT".
 - [ ] Chờ duyệt kết quả, bấm "Không đồng ý" với "bấm hoàn tiền lỗi 500": Dev tự chạy với góp ý; bấm "Đổi" → Dev dừng, SA chạy.
 - [ ] Đang triển khai bấm Tạm dừng: có commit `WIP(<mã>)`; merge một commit vào nhánh `test`; Tiếp tục: Dev chạy trên code đã pull.
-- [ ] Folder dữ liệu cũ (trước CR-04): khởi động DevMap, mỗi ticket có `task.md.bak`, `risk_level`, dòng "Migration luồng CR-04".
+- [x] Folder dữ liệu cũ (trước CR-04): khởi động DevMap, mỗi ticket có `task.md.bak`, `risk_level`, dòng "Migration luồng CR-04" (16/11/2026, `D:/san-23325/data-devmap`, 15 ticket; FEAT-006 và các ticket Done được sửa thêm `approval_round: 1`).
+- [ ] Tắt Docker rồi để Dev chạy gate có test Testcontainers: cờ "Môi trường test không chạy", bấm "Bỏ qua bước này", verify.md có mục "Bước đã bỏ qua".
+- [ ] Ngắt mạng lúc agent đang chạy: hai lần tự thử lại (1 và 5 phút) rồi mới có thẻ "Agent lỗi".
+- [ ] Ticket hai repo, một repo chưa có quyền push: "Đồng ý push" báo lỗi repo đó, ticket vẫn chờ duyệt; cấp quyền rồi bấm lại chỉ push repo còn lại.
 

@@ -377,8 +377,42 @@ export function flagList(task) {
     f.syncPaused ? el("span", { class: "flag" }, `⏸ ${t("flag.sync_paused")}`) : null,
     f.midChange ? el("span", { class: "flag" }, `↻ ${t("flag.mid_change")}`) : null,
     f.fileOverlap?.length ? el("span", { class: "flag" }, `⧉ ${t("flag.file_overlap", { ids: f.fileOverlap.join(", ") })}`) : null,
-    task.reopened ? el("span", { class: "flag" }, `↺ ${t("flag.reopened", { n: task.reopened })}`) : null
+    task.reopened ? el("span", { class: "flag" }, `↺ ${t("flag.reopened", { n: task.reopened })}`) : null,
+    // FR-108 blocking flags: reason in the tooltip
+    ...["agentError", "envUnavailable", "baseConflict"].filter((k) => f[k]).map((k) =>
+      el("span", { class: "flag needs_pmo", title: f[k].reason }, `⚑ ${t(`flag.${k}`)}`)),
+    f.dependsOn?.length ? el("span", { class: "flag" }, `⇢ ${t("flag.dependsOn", { ids: f.dependsOn.join(", ") })}`) : null
   ].filter(Boolean);
+}
+
+/** FR-108 "hành động gỡ": one button per blocking flag; env_unavailable can also skip the step (AC-58). */
+function blockActions(project, task, error) {
+  const f = task.flags ?? {};
+  const post = async (path, body) => {
+    try {
+      await api(`${base(project, task.id)}${path}`, { method: "POST", body });
+      rerender();
+    } catch (err) {
+      showError(error, err);
+    }
+  };
+  const keys = { needsPmo: "needs_pmo", agentError: "agent_error", envUnavailable: "env_unavailable", baseConflict: "base_conflict" };
+  const buttons = Object.entries(keys).filter(([k]) => f[k]).map(([k, flag]) =>
+    el("button", { type: "button", class: "secondary", title: f[k].reason ?? f[k], onclick: () => post("/flags/clear", { flag }) },
+      t(`unblock.${flag}`)));
+  if (f.envUnavailable) {
+    buttons.push(el("button", { type: "button", class: "link", onclick: () => {
+      const step = window.prompt(t("unblock.skipPrompt"), (f.envUnavailable.reason.match(/\[([^\]]+)\]/) ?? [])[1] ?? "");
+      if (step?.trim()) {
+        post("/skip-step", { step: step.trim() });
+      }
+    } }, t("unblock.skip")));
+  }
+  if (f.dependsOn?.length) {
+    buttons.push(el("button", { type: "button", class: "link", onclick: () => post("/flags/clear", { flag: "depends_on" }) },
+      t("unblock.depends_on")));
+  }
+  return buttons.length ? el("div", { class: "actions" }, buttons) : null;
 }
 
 function renderRight(right, project, detail, dev, repoNames, reviewBox, totals, activity, openCode) {
@@ -566,7 +600,7 @@ function renderRight(right, project, detail, dev, repoNames, reviewBox, totals, 
         from === "wait_approval" ? [" ", el("small", { class: "muted" },
           detail.reapproval ? t("approval.again", { n: detail.reapproval }) : t("approval.first"))] : null,
         work ? [" ", el("span", { class: `work ${work.cls}` }, t(work.key, { n: work.n }))] : null),
-      flagList(task).length ? [el("dt", {}, t("flags")), el("dd", {}, flagList(task))] : null,
+      flagList(task).length ? [el("dt", {}, t("flags")), el("dd", {}, flagList(task), blockActions(project, task, error))] : null,
       el("dt", {}, t("type")), el("dd", {}, task.type),
       el("dt", {}, t("branch")), el("dd", {}, renderBranch(project, task, dev, error)),
       el("dt", {}, t("repos")), el("dd", {}, renderRepoPicker(project, detail, repoNames, error)

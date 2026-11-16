@@ -120,6 +120,8 @@ public class AgentService {
       + "không làm lại phần đã commit.";
   static final String RESUME_SA = "PMO cho tiếp tục ticket. Đọc spec.json, summary.md, analysis.md, plan.md, làm tiếp phần phân tích "
       + "còn dở rồi set_status wait_approval.";
+  static final String RETRY_DEV = "PMO cho chạy tiếp sau khi gỡ cờ chặn. Đọc summary.md, tests.md, làm tiếp từ commit hiện có.";
+  static final String RETRY_SA = "PMO cho chạy tiếp sau khi gỡ cờ chặn. Đọc spec.json, summary.md, analysis.md, plan.md rồi làm tiếp.";
   static final String FIX_ON_FEEDBACK = "DevMap phân loại góp ý là lỗi code. Sửa theo góp ý, thêm test hồi quy cho đúng lỗi này, "
       + "chạy quality gate rồi set_status verify.";
   private static final Pattern QUESTIONS = Pattern.compile("(?imu)^#{1,6}\\s*(câu hỏi chờ pmo|questions for (the )?pmo).*$");
@@ -358,14 +360,7 @@ public class AgentService {
    */
   public Task resume(String project, String id) {
     Task t = tasks.resume(project, id, Actor.PMO);
-    switch (t.status()) {
-      case IMPLEMENT -> submit(project, id, Role.DEV, Mode.ASK, RESUME_DEV, false, null, false);
-      case NEW, ANALYSIS -> submit(project, id, Role.SA, Mode.ASK, RESUME_SA, false, null, false);
-      case VERIFY -> submit(project, id, Role.SA, Mode.VERIFY, "", false, null, false);
-      default -> {
-        // waits for the PMO (gates) or for its turn in the queue
-      }
-    }
+    restart(project, id, t, RESUME_DEV, RESUME_SA);
     return t;
   }
 
@@ -449,6 +444,8 @@ public class AgentService {
     }
   }
 
+  private final Map<String, Integer> retries = new java.util.concurrent.ConcurrentHashMap<>();
+
   private static String key(String project, String id, Role role) {
     return project + "/" + id + "/" + role.name();
   }
@@ -504,11 +501,15 @@ public class AgentService {
     progress(project, id, no, "running");
     runner.execute(() -> {
       boolean ok = false;
+      boolean crashed = false;
+      boolean stopped = false;
       try {
         ok = run(project, id, role, mode, question, fullScan, no, trigger);
       } catch (RuntimeException e) {
+        crashed = true; // DevMap's own preparation refused (repo, overlap, dependency): not an agent error, nothing to retry
         finish(project, id, no, "Lỗi: " + masker.mask(String.valueOf(e.getMessage())).text(), Usage.ZERO, "error", null);
       } finally {
+        stopped = stopRequests.containsKey(key);
         busy.remove(key);
         doing.remove(key);
         stopRequests.remove(key);
@@ -519,8 +520,91 @@ public class AgentService {
       events.publishEvent(new SessionEnded(project, id, role.name(), mode.name(), trigger == null ? null : trigger.eventId(), no, ok,
           startStatus, Map.copyOf(startVersions), startRepos));
       afterSession(project, id, role, mode);
+      if (trigger == null && !crashed && !stopped) {
+        retryOrBlock(project, id, role, mode, question, fullScan, ok, no);
+      }
     });
     return msg;
+  }
+
+  /**
+   * AC-57 / FR-108 agent_error: a session the agent itself failed (error, quota, lost connection) runs again after
+   * room.agent_retry_seconds (default 1 and 5 minutes); only when those are spent the ticket gets the blocking flag (FR-110).
+   * A session that works again clears the flag. Sessions of sync events are retried by their event, not here.
+   */
+  private void retryOrBlock(String project, String id, Role role, Mode mode, String question, boolean fullScan, boolean ok, int no) {
+    String key = key(project, id, role);
+    try {
+      if (ok) {
+        retries.remove(key);
+        if (tasks.detail(project, id).task().flags().agentError() != null) {
+          tasks.clearFlag(project, id, "agent_error", Actor.DEVMAP);
+        }
+        return;
+      }
+      List<Integer> delays = projects.get(project).config().room().agentRetrySeconds();
+      int n = retries.merge(key, 1, Integer::sum);
+      if (n <= delays.size()) {
+        int seconds = delays.get(n - 1);
+        tasks.note(project, id, Actor.DEVMAP, (role == Role.DEV ? "Dev" : "SA") + " lỗi (#" + no + "), tự thử lại lần " + n + "/"
+            + delays.size() + " sau " + seconds + " giây");
+        Runnable again = () -> {
+          try {
+            if (tasks.detail(project, id).task().status().isRunning() || mode == Mode.ASK) {
+              submit(project, id, role, mode, question, fullScan, null, false);
+            }
+          } catch (RuntimeException e) {
+            tasks.note(project, id, Actor.DEVMAP, "Không tự thử lại được: " + e.getMessage());
+          }
+        };
+        if (seconds <= 0) {
+          again.run();
+        } else {
+          java.util.concurrent.CompletableFuture.delayedExecutor(seconds, java.util.concurrent.TimeUnit.SECONDS).execute(again);
+        }
+        return;
+      }
+      retries.remove(key);
+      String last = chat(project, id).messages().stream().filter(m -> m.id() == no).map(ChatMessage::text).findFirst().orElse("");
+      String why = (role == Role.DEV ? "Dev" : "SA") + " lỗi sau " + delays.size() + " lần tự thử lại: " + clip(last, 300);
+      tasks.block(project, id, "agent_error", why);
+      card(project, id, ChatMessage.Card.notice("important", why + "\n\nChọn \"Thử lại\" hoặc \"Tạm dừng task\"."));
+    } catch (RuntimeException e) {
+      // ticket gone or unreadable: nothing to retry
+    }
+  }
+
+  /**
+   * FR-108 "Thử lại" / "Bỏ phụ thuộc" / "để Dev thử lại": the PMO clears a blocking flag and the ticket goes on where it stopped
+   * (FR-109): the agent of its current step starts again.
+   */
+  public Task clearFlag(String project, String id, String flag) {
+    Task t = tasks.clearFlag(project, id, flag, Actor.PMO);
+    if (!flag.equals("depends_on") && !busy(project, id)) {
+      restart(project, id, t, RETRY_DEV, RETRY_SA);
+    }
+    return t;
+  }
+
+  /** AC-58 "Bỏ qua bước này": the step no longer counts, verify.md lists it, Dev runs the gate again. */
+  public Task skipStep(String project, String id, String step) {
+    Task t = tasks.skipStep(project, id, step, Actor.PMO);
+    if (!busy(project, id)) {
+      restart(project, id, t, RETRY_DEV, RETRY_SA);
+    }
+    return t;
+  }
+
+  /** The agent of the ticket's current step starts again; gates and the queue wait as they are. */
+  private void restart(String project, String id, Task t, String devQuestion, String saQuestion) {
+    switch (t.status()) {
+      case IMPLEMENT -> submit(project, id, Role.DEV, Mode.ASK, devQuestion, false, null, false);
+      case NEW, ANALYSIS -> submit(project, id, Role.SA, Mode.ASK, saQuestion, false, null, false);
+      case VERIFY -> submit(project, id, Role.SA, Mode.VERIFY, "", false, null, false);
+      default -> {
+        // waits for the PMO (gates) or for its turn in the queue
+      }
+    }
   }
 
   private boolean run(String project, String id, Role role, Mode mode, String question, boolean fullScan, int no, Trigger trigger) {
@@ -608,7 +692,13 @@ public class AgentService {
             .map(r -> r.repo() + "@" + (r.baseCommit() == null ? "-" : r.baseCommit().substring(0, 8))).toList());
         notes.addAll(baseUpdates(repos, seen));
       } catch (IllegalArgumentException | IllegalStateException e) {
-        if (tasks.detail(project, id).task().status() == TaskStatus.READY) {
+        Task now = tasks.detail(project, id).task();
+        if (now.status() == TaskStatus.READY && !now.flags().fileOverlap().isEmpty()) {
+          List<String> options = new ArrayList<>(List.of("priority:" + id));
+          now.flags().fileOverlap().forEach(o -> options.add("priority:" + o));
+          card(project, id, ChatMessage.Card.choice(e.getMessage() + ". Làm task nào trước? Task còn lại chờ (AC-59).", options));
+        }
+        if (now.status() == TaskStatus.READY) {
           // still Ready: every edit and commit would be refused, so do not spend a Dev session on it
           throw new IllegalStateException("Chưa bắt đầu triển khai được (ticket vẫn Sẵn sàng): " + e.getMessage()
               + ". PMO xử lý repo rồi bấm Triển khai lại");

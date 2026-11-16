@@ -1,6 +1,8 @@
 package com.devmap.ticket;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Front matter of task.md. handoff: set while the ticket waits to continue on another machine (FR-55). flags: what needs attention
@@ -14,6 +16,8 @@ public record Task(
     TaskStatus previousStatus,
     RiskLevel riskLevel,
     int approvalRound,
+    int selfFixAttempts,
+    Map<String, String> pushState,
     List<String> repos,
     String branch,
     int version,
@@ -38,42 +42,112 @@ public record Task(
   }
 
   /**
-   * FR-88. needsPmo: why the ticket waits for the PMO while keeping its status (null = not waiting); openProposals: proposals still
-   * OPEN or NEEDS_PMO; syncPaused: automatic sync between agents is off (FR-83); midChange: AC/scope changed while implementing;
-   * fileOverlap: other open tickets touching the same files; approvedPlan: plan.md version of the last PMO approval (FR-87).
+   * FR-88 / FR-108: what needs attention. needsPmo: why the ticket waits for the PMO while keeping its status (null = not waiting);
+   * openProposals: proposals still OPEN or NEEDS_PMO; syncPaused: automatic sync between agents is off (FR-83); midChange: AC/scope
+   * changed while implementing; fileOverlap: open tickets touching the same files, this one waits for the PMO's choice;
+   * approvedPlan: plan.md version of the last PMO approval (FR-87); agentError, envUnavailable, baseConflict, syncConflict: blocking
+   * flags with reason and time; dependsOn: tickets that must be Done first (cleared by itself); skippedSteps: quality-gate steps the
+   * PMO chose to skip while the test environment was down (AC-58).
    */
   public record Flags(String needsPmo, int openProposals, boolean syncPaused, boolean midChange, List<String> fileOverlap,
-      Integer approvedPlan) {
+      Integer approvedPlan, Block agentError, Block envUnavailable, List<String> dependsOn, Block baseConflict, Block syncConflict,
+      List<String> skippedSteps) {
 
-    public static final Flags NONE = new Flags(null, 0, false, false, List.of(), null);
+    public static final Flags NONE = new Flags(null, 0, false, false, List.of(), null, null, null, List.of(), null, null, List.of());
 
     public Flags {
       fileOverlap = fileOverlap == null ? List.of() : List.copyOf(fileOverlap);
+      dependsOn = dependsOn == null ? List.of() : List.copyOf(dependsOn);
+      skippedSteps = skippedSteps == null ? List.of() : List.copyOf(skippedSteps);
     }
 
-    public Flags withNeedsPmo(String reason) {
-      return new Flags(reason, openProposals, syncPaused, midChange, fileOverlap, approvedPlan);
+    /** FR-100: the blocking flags that need the PMO now ("Cần bạn xử lý"); depends_on only informs, it clears by itself. */
+    public List<String> blocking() {
+      List<String> out = new java.util.ArrayList<>();
+      if (needsPmo != null) {
+        out.add("needs_pmo");
+      }
+      if (agentError != null) {
+        out.add("agent_error");
+      }
+      if (envUnavailable != null) {
+        out.add("env_unavailable");
+      }
+      if (!fileOverlap.isEmpty()) {
+        out.add("file_overlap");
+      }
+      if (baseConflict != null) {
+        out.add("base_conflict");
+      }
+      if (syncConflict != null) {
+        out.add("sync_conflict");
+      }
+      return out;
     }
 
-    public Flags withOpenProposals(int n) {
-      return new Flags(needsPmo, n, syncPaused, midChange, fileOverlap, approvedPlan);
+    public Flags withNeedsPmo(String v) {
+      return new Flags(v, openProposals, syncPaused, midChange, fileOverlap, approvedPlan, agentError, envUnavailable,
+          dependsOn, baseConflict, syncConflict, skippedSteps);
+    }
+
+    public Flags withOpenProposals(int v) {
+      return new Flags(needsPmo, v, syncPaused, midChange, fileOverlap, approvedPlan, agentError, envUnavailable,
+          dependsOn, baseConflict, syncConflict, skippedSteps);
     }
 
     public Flags withSyncPaused(boolean v) {
-      return new Flags(needsPmo, openProposals, v, midChange, fileOverlap, approvedPlan);
+      return new Flags(needsPmo, openProposals, v, midChange, fileOverlap, approvedPlan, agentError, envUnavailable,
+          dependsOn, baseConflict, syncConflict, skippedSteps);
     }
 
     public Flags withMidChange(boolean v) {
-      return new Flags(needsPmo, openProposals, syncPaused, v, fileOverlap, approvedPlan);
+      return new Flags(needsPmo, openProposals, syncPaused, v, fileOverlap, approvedPlan, agentError, envUnavailable,
+          dependsOn, baseConflict, syncConflict, skippedSteps);
     }
 
-    public Flags withFileOverlap(List<String> ids) {
-      return new Flags(needsPmo, openProposals, syncPaused, midChange, ids, approvedPlan);
+    public Flags withFileOverlap(List<String> v) {
+      return new Flags(needsPmo, openProposals, syncPaused, midChange, v, approvedPlan, agentError, envUnavailable,
+          dependsOn, baseConflict, syncConflict, skippedSteps);
     }
 
     public Flags withApprovedPlan(Integer v) {
-      return new Flags(needsPmo, openProposals, syncPaused, midChange, fileOverlap, v);
+      return new Flags(needsPmo, openProposals, syncPaused, midChange, fileOverlap, v, agentError, envUnavailable,
+          dependsOn, baseConflict, syncConflict, skippedSteps);
     }
+
+    public Flags withAgentError(Block v) {
+      return new Flags(needsPmo, openProposals, syncPaused, midChange, fileOverlap, approvedPlan, v, envUnavailable,
+          dependsOn, baseConflict, syncConflict, skippedSteps);
+    }
+
+    public Flags withEnvUnavailable(Block v) {
+      return new Flags(needsPmo, openProposals, syncPaused, midChange, fileOverlap, approvedPlan, agentError, v,
+          dependsOn, baseConflict, syncConflict, skippedSteps);
+    }
+
+    public Flags withDependsOn(List<String> v) {
+      return new Flags(needsPmo, openProposals, syncPaused, midChange, fileOverlap, approvedPlan, agentError,
+          envUnavailable, v, baseConflict, syncConflict, skippedSteps);
+    }
+
+    public Flags withBaseConflict(Block v) {
+      return new Flags(needsPmo, openProposals, syncPaused, midChange, fileOverlap, approvedPlan, agentError,
+          envUnavailable, dependsOn, v, syncConflict, skippedSteps);
+    }
+
+    public Flags withSyncConflict(Block v) {
+      return new Flags(needsPmo, openProposals, syncPaused, midChange, fileOverlap, approvedPlan, agentError,
+          envUnavailable, dependsOn, baseConflict, v, skippedSteps);
+    }
+
+    public Flags withSkippedSteps(List<String> v) {
+      return new Flags(needsPmo, openProposals, syncPaused, midChange, fileOverlap, approvedPlan, agentError,
+          envUnavailable, dependsOn, baseConflict, syncConflict, v);
+    }
+  }
+
+  /** FR-108: a blocking flag: why, and since when. */
+  public record Block(String reason, String since) {
   }
 
   /**
@@ -87,74 +161,93 @@ public record Task(
     repos = repos == null ? List.of() : List.copyOf(repos);
     flags = flags == null ? Flags.NONE : flags;
     riskLevel = riskLevel == null ? RiskLevel.STANDARD : riskLevel;
+    pushState = pushState == null ? Map.of() : java.util.Collections.unmodifiableMap(new LinkedHashMap<>(pushState));
+  }
+
+  /** FR-100: the ticket shows in "Cần bạn": a gate waits for the PMO or a blocking flag is up. */
+  public boolean needsYou() {
+    return status.waitsForPmo() || !flags.blocking().isEmpty();
+  }
+
+  /** FR-107: one more failed self-check in IMPLEMENT (0 resets it). */
+  Task withSelfFix(int n) {
+    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, n, pushState, repos, branch, version, reopened,
+        created, updated, handoff, flags, feedback);
+  }
+
+  /** Group G: repo → PUSHED | FAILED of the current push round. */
+  Task withPushState(Map<String, String> m) {
+    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, m, repos, branch, version,
+        reopened, created, updated, handoff, flags, feedback);
   }
 
   /** A new ticket (FR-05): SA proposes the risk level while analysing, STANDARD until then. */
   static Task fresh(String id, String type, String title, List<String> repos, String branch, String now) {
-    return new Task(id, type, title, TaskStatus.NEW, null, RiskLevel.STANDARD, 0,
+    return new Task(id, type, title, TaskStatus.NEW, null, RiskLevel.STANDARD, 0, 0, Map.of(),
         repos, branch, 0, 0, now, now, null, null, null);
   }
 
   /** Any status change: the feedback of the previous gate decision no longer applies once the ticket moves on. */
   Task withStatus(TaskStatus s, String now) {
-    return new Task(id, type, title, s, previousStatus, riskLevel, approvalRound,
+    return new Task(id, type, title, s, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState,
         repos, branch, version, reopened, created, now, handoff, flags, null);
   }
 
   Task withPrevious(TaskStatus p) {
-    return new Task(id, type, title, status, p, riskLevel, approvalRound,
+    return new Task(id, type, title, status, p, riskLevel, approvalRound, selfFixAttempts, pushState,
         repos, branch, version, reopened, created, updated, handoff, flags, feedback);
   }
 
   Task withRisk(RiskLevel r, String now) {
-    return new Task(id, type, title, status, previousStatus, r, approvalRound,
+    return new Task(id, type, title, status, previousStatus, r, approvalRound, selfFixAttempts, pushState,
         repos, branch, version, reopened, created, now, handoff, flags, feedback);
   }
 
   Task withApprovalRound(int n) {
-    return new Task(id, type, title, status, previousStatus, riskLevel, n,
+    return new Task(id, type, title, status, previousStatus, riskLevel, n, selfFixAttempts, pushState,
         repos, branch, version, reopened, created, updated, handoff, flags, feedback);
   }
 
   Task withFeedback(Feedback f) {
-    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound,
+    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState,
         repos, branch, version, reopened, created, updated, handoff, flags, f);
   }
 
   Task withVersion(int v, String now) {
-    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound,
+    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState,
         repos, branch, v, reopened, created, now, handoff, flags, feedback);
   }
 
   Task withBranch(String b, String now) {
-    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound,
+    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState,
         repos, b, version, reopened, created, now, handoff, flags, feedback);
   }
 
   Task withRepos(List<String> r, String now) {
-    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound,
+    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState,
         r, branch, version, reopened, created, now, handoff, flags, feedback);
   }
 
   Task withHandoff(Handoff h, String now) {
-    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound,
+    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState,
         repos, branch, version, reopened, created, now, h, flags, feedback);
   }
 
   Task withFlags(Flags f, String now) {
-    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound,
+    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState,
         repos, branch, version, reopened, created, now, handoff, f, feedback);
   }
 
   Task withReopened(int n) {
-    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound,
+    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState,
         repos, branch, version, n, created, updated, handoff, flags, feedback);
   }
 
   /** Group F DONE → ANALYSIS: same code, reopened +1; a new round, so the flags of the previous one are cleared. */
   Task reopen(String now) {
-    return new Task(id, type, title, TaskStatus.ANALYSIS, previousStatus, riskLevel, approvalRound,
-        repos, branch, version, reopened + 1, created, now, handoff, new Flags(null, flags.openProposals(), flags.syncPaused(),
-        false, List.of(), flags.approvedPlan()), null);
+    Flags fresh = Flags.NONE.withOpenProposals(flags.openProposals()).withSyncPaused(flags.syncPaused())
+        .withApprovedPlan(flags.approvedPlan());
+    return new Task(id, type, title, TaskStatus.ANALYSIS, previousStatus, riskLevel, approvalRound, 0, Map.of(),
+        repos, branch, version, reopened + 1, created, now, handoff, fresh, null);
   }
 }

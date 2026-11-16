@@ -238,6 +238,12 @@ public class TaskService {
     } else if (from.isReanalysis(to)) {
       updated = updated.withFlags(updated.flags().withMidChange(true), now()); // FR-104: approve again, even when LIGHT
     }
+    if (from == TaskStatus.IMPLEMENT && to == TaskStatus.VERIFY) {
+      updated = updated.withSelfFix(0); // FR-107: reset once the self-checks passed
+    }
+    if (to == TaskStatus.IMPLEMENT) {
+      updated = updated.withPushState(java.util.Map.of()); // a new commit: the next push round starts over
+    }
     return move(project, s, updated, actor, rule, null);
   }
 
@@ -257,6 +263,9 @@ public class TaskService {
     updateQueue(dir(project), s.task().id(), to);
     history(s, actor, null, rule, "Chuyển trạng thái " + from.code() + " → " + to.code() + " · " + rule + (why == null ? "" : " · " + why));
     changed(project, s.task().id());
+    if (to == TaskStatus.DONE) {
+      releaseDependents(project, s.task().id());
+    }
     return updated;
   }
 
@@ -392,6 +401,152 @@ public class TaskService {
     return to == TaskStatus.IMPLEMENT ? "lỗi code → Dev" : "hiểu sai yêu cầu → SA";
   }
 
+  // ---------------------------------------------------------------- blocking flags (FR-107 → FR-110)
+
+  /** Flags the PMO clears by hand (FR-108 "hành động gỡ"); file_overlap goes through the overlap choice, sync_conflict through sync. */
+  public static final List<String> CLEARABLE = List.of("needs_pmo", "agent_error", "env_unavailable", "depends_on", "base_conflict");
+
+  /**
+   * FR-107: one more failed self-check (test, gate, contract) in IMPLEMENT. Above room.max_self_fix attempts the ticket waits for the
+   * PMO with a summary; it keeps its status (FR-109). Returns true when the limit was crossed now.
+   */
+  public synchronized boolean selfFixFailed(String project, String id, String summary) {
+    Stored s = stored(project, id);
+    Task t = s.task();
+    if (t.status() != TaskStatus.IMPLEMENT) {
+      return false;
+    }
+    int max = project(project).config().room().maxSelfFix();
+    int n = t.selfFixAttempts() + 1;
+    boolean crossed = n > max && t.flags().needsPmo() == null;
+    Task updated = t.withSelfFix(n);
+    if (crossed) {
+      updated = updated.withFlags(updated.flags().withNeedsPmo("Dev tự sửa thất bại " + n + " lần: " + clip(summary, 300)), now());
+    }
+    repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
+    history(s, Actor.DEVMAP, null, "FR-107", "Tự kiểm thất bại lần " + n + "/" + max + (crossed ? ": chờ PMO" : ", Dev tự sửa"));
+    changed(project, id);
+    return crossed;
+  }
+
+  /** FR-108: raises agent_error, env_unavailable or base_conflict with its reason and time; the status does not change (FR-109). */
+  public Task block(String project, String id, String flag, String reason) {
+    Task.Block b = new Task.Block(clip(masker.mask(reason).text(), 500), now());
+    UnaryOperator<Task.Flags> op = switch (flag) {
+      case "agent_error" -> f -> f.withAgentError(b);
+      case "env_unavailable" -> f -> f.withEnvUnavailable(b);
+      case "base_conflict" -> f -> f.withBaseConflict(b);
+      default -> throw new IllegalArgumentException("Không có cờ " + flag);
+    };
+    return flags(project, id, op, Actor.DEVMAP, "Bật cờ " + flag + ": " + b.reason());
+  }
+
+  /** FR-108 "gỡ": the PMO (or DevMap once the cause is gone) clears a flag; needs_pmo also restarts the self-fix count. */
+  public synchronized Task clearFlag(String project, String id, String flag, Actor actor) {
+    if (!CLEARABLE.contains(flag)) {
+      throw new IllegalArgumentException("Cờ gỡ được: " + CLEARABLE);
+    }
+    if (actor == Actor.SA || actor == Actor.DEV) {
+      throw new PmoOnlyException("Agent không tự gỡ cờ chặn");
+    }
+    Stored s = stored(project, id);
+    Task t = s.task();
+    Task.Flags f = t.flags();
+    Task.Flags next = switch (flag) {
+      case "needs_pmo" -> f.withNeedsPmo(null);
+      case "agent_error" -> f.withAgentError(null);
+      case "env_unavailable" -> f.withEnvUnavailable(null);
+      case "depends_on" -> f.withDependsOn(List.of());
+      default -> f.withBaseConflict(null);
+    };
+    Task updated = (flag.equals("needs_pmo") ? t.withSelfFix(0) : t).withFlags(next, now());
+    repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
+    history(s, actor, null, "FR-108", "Gỡ cờ " + flag);
+    changed(project, id);
+    return updated;
+  }
+
+  /**
+   * AC-58: the test environment is down and the PMO skips that step. The gate stops counting it, env_unavailable clears, and
+   * verify.md always lists it under "Bước đã bỏ qua" ({@link #writeDoc}).
+   */
+  public synchronized Task skipStep(String project, String id, String step, Actor actor) {
+    requirePmo(actor, "bỏ qua bước kiểm");
+    if (step == null || step.isBlank()) {
+      throw new IllegalArgumentException("Chưa chọn bước bỏ qua");
+    }
+    Stored s = stored(project, id);
+    List<String> steps = new ArrayList<>(s.task().flags().skippedSteps());
+    if (!steps.contains(step.strip())) {
+      steps.add(step.strip());
+    }
+    Task updated = s.task().withFlags(s.task().flags().withSkippedSteps(steps).withEnvUnavailable(null), now());
+    repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
+    history(s, actor, null, "AC-58", "PMO bỏ qua bước " + step.strip() + " (môi trường test không chạy được)");
+    repo.readDoc(s.folder(), "verify.md").ifPresent(v -> repo.writeDoc(s.folder(), "verify.md", withSkipped(v, steps)));
+    changed(project, id);
+    return updated;
+  }
+
+  /** FR-112: verify.md always carries the section of skipped steps once the PMO skipped any. */
+  static String withSkipped(String verify, List<String> steps) {
+    if (steps.isEmpty()) {
+      return verify;
+    }
+    String head = "## Bước đã bỏ qua";
+    int at = verify.indexOf(head);
+    String rest = at < 0 ? "" : verify.substring(at + head.length());
+    int next = rest.indexOf("\n## ");
+    String before = at < 0 ? verify.stripTrailing() : verify.substring(0, at).stripTrailing();
+    String after = at < 0 || next < 0 ? "" : rest.substring(next);
+    StringBuilder sb = new StringBuilder(before).append("\n\n").append(head).append("\n\n");
+    steps.forEach(st -> sb.append("- ").append(st).append(": PMO bỏ qua vì môi trường test không chạy được (AC-58)\n"));
+    return sb.append(after).toString();
+  }
+
+  /** depends_on: SA names tickets that must be Done first; they block READY → IMPLEMENT and clear themselves on DONE. */
+  public synchronized Task dependsOn(String project, String id, List<String> others, Actor actor) {
+    Stored s = stored(project, id);
+    List<String> known = list(project).stream().map(Task::id).toList();
+    List<String> wanted = others == null ? List.of() : others.stream().map(String::strip).distinct().toList();
+    if (wanted.contains(id) || !known.containsAll(wanted)) {
+      throw new IllegalArgumentException("Phụ thuộc phải là mã task khác trong dự án: " + wanted);
+    }
+    List<String> open = wanted.stream().filter(o -> list(project).stream()
+        .anyMatch(t -> t.id().equals(o) && t.status() != TaskStatus.DONE)).toList();
+    Task updated = s.task().withFlags(s.task().flags().withDependsOn(open), now());
+    repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
+    history(s, actor, null, "FR-108", open.isEmpty() ? "Không còn phụ thuộc" : "Cần " + open + " xong trước");
+    changed(project, id);
+    return updated;
+  }
+
+  /** Group G: what the last push round did per repo (PUSHED / FAILED). */
+  public synchronized Task pushState(String project, String id, java.util.Map<String, String> state) {
+    Stored s = stored(project, id);
+    Task updated = s.task().withPushState(state);
+    repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
+    changed(project, id);
+    return updated;
+  }
+
+  /** depends_on clears by itself once the other ticket is Done (FR-108). */
+  private void releaseDependents(String project, String doneId) {
+    for (Stored o : repo.list(dir(project))) {
+      if (o.task().flags().dependsOn().contains(doneId)) {
+        List<String> left = o.task().flags().dependsOn().stream().filter(x -> !x.equals(doneId)).toList();
+        repo.writeTask(o.folder(), o.task().withFlags(o.task().flags().withDependsOn(left), now()), repo.readTaskBody(o.folder()));
+        history(o, Actor.DEVMAP, null, "FR-108", doneId + " đã Done: gỡ phụ thuộc" + (left.isEmpty() ? "" : ", còn chờ " + left));
+        changed(project, o.task().id());
+      }
+    }
+  }
+
+  private static String clip(String text, int max) {
+    String t = text == null ? "" : text.strip();
+    return t.length() <= max ? t : t.substring(0, max) + "…";
+  }
+
   // ---------------------------------------------------------------- pause, resume, cancel, restore (group H)
 
   /** Group H: the caller stopped the agents safely and committed WIP first; previous_status remembers where to resume. */
@@ -463,19 +618,20 @@ public class TaskService {
       throw new IllegalArgumentException("PMO chỉ sửa tay được " + TaskDocs.PMO_EDITABLE);
     }
     SecretMasker.Result masked = masker.mask(content == null ? "" : content, project(project).config().secrets());
-    if (masked.text().equals(repo.readDoc(s.folder(), name).orElse(null))) {
-      return new Doc(name, masked.text(), repo.versionCount(s.folder(), name), true, masked.count());
+    String text = name.equals("verify.md") ? withSkipped(masked.text(), s.task().flags().skippedSteps()) : masked.text();
+    if (text.equals(repo.readDoc(s.folder(), name).orElse(null))) {
+      return new Doc(name, text, repo.versionCount(s.folder(), name), true, masked.count());
     }
-    repo.writeDoc(s.folder(), name, masked.text());
+    repo.writeDoc(s.folder(), name, text);
     String note = "Sửa " + name;
     if (TaskDocs.VERSIONED.contains(name)) {
-      int v = repo.saveVersion(s.folder(), name, masked.text());
+      int v = repo.saveVersion(s.folder(), name, text);
       repo.writeTask(s.folder(), s.task().withVersion(s.task().version() + 1, now()), repo.readTaskBody(s.folder()));
       note += " → v" + v;
     }
     history(s, actor, note + (masked.count() > 0 ? ", đã che " + masked.count() + " giá trị" : ""));
     changed(project, id);
-    return new Doc(name, masked.text(), repo.versionCount(s.folder(), name), true, masked.count());
+    return new Doc(name, text, repo.versionCount(s.folder(), name), true, masked.count());
   }
 
   public String version(String project, String id, String doc, int n) {
@@ -634,6 +790,9 @@ public class TaskService {
     updateQueue(dir(project), id, to);
     history(s, actor, "Đổi trạng thái bằng tay " + from.code() + " → " + to.code() + ", lý do: " + why.text());
     changed(project, id);
+    if (to == TaskStatus.DONE) {
+      releaseDependents(project, id);
+    }
     return updated;
   }
 
@@ -737,7 +896,7 @@ public class TaskService {
       List<Task> tasks = list(p.name());
       out.add(new ProjectOverview(p.name(), p.config().color(),
           tasks.stream().filter(t -> t.status().isRunning() || t.status() == TaskStatus.READY).toList(),
-          tasks.stream().filter(t -> t.status().waitsForPmo()).toList()));
+          tasks.stream().filter(Task::needsYou).toList()));
     }
     return out;
   }

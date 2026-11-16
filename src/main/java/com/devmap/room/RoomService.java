@@ -177,7 +177,10 @@ public class RoomService {
     }
   }
 
-  /** The PMO's answer to the file-overlap question: the other ticket stops at a safe point and its sync pauses. */
+  /**
+   * The PMO's answer to the file-overlap question (FR-92 B3, AC-59). The chosen ticket goes on (a READY one starts now); every other
+   * one waits for it through depends_on, and one already implementing is paused safely with its work in a WIP commit (group H).
+   */
   public void priority(String project, String id, String first) {
     Task t = tasks.detail(project, id).task();
     if (!t.flags().fileOverlap().contains(first) && !first.equals(id)) {
@@ -186,17 +189,29 @@ public class RoomService {
     List<String> group = new ArrayList<>(t.flags().fileOverlap());
     group.add(id);
     for (String other : group) {
+      Task o = tasks.detail(project, other).task();
       if (other.equals(first)) {
-        tasks.flags(project, other, f -> f.withSyncPaused(false), Actor.PMO, "PMO ưu tiên làm task này trước");
+        tasks.flags(project, other, f -> f.withFileOverlap(List.of()).withSyncPaused(false), Actor.PMO, "PMO ưu tiên làm task này trước");
         sync.kick(project, other);
+        if (o.status() == TaskStatus.READY && !o.repos().isEmpty()) {
+          agents.implement(project, other);
+        }
         continue;
       }
-      agents.stopDev(project, other, "PMO ưu tiên " + first + " (chạm cùng file)", projects.get(project).config().room().safeStopSeconds());
-      List<String> wip = dev.wipCommit(project, other, "PMO ưu tiên " + first, Actor.DEVMAP);
-      tasks.flags(project, other, f -> f.withSyncPaused(true), Actor.PMO, "Tạm dừng ở điểm an toàn: PMO ưu tiên " + first
-          + (wip.isEmpty() ? "" : ", WIP " + wip));
-      agents.card(project, other, Card.notice("warn", "PMO ưu tiên " + first + ": task này tạm dừng ở điểm an toàn"
-          + (wip.isEmpty() ? "" : " (WIP " + wip + ")") + "; bật lại đồng bộ khi " + first + " xong."));
+      tasks.flags(project, other, f -> {
+        List<String> deps = new ArrayList<>(f.dependsOn());
+        if (!deps.contains(first)) {
+          deps.add(first);
+        }
+        return f.withFileOverlap(List.of()).withDependsOn(deps);
+      }, Actor.PMO, "PMO ưu tiên " + first + " (chạm cùng file): chờ " + first + " xong");
+      boolean working = o.status() == TaskStatus.IMPLEMENT || o.status() == TaskStatus.VERIFY;
+      if (working) {
+        agents.pause(project, other);
+      }
+      agents.card(project, other, Card.notice("warn", "PMO ưu tiên " + first + " (chạm cùng file): task này "
+          + (working ? "tạm dừng ở điểm an toàn (commit WIP cục bộ); bấm Tiếp tục khi " + first + " xong."
+              : "chờ " + first + " xong mới triển khai.")));
     }
   }
 

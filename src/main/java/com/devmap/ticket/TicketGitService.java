@@ -76,11 +76,14 @@ public class TicketGitService {
   public synchronized View start(String project, String id, Actor actor) {
     Stored s = tasks.stored(project, id);
     Task t = s.task();
-    if (t.status() != TaskStatus.READY && t.status() != TaskStatus.IMPLEMENT) {
+    if (t.status() != TaskStatus.READY && t.status() != TaskStatus.IMPLEMENT && t.status() != TaskStatus.VERIFY) {
       throw new IllegalArgumentException("Chỉ bắt đầu triển khai được khi ticket Sẵn sàng hoặc đang triển khai");
     }
     if (t.repos().isEmpty()) {
       throw new IllegalArgumentException("Ticket chưa có repo nào; chọn repo ở cột phải");
+    }
+    if (t.status() == TaskStatus.READY) {
+      requireFreeToStart(project, s);
     }
     DevState dev = tasks.devState(project, s);
     if (!dev.direct() && rules.isProtected(project, t.branch())) {
@@ -125,6 +128,80 @@ public class TicketGitService {
     events.publishEvent(new BasePulled(project));
     tasks.changed(project, id);
     return view(project, id);
+  }
+
+  /**
+   * FR-108 depends_on / file_overlap (AC-59): a READY ticket does not enter IMPLEMENT while a ticket it depends on is not Done, or
+   * while it touches the same files as an open ticket in implement/verify/wait_confirm until the PMO chose which goes first.
+   */
+  private void requireFreeToStart(String project, Stored s) {
+    Task t = s.task();
+    if (!t.flags().dependsOn().isEmpty()) {
+      throw new IllegalStateException("Chờ " + t.flags().dependsOn() + " xong trước (phụ thuộc)");
+    }
+    if (!t.flags().fileOverlap().isEmpty()) {
+      throw new IllegalStateException("Chạm cùng file với " + t.flags().fileOverlap() + ": chờ PMO chọn task làm trước");
+    }
+    Set<String> mine = touched(project, t.id());
+    List<String> others = new ArrayList<>();
+    Set<String> shared = new java.util.TreeSet<>();
+    for (Task o : tasks.list(project)) {
+      if (o.id().equals(t.id()) || !(o.status() == TaskStatus.IMPLEMENT || o.status() == TaskStatus.VERIFY
+          || o.status() == TaskStatus.WAIT_CONFIRM) || o.repos().stream().noneMatch(t.repos()::contains)) {
+        continue;
+      }
+      Set<String> theirs = touched(project, o.id());
+      theirs.retainAll(mine);
+      if (!theirs.isEmpty()) {
+        others.add(o.id());
+        shared.addAll(theirs);
+      }
+    }
+    if (!others.isEmpty()) {
+      tasks.flags(project, t.id(), f -> f.withFileOverlap(others), Actor.DEVMAP, "Chạm cùng file với " + others + ": " + shared
+          + "; chờ PMO chọn task làm trước (AC-59)");
+      throw new IllegalStateException("Chạm cùng file với " + others + " (" + shared + "): chờ PMO chọn task làm trước");
+    }
+  }
+
+  private static final java.util.regex.Pattern FILE = java.util.regex.Pattern.compile(
+      "[\\w./-]*?([\\w-]+\\.(java|kt|ts|tsx|js|jsx|py|go|cs|rb|php|vue|sql|xml|ya?ml|proto|properties))\\b");
+
+  /** File names a ticket plans to touch (plan.md) or touched (changes.md); compared by file name, the way plan.md names them. */
+  Set<String> touched(String project, String id) {
+    Set<String> out = new java.util.TreeSet<>();
+    for (String doc : List.of("plan.md", "changes.md")) {
+      String text;
+      try {
+        text = tasks.readDoc(project, id, doc).content();
+      } catch (NoSuchElementException e) {
+        continue;
+      }
+      var m = FILE.matcher(text);
+      while (m.find()) {
+        out.add(m.group(1));
+      }
+    }
+    return out;
+  }
+
+  /** AC-60: the base branch of some repo has commits the ticket was not verified against (fetch first). */
+  public List<String> baseMoved(String project, String id) {
+    Stored s = tasks.stored(project, id);
+    Project p = tasks.project(project);
+    List<String> out = new ArrayList<>();
+    for (RepoWork w : tasks.devState(project, s).repos()) {
+      if (!s.task().repos().contains(w.repo()) || w.baseCommit() == null) {
+        continue;
+      }
+      Path main = repoConfig(p, w.repo()).dir();
+      git.fetch(main);
+      String base = git.resolveBranch(main, w.baseBranch());
+      if (base != null && !base.equals(w.baseCommit()) && !base.equals(git.mergeBase(main, base, git.tip(main, w.branch())))) {
+        out.add(w.repo());
+      }
+    }
+    return out;
   }
 
   public View view(String project, String id) {
@@ -278,7 +355,9 @@ public class TicketGitService {
     }
     current.forEach(this::requireCheckedOut); // before any step runs: gates take minutes, fail now rather than after the first repo
     List<QualityGate.Result> all = new ArrayList<>();
-    StringBuilder md = new StringBuilder("# Test và quality gate – " + id + "\n\n_Chạy lúc " + now() + "_\n");
+    List<String> skipped = s.task().flags().skippedSteps();
+    StringBuilder md = new StringBuilder("# Test và quality gate – " + id + "\n\n_Chạy lúc " + now() + "_\n"
+        + (skipped.isEmpty() ? "" : "\n_PMO bỏ qua (môi trường test không chạy được): " + skipped + "_\n"));
     for (RepoWork w : current) {
       Path wt = Path.of(w.worktree());
       List<QualityGate.Result> results = new ArrayList<>(rules.runGate(project, w.repo(), wt, git.changedLines(wt, w.baseCommit())));
@@ -287,7 +366,7 @@ public class TicketGitService {
         results.add(new QualityGate.Result(w.repo(), List.of(new QualityGate.Step("uncommitted", "git status", false, 1, 0,
             "Còn " + dirty.size() + " file chưa commit, gate chỉ tính khi đã commit hết:\n" + String.join("\n", dirty)))));
       }
-      boolean passed = results.stream().allMatch(QualityGate.Result::passed);
+      boolean passed = results.stream().allMatch(r -> r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())));
       dev = dev.with(w.withGate(passed ? git.head(wt) : null));
       all.addAll(results);
       md.append("\n## ").append(w.repo()).append(" – ").append(passed ? "ĐẠT" : "KHÔNG ĐẠT").append("\n\n");
@@ -307,9 +386,37 @@ public class TicketGitService {
     tasks.history(s, actor, null, "quality: tách lớp, phân tích tĩnh, unit test", "Chạy quality gate: " + (passed ? "đạt" : "không đạt"));
     tasks.changed(project, id);
     if (!passed) {
+      failed(project, id, all, skipped);
       events.publishEvent(new GateFailed(project, id));
     }
     return all;
+  }
+
+  // ponytail: known messages of a missing Docker/DB/network; a per-step "environment" marker in rules.yml if this misses
+  private static final java.util.regex.Pattern ENV = java.util.regex.Pattern.compile("(?i)(cannot connect to the docker daemon"
+      + "|docker: command not found|docker daemon is not running|is the docker daemon running|could not find a valid docker environment"
+      + "|connection refused|communications link failure|unknownhostexception|no route to host|could not connect to"
+      + "|connection timed out|testcontainers)");
+
+  /**
+   * AC-58 / FR-107: failed steps that only show a missing environment raise env_unavailable (the PMO retries or skips the step);
+   * any other failure is one more self-fix attempt of Dev.
+   */
+  private void failed(String project, String id, List<QualityGate.Result> all, List<String> skipped) {
+    List<QualityGate.Step> bad = all.stream().flatMap(r -> r.steps().stream()).filter(st -> !st.passed() && !skipped.contains(st.name()))
+        .toList();
+    List<QualityGate.Step> env = bad.stream().filter(st -> ENV.matcher(st.output()).find()).toList();
+    if (!bad.isEmpty() && env.size() == bad.size()) {
+      tasks.block(project, id, "env_unavailable", "Môi trường test không chạy được ở bước " + env.stream().map(QualityGate.Step::name)
+          .distinct().toList() + ": " + firstLine(env.get(0).output()));
+      return;
+    }
+    tasks.selfFixFailed(project, id, "bước không đạt " + bad.stream().map(QualityGate.Step::name).distinct().toList()
+        + (bad.isEmpty() ? "" : ": " + firstLine(bad.get(0).output())));
+  }
+
+  private static String firstLine(String text) {
+    return text.strip().lines().filter(l -> !l.isBlank()).findFirst().orElse("");
   }
 
   /**
@@ -368,6 +475,8 @@ public class TicketGitService {
       throw new IllegalArgumentException("Chỉ push khi ticket đang chờ PMO xác nhận");
     }
     DevState dev = tasks.devState(project, s);
+    java.util.Map<String, String> state = new java.util.LinkedHashMap<>();
+    List<String> errors = new ArrayList<>();
     for (RepoWork w : dev.repos()) {
       Path wt = Path.of(w.worktree());
       String head = git.tip(wt, w.branch());
@@ -383,18 +492,52 @@ public class TicketGitService {
       if (!dev.direct() && rules.isProtected(project, w.branch())) {
         throw new IllegalArgumentException(w.repo() + ": không push vào branch được bảo vệ " + w.branch());
       }
-      if (!git.hasOrigin(wt)) {
-        throw new IllegalStateException(w.repo() + ": repo không có remote origin");
+      try {
+        if (!git.hasOrigin(wt)) {
+          throw new IllegalStateException("repo không có remote origin");
+        }
+        git.push(wt, head, w.branch());
+      } catch (RuntimeException e) {
+        String why = String.valueOf(e.getMessage());
+        boolean rejected = REJECTED.matcher(why).find();
+        state.put(w.repo(), rejected ? "REJECTED" : "FAILED");
+        errors.add(w.repo() + ": " + firstLine(why));
+        tasks.history(s, actor, w.repo(), "nhóm G", w.repo() + (rejected ? ": push bị từ chối (" : ": push lỗi (") + firstLine(why) + ")");
+        continue;
       }
-      git.push(wt, head, w.branch());
+      state.put(w.repo(), "PUSHED");
       dev = dev.with(w.withPushed(head));
       repo.writeDevState(s.folder(), dev);
       tasks.history(s, actor, w.repo(), "git.protected_branches, PMO xác nhận push",
           w.repo() + ": PMO xác nhận push " + head.substring(0, 8) + " → origin/" + w.branch());
     }
+    dev.repos().stream().filter(w -> w.pushedHead() != null && w.pushedHead().equals(w.gateHead()) && !state.containsKey(w.repo()))
+        .forEach(w -> state.put(w.repo(), "PUSHED"));
+    tasks.pushState(project, id, state);
     writeChanges(project, id);
+    if (!errors.isEmpty()) {
+      throw new PushFailed(state.containsValue("REJECTED"), "Chưa push được " + errors.size() + " repo, ticket vẫn chờ duyệt: "
+          + String.join("; ", errors));
+    }
     tasks.transition(project, id, TaskStatus.DONE.code(), actor);
     return view(project, id);
+  }
+
+  private static final java.util.regex.Pattern REJECTED = java.util.regex.Pattern.compile("(?i)(\\[rejected\\]|non-fast-forward"
+      + "|fetch first|failed to push some refs.*rejected|updates were rejected)");
+
+  /** Group G: some repos were not pushed; rejected: the remote branch moved (conflict), else network / permission. */
+  public static class PushFailed extends IllegalStateException {
+    private final boolean rejected;
+
+    public PushFailed(boolean rejected, String message) {
+      super(message);
+      this.rejected = rejected;
+    }
+
+    public boolean rejected() {
+      return rejected;
+    }
   }
 
   /** What "Chuyển sang máy khác" will do per repo, shown before the PMO confirms: branch, head, files the WIP commit takes. */

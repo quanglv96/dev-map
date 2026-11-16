@@ -574,4 +574,34 @@ class TaskServiceTest {
     assertThat(TaskStatus.parse("sa_verify")).isEqualTo(TaskStatus.VERIFY);
     assertThat(TaskStatus.parse("awaiting_push")).isEqualTo(TaskStatus.WAIT_CONFIRM);
   }
+
+  /** FR-108: flags have reason and time, only the PMO / DevMap clear them; depends_on is checked and clears itself on DONE. */
+  @Test
+  void blockingFlagsAndDependsOn() throws Exception {
+    String a = tasks.create("shop", "FEAT", "D-1", "nền", "x").task().id();
+    String b = tasks.create("shop", "FEAT", "D-2", "sau", "x").task().id();
+    Task t = tasks.block("shop", b, "base_conflict", "Pull nhánh nền xung đột ở OrderService.java, token 10.0.0.9");
+    assertThat(t.flags().baseConflict().reason()).contains("OrderService.java").doesNotContain("10.0.0.9");
+    assertThat(t.flags().baseConflict().since()).isNotBlank();
+    assertThat(t.flags().blocking()).containsExactly("base_conflict");
+    assertThat(t.needsYou()).isTrue();
+    assertThatThrownBy(() -> tasks.clearFlag("shop", b, "base_conflict", Actor.DEV)).isInstanceOf(PmoOnlyException.class);
+    assertThatThrownBy(() -> tasks.clearFlag("shop", b, "file_overlap", Actor.PMO)).hasMessageContaining("Cờ gỡ được");
+    assertThat(tasks.clearFlag("shop", b, "base_conflict", Actor.PMO).needsYou()).isFalse();
+
+    assertThatThrownBy(() -> tasks.dependsOn("shop", b, List.of(b), Actor.SA)).hasMessageContaining("mã task khác");
+    assertThatThrownBy(() -> tasks.dependsOn("shop", b, List.of("NOPE-1"), Actor.SA)).hasMessageContaining("mã task khác");
+    assertThat(tasks.dependsOn("shop", b, List.of(a), Actor.SA).flags().dependsOn()).containsExactly(a);
+    assertThat(tasks.detail("shop", b).task().needsYou()).isFalse(); // informs only
+    put(a, TaskStatus.WAIT_CONFIRM);
+    tasks.transition("shop", a, "done", Actor.PMO);
+    assertThat(tasks.detail("shop", b).task().flags().dependsOn()).isEmpty();
+    assertThat(Files.readString(folder(b).resolve("history.md"))).contains("D-1 đã Done: gỡ phụ thuộc");
+
+    assertThat(TaskService.withSkipped("# V\n\n## Kết luận\nĐẠT\n", List.of("it")))
+        .contains("## Kết luận\nĐẠT", "## Bước đã bỏ qua\n\n- it: PMO bỏ qua");
+    String twice = TaskService.withSkipped(TaskService.withSkipped("# V\n", List.of("it")), List.of("it", "e2e"));
+    assertThat(twice.split("## Bước đã bỏ qua", -1)).hasSize(2);
+    assertThat(twice).contains("- e2e:");
+  }
 }
