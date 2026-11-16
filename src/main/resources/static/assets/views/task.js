@@ -605,7 +605,7 @@ export async function renderTask(mid, right, project, id, state) {
     api(`/api/projects/${encodeURIComponent(project)}/agents`).catch(() => ({ working: {}, questions: {}, failed: [] }))]);
   const notice = state.masked ? el("p", { class: "warn" }, t("masked", { n: state.masked })) : null;
   state.masked = 0;
-  const body = el("div");
+  const body = el("div", { class: "tab-body" });
   const review = el("div");
   const totals = el("span", { class: "small" }, "–");
   const summary = detail.docs.includes("summary.md")
@@ -632,7 +632,7 @@ export async function renderTask(mid, right, project, id, state) {
     type: "button", class: `tab${name === "questions" ? " tab-questions" : ""}`, "data-tab": name, onclick: () => show(name)
   }, name === "questions" ? [t("questions"), " ", el("span", { class: "count" }, String(questions.length))]
     : t(name === "code" ? "codeSection" : name))));
-  const progress = el("div");
+  const progress = el("section", { class: "progress-panel", "aria-label": t("progress.title"), "aria-live": "polite" });
   const conflicts = el("div");
   if (thisRender !== lastRender) {
     return; // a newer refresh of the page is already on its way
@@ -647,8 +647,11 @@ export async function renderTask(mid, right, project, id, state) {
   if (thisRender !== lastRender) {
     return;
   }
-  fill(mid, el("h2", {}, `${detail.task.id} · ${detail.task.title}`), renderHandoff(project, detail.task), conflicts, progress,
+  const oldBody = mid.dataset.task === id ? mid.querySelector(":scope > .tab-body") : null;
+  const bodyTop = oldBody ? oldBody.scrollTop : 0;
+  fill(mid, el("h2", {}, `${detail.task.id} · ${detail.task.title}`), progress, renderHandoff(project, detail.task), conflicts,
     review, tabs, body);
+  body.scrollTop = bodyTop; // the tab scrolls on its own now: a refresh keeps where the PMO was reading
   if (mid.dataset.task !== id) {
     mid.dataset.task = id;
     mid.scrollTop = 0;

@@ -213,26 +213,36 @@ function drawBar(running) {
     paused ? el("div", { class: "small warn" }, t("room.pausedNote")) : null);
 }
 
-/** Banner above the ticket tabs while an agent works on it: who, how many steps, the latest step, a moving bar. */
+/** Fixed panel under the ticket title, one slot per agent (SA, Dev), always the same height: idle slots stay as placeholders. */
 function drawProgress(view) {
   const running = view.messages.filter((x) => x.from !== "PMO" && !x.card && x.state === "running");
-  if (!running.length) {
-    progress.box.replaceChildren();
-    return;
-  }
-  fill(progress.box, running.map((m) => {
-    const role = m.mode === "verify" ? "VERIFY" : m.from;
+  fill(progress.box, ["SA", "DEV"].map((who) => {
+    const mine = running.filter((m) => m.from === who);
+    const m = mine.at(-1);
+    if (!m) {
+      return el("div", { class: "progress idle" },
+        el("div", { class: "row small" }, avatar(who), el("span", { class: "muted" }, t("progress.idle", { role: AVATAR[who] }))),
+        el("div", { class: "bar" }), el("div", { class: "small muted now" }, " "));
+    }
+    const role = m.mode === "verify" ? "VERIFY" : who;
     const last = m.steps.at(-1);
+    const more = mine.length > 1 ? ` · +${mine.length - 1}` : "";
     return el("div", { class: `progress ${role.toLowerCase()}` },
-      el("div", { class: "row small" }, el("strong", {}, t(`work.${role}`)),
-        el("span", { class: "muted grow" }, ` · ${sessionLabel(m)} · ${t("steps", { n: m.steps.length })} · ${m.at}`)),
+      el("div", { class: "row small" }, avatar(who, true), el("strong", {}, t(`work.${role}`)),
+        el("span", { class: "muted grow" }, ` · ${sessionLabel(m)} · ${t("steps", { n: m.steps.length })} · ${m.at}${more}`)),
       el("div", { class: "bar" }),
-      last ? el("div", { class: "small muted now" }, stepLabel(last).slice(0, 200)) : null);
+      el("div", { class: "small muted now" }, last ? stepLabel(last).slice(0, 200) : " "));
   }));
 }
 
 export async function renderProgress(box, project, id) {
+  const carry = showing(progress, { project, taskId: id }) && progress.box !== box ? [...progress.box.childNodes] : null;
   progress = { box, project, id };
+  if (carry) {
+    box.replaceChildren(...carry); // keep the old slots until the fetch answers
+  } else {
+    drawProgress({ messages: [] }); // idle slots at once: the panel never changes height
+  }
   drawProgress(await api(`${base(project, id)}/chat`));
 }
 
