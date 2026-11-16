@@ -16,7 +16,7 @@ export function diffView(text) {
   }, line + "\n")));
 }
 
-export const STATUSES = ["new", "analysis", "wait_approval", "ready", "implement", "verify", "wait_confirm", "done", "cancelled"];
+export const STATUSES = ["new", "analysis", "wait_approval", "ready", "implement", "verify", "wait_confirm", "done", "paused", "cancelled"];
 export const WAITS_FOR_PMO = ["wait_approval", "wait_confirm"];
 
 export async function api(path, { method = "GET", body } = {}) {

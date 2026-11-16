@@ -160,8 +160,8 @@ public class Orchestrator {
         mark(project, id, next, "SKIPPED", "ticket đã " + t.status().code());
         continue;
       }
-      if (t.flags().syncPaused()) {
-        return; // FR-83: recorded, runs when the PMO turns sync back on
+      if (t.flags().syncPaused() || t.status() == TaskStatus.PAUSED) {
+        return; // FR-83 / group H: recorded, runs when the PMO turns sync back on or resumes the ticket
       }
       if (!next.kind().when.contains(t.status())) {
         mark(project, id, next, "SKIPPED", "ticket ở " + t.status().code() + ", luật " + next.kind() + " chỉ chạy ở "
@@ -511,7 +511,8 @@ public class Orchestrator {
         continue;
       }
       for (Task t : tasks.list(p.name())) {
-        if ((t.status() != TaskStatus.IMPLEMENT && t.status() != TaskStatus.VERIFY) || agents.busy(p.name(), t.id())) {
+        boolean waiting = t.status() == TaskStatus.WAIT_CONFIRM;
+        if ((t.status() != TaskStatus.IMPLEMENT && t.status() != TaskStatus.VERIFY && !waiting) || agents.busy(p.name(), t.id())) {
           continue;
         }
         try {
@@ -521,6 +522,9 @@ public class Orchestrator {
           }
           dev.writeChanges(p.name(), t.id());
           agents.card(p.name(), t.id(), Card.notice("info", "Phát hiện PMO tự sửa code:\n" + c.text()));
+          if (waiting) {
+            verifyAgain(p.name(), t.id());
+          }
           enqueue(p.name(), t.id(), Kind.PMO_CODE_CHANGE, Map.of("text", "Commit PMO tự làm:\n" + c.text(), "fingerprint", c.fingerprint(),
               "source", "PMO"), null, 0);
           n++;
@@ -530,6 +534,29 @@ public class Orchestrator {
       }
     }
     return n;
+  }
+
+  /**
+   * Group H: the PMO changed code while the ticket waited for result approval. WAIT_CONFIRM → VERIFY; DevMap runs the quality gate
+   * on the new commit (push only sends a commit that passed it), then SA verifies again; a failing gate goes back to Dev.
+   */
+  private void verifyAgain(String project, String id) {
+    tasks.transition(project, id, TaskStatus.VERIFY.code(), Actor.DEVMAP);
+    boolean passed;
+    try {
+      passed = dev.gate(project, id, Actor.DEVMAP).stream().allMatch(r -> r.passed());
+    } catch (RuntimeException e) {
+      passed = false;
+      tasks.note(project, id, Actor.DEVMAP, "Không chạy được quality gate sau khi PMO sửa code: " + e.getMessage());
+    }
+    agents.card(project, id, Card.notice("important", "PMO sửa code khi đang chờ duyệt kết quả: " + (passed
+        ? "quality gate đạt, SA kiểm chứng lại trước khi duyệt." : "quality gate không đạt, trả về Dev sửa.")));
+    if (passed) {
+      agents.verify(project, id);
+    } else {
+      tasks.transition(project, id, TaskStatus.IMPLEMENT.code(), Actor.DEVMAP);
+      agents.implement(project, id);
+    }
   }
 
   /** FR-82: events that were running when DevMap stopped run again; then the PMO-edit watcher starts. */

@@ -27,6 +27,7 @@ Chạy toàn bộ: `./mvnw verify` (JUnit 5 + Checkstyle + ESLint). Dự án m�
 | AC-19 Không đồng bộ thứ không cần | SYNC | Đạt (tự động) | `SyncServiceTest.rebuildableAndMachineFilesAreNotSynced` |
 | AC-20 Bí mật | SYNC | Đạt (tự động) | `SyncServiceTest.secretInAChangedFileBlocksTheCommit`, `SyncServiceTest.remoteUrlNeverCarriesAToken` |
 | AC-31 → AC-50 Room | ROOM | Đạt (agent giả, tự động); K-12 với Claude Code thật chưa chạy | Mục "Room và đồng bộ giữa agent" |
+| AC-51 → AC-55, AC-62 → AC-65 Luồng mới | CR-04 bước 1 | Đạt (tự động, agent giả); K-13 chưa chạy | Mục "Luồng vận hành ticket mới" |
 
 ## Test tự động Phase 1
 
@@ -314,7 +315,7 @@ Agent giả (`FakeAgent`) đi qua MCP thật, repo git thật của `samples/sho
 | `RoomFlowTest.eventsRunInOrderAndSurviveARestart` | AC-37, FR-83 |
 | `RoomFlowTest.undoRestoresThePreviousVersionAndTellsDev` | AC-38 |
 | `RoomFlowTest.twoJobsInOneMessageRunInParallel` | AC-39 (hai luồng thật, mỗi phiên thấy phiên kia đang chạy) |
-| `TaskServiceTest.everyPairOutsideTheTableIsRefused` | AC-40: mọi cặp ngoài bảng FR-86, mọi vai |
+| `TaskServiceTest.everyPairOutsideTheTableIsRefused` | AC-40 (nay theo bảng CR-04 §7, xem AC-55) |
 | `TaskServiceTest.oldStatusesMigrate` | AC-41 |
 | `RoomFlowTest.caseA1KeepsImplementing` | AC-42 |
 | `RoomFlowTest.caseA2StopsDevCommitsWipAndReapproves` | AC-43 |
@@ -334,3 +335,30 @@ Agent giả (`FakeAgent`) đi qua MCP thật, repo git thật của `samples/sho
 - [ ] Ghi token vào/ra của từng phiên tự kích hoạt (history.md, hộp token "Đồng bộ tự động") để tính trung bình một lần đồng bộ.
 - [ ] Bấm Hoàn tác trên thẻ cập nhật; bấm "Tạm dừng đồng bộ", để Dev ghi một đề xuất, bật lại: sự kiện chạy.
 - [ ] Folder dữ liệu thật có ticket `in_dev`/`sa_verify`: khởi động DevMap, trạng thái hiện đúng, history.md có dòng migration.
+
+## Luồng vận hành ticket mới (CR-04, `docs/CR-luong-van-hanh-ticket.md`)
+
+Bước 1: máy trạng thái, mức rủi ro, bất biến, migration. Agent giả, git thật của `samples/shop`.
+
+| Test | AC |
+| --- | --- |
+| `TaskServiceTest.lightSkipsSolutionGateButNotResultGate` | AC-51: LIGHT `analysis → ready`, vẫn dừng ở `wait_confirm`, chỉ PMO đưa sang Done; STANDARD xin `ready` bị từ chối |
+| `TaskServiceTest.lightWithMidChangeMustBeApprovedAgain` | AC-52: LIGHT đổi AC giữa chừng → `wait_approval` "chốt lại · v2", chốt → `implement` |
+| `TaskServiceTest.hardRuleRaisesRiskLevel`, `TaskServiceTest.riskFloor` | AC-53, FR-103, bất biến 7 |
+| `TaskServiceTest.rejectionNeedsFeedbackAndIsRouted`, `AgentServiceTest.reanalysisBeforeApprovalStartsSa` | AC-54: góp ý bắt buộc, lỗi code → `implement`, hiểu sai → `analysis`, "Đổi" |
+| `TaskServiceTest.everyPairOutsideTheTableIsRefused`, `RoomFlowTest.loopStopsAfterTwoRoundsAndHourlyCapPauses` | AC-55, FR-130 (1), (6): mọi cặp ngoài bảng, mọi vai, có dòng log; SA ↔ Dev nhiều vòng không đổi `status` |
+| `TaskServiceTest.pauseAndResume`, `RoomFlowTest.pauseWhileImplementingKeepsWipAndResumePullsBase` | AC-62, bất biến 3 |
+| `TaskServiceTest.pmoCancelsAndRestores`, `RoomFlowTest.cancelThenRestoreKeepsEverything` | AC-63 |
+| `TaskServiceTest.raisingLightBeforeApprovalGoesToTheGate`, `RoomFlowTest.raisingLightWhileImplementingStopsDevAndAsksApproval` | AC-64 |
+| `RoomFlowTest.pmoEditWhileWaitingForApprovalVerifiesAgain` | AC-65 |
+| `TaskServiceTest.sixDisplayStates` | FR-99 |
+| `TaskServiceTest.oldStatusesMigrate` | CR-04 §12: `task.md.bak`, `risk_level`, chạy lại không đổi |
+
+**K-13 (Claude Code thật trên `samples/shop`)** — chưa chạy
+
+- [ ] Ticket MAINT sửa chữ ở order-service: SA gọi `set_risk LIGHT`, ticket đi thẳng Sẵn sàng, không có bước chốt.
+- [ ] Ticket có plan nhắc file `db/migration/…sql`: SA đề xuất LIGHT, history.md ghi "không hạ xuống LIGHT".
+- [ ] Chờ duyệt kết quả, bấm "Không đồng ý" với "bấm hoàn tiền lỗi 500": Dev tự chạy với góp ý; bấm "Đổi" → Dev dừng, SA chạy.
+- [ ] Đang triển khai bấm Tạm dừng: có commit `WIP(<mã>)`; merge một commit vào nhánh `test`; Tiếp tục: Dev chạy trên code đã pull.
+- [ ] Folder dữ liệu cũ (trước CR-04): khởi động DevMap, mỗi ticket có `task.md.bak`, `risk_level`, dòng "Migration luồng CR-04".
+

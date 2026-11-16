@@ -118,6 +118,7 @@ ol.queue a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; w
 .badge.analysis, .badge.implement, .badge.verify { background: #dbeafe; color: #1d4ed8; }
 .badge.ready { background: #ede9fe; color: #6d28d9; }
 .badge.done { background: #dcfce7; color: #15803d; }
+.badge.paused { background: #f1f5f9; color: #64748b; }
 .badge.cancelled { background: #f1f5f9; color: #64748b; text-decoration: line-through; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; }

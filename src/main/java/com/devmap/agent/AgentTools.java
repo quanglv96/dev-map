@@ -94,9 +94,14 @@ class AgentTools {
           "from?:integer:Dòng đầu", "to?:integer:Dòng cuối"),
       tool("write_ticket_doc", "Ghi tài liệu của ticket (SA: analysis.md, plan.md, summary.md, verify.md; Dev: summary.md). Bí mật bị che.",
           Set.of(Role.SA, Role.DEV), "name:string:Tên tài liệu", "content:string:Nội dung Markdown đầy đủ"),
-      tool("set_status", "Chuyển trạng thái ticket. SA: wait_approval (gửi PMO chốt), implement (kiểm chứng thấy lệch: trả về Dev), "
-          + "wait_confirm (kiểm chứng đạt). Dev: verify (xong, gate đạt). Không chốt giải pháp hay push thay PMO được.",
+      tool("set_status", "Chuyển trạng thái ticket. SA: wait_approval (xong phân tích; mức LIGHT chưa từng triển khai thì DevMap tự "
+          + "đưa sang ready, không qua PMO chốt), implement (kiểm chứng thấy lệch: trả về Dev), wait_confirm (kiểm chứng đạt). "
+          + "Dev: verify (xong, gate đạt). Không chốt giải pháp hay push thay PMO được.",
           Set.of(Role.SA, Role.DEV), "to:string:Trạng thái đích"),
+      tool("set_risk", "Đề xuất mức rủi ro khi phân tích (FR-102): LIGHT (sửa nhỏ, 1 service, không đổi API/DB), STANDARD (tính năng "
+          + "thông thường), DEEP (tiền, thanh toán, phân quyền, nhiều service, đổi DB schema/contract API). DevMap không cho hạ dưới "
+          + "luật cứng (DB, migration, OpenAPI/proto, từ 2 service → tối thiểu STANDARD; module nhạy cảm → DEEP).", Set.of(Role.SA),
+          "level:string:LIGHT | STANDARD | DEEP", "reason:string:Lý do ngắn"),
       tool("write_proposal", "Ghi phát hiện/đề xuất có cấu trúc (FR-75); bên kia tự nhận qua sự kiện, PMO thấy thẻ trong room. Dev dùng "
           + "khi thấy bug, cần đổi giải pháp/phạm vi; trước khi PMO chốt, Dev chỉ được ghi đề xuất.", Set.of(Role.SA, Role.DEV),
           "type:string:BUG_FOUND | SOLUTION_CHANGE | SCOPE_CHANGE | QUESTION", "summary:string:Tóm tắt một câu",
@@ -179,6 +184,7 @@ class AgentTools {
           args.path("to").asInt(args.path("from").asInt(1) + SNIPPET_LINES - 1));
       case "write_ticket_doc" -> writeDoc(s, text(args, "name"), text(args, "content"));
       case "set_status" -> setStatus(s, text(args, "to"));
+      case "set_risk" -> setRisk(s, text(args, "level"), args.path("reason").asText(""));
       case "set_repos" -> setRepos(s, args.path("repos"), args.path("branch").asText(""));
       case "write_proposal" -> writeProposal(s, args);
       case "resolve_proposal" -> {
@@ -473,8 +479,20 @@ class AgentTools {
     if (t.status() == TaskStatus.VERIFY) {
       requireVerified(s, t, to.equals(TaskStatus.WAIT_CONFIRM.code()));
     }
-    tasks.transition(s.project, s.taskId, to, s.role.actor);
-    return "Ticket chuyển sang " + to;
+    Task moved = tasks.transition(s.project, s.taskId, to, s.role.actor);
+    return "Ticket chuyển sang " + moved.status().code() + (moved.status().code().equals(to) ? ""
+        : " (mức " + moved.riskLevel() + ": " + (moved.status() == TaskStatus.READY ? "bỏ qua chốt giải pháp" : "phải chờ PMO chốt") + ")");
+  }
+
+  /** FR-102: SA proposes the level while the plan is still open; afterwards only the PMO changes it (group H). */
+  private String setRisk(AgentSession s, String level, String reason) {
+    TaskStatus st = tasks.detail(s.project, s.taskId).task().status();
+    if (!PLANNING.contains(st)) {
+      throw new IllegalArgumentException("Chỉ đề xuất mức rủi ro khi đang phân tích; ticket ở " + st.code() + ", PMO tự đổi nếu cần");
+    }
+    Task t = tasks.setRisk(s.project, s.taskId, level, reason, s.role.actor);
+    return "Mức rủi ro: " + t.riskLevel() + (t.riskLevel().name().equalsIgnoreCase(level.strip()) ? ""
+        : " (không hạ dưới luật cứng: " + tasks.floor(s.project, s.taskId).reason() + ")");
   }
 
   /** FR-43 / FR-11 / AC-11: SA decides only after writing verify.md in this session; passing needs every flagged item addressed. */
@@ -672,7 +690,7 @@ class AgentTools {
       case "write_file", "edit_file", "delete_file" -> "scope + chặn file bí mật (FR-32, FR-34)";
       case "commit" -> "git.commit_template, scope";
       case "run_quality_gate" -> "quality: tách lớp, phân tích tĩnh, unit test";
-      case "set_status", "set_repos" -> "bảng chuyển trạng thái FR-86, cổng duyệt PMO";
+      case "set_status", "set_repos", "set_risk" -> "bảng chuyển trạng thái CR-04 §7, cổng duyệt PMO, luật cứng FR-103";
       case "write_proposal", "resolve_proposal" -> "đề xuất có cấu trúc, che bí mật (FR-75)";
       default -> "lọc bí mật, ngữ cảnh 2–3 tầng, không nguyên file (FR-34/35)";
     };

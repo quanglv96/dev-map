@@ -40,7 +40,12 @@ public class TaskService {
   /** Who asks for an action. Only the PMO passes the gates. DEVMAP: documents the tool itself writes (tests.md, changes.md). */
   public enum Actor { PMO, SA, DEV, DEVMAP }
 
-  public record Action(String to, boolean pmoGate) {
+  /** to: target status; pmoGate: one of the two gates; feedback: "Không chốt / Không đồng ý", feedback required (FR-124). */
+  public record Action(String to, boolean pmoGate, boolean feedback) {
+
+    public Action(String to, boolean pmoGate) {
+      this(to, pmoGate, false);
+    }
   }
 
   /** reapproval: plan.md version when the ticket waits for "chốt lại · v<n>" (FR-87), null for the first approval. */
@@ -85,23 +90,38 @@ public class TaskService {
     Stored s = stored(project, id);
     TaskStatus from = s.task().status();
     boolean before = implementedBefore(s);
-    // DONE → ANALYSIS only through "Báo bug / Bổ sung logic"; approval goes to READY the first time, IMPLEMENT after (FR-86)
-    List<Action> actions = from.next().stream().sorted()
-        .filter(to -> from != TaskStatus.DONE)
-        .filter(to -> from != TaskStatus.WAIT_APPROVAL || to == TaskStatus.ANALYSIS || (to == TaskStatus.IMPLEMENT) == before)
-        .map(to -> new Action(to.code(), from.isPmoGate(to) || from.isReanalysis(to))).toList();
     int pos = repo.readQueue(dir(project)).indexOf(id);
     Integer re = from == TaskStatus.WAIT_APPROVAL && before ? repo.versionCount(s.folder(), "plan.md") : null;
-    return new Detail(s.task(), repo.docs(s.folder()), actions, pos < 0 ? null : pos + 1, re);
+    return new Detail(s.task(), repo.docs(s.folder()), actions(from, before), pos < 0 ? null : pos + 1, re);
   }
 
-  /** The ticket went through IMPLEMENT before (worktrees exist): approving again returns straight to IMPLEMENT (FR-86). */
+  /**
+   * FR-127: only the moves the PMO can make now. Gates: approve (READY the first time, IMPLEMENT after) or reject with feedback;
+   * pause, resume and restore have their own calls and show here as pseudo-targets (paused, resume, analysis from cancelled).
+   * Cancel (menu "⋯") and "Báo bug / Bổ sung logic" (DONE) are not listed.
+   */
+  static List<Action> actions(TaskStatus from, boolean before) {
+    return switch (from) {
+      case WAIT_APPROVAL -> List.of(new Action(before ? TaskStatus.IMPLEMENT.code() : TaskStatus.READY.code(), true),
+          new Action(TaskStatus.ANALYSIS.code(), false, true));
+      case WAIT_CONFIRM -> List.of(new Action(TaskStatus.DONE.code(), true), new Action(TaskStatus.IMPLEMENT.code(), false, true));
+      case PAUSED -> List.of(new Action("resume", false));
+      case CANCELLED -> List.of(new Action(TaskStatus.ANALYSIS.code(), false));
+      case DONE -> List.of();
+      default -> List.of(new Action(TaskStatus.PAUSED.code(), false));
+    };
+  }
+
+  /**
+   * The ticket went through IMPLEMENT before (worktrees exist, or it was sent back to analysis from implement/verify): approving
+   * again returns straight to IMPLEMENT (group D) and a LIGHT ticket must still be approved again (FR-104).
+   */
   public boolean implementedBefore(String project, String id) {
     return implementedBefore(stored(project, id));
   }
 
   boolean implementedBefore(Stored s) {
-    return !repo.readDevState(s.folder()).repos().isEmpty();
+    return s.task().flags().midChange() || !repo.readDevState(s.folder()).repos().isEmpty();
   }
 
   // ponytail: one lock for all ticket writes; per-project locks if parallel agents ever contend
@@ -124,8 +144,8 @@ public class TaskService {
     String slug = RequestCleaner.slug(name);
     List<String> modules = cleaner.mentioned(name + "\n" + req.text(), moduleNames(cfg));
     String now = now();
-    Task task = new Task(id, type, name, TaskStatus.NEW, reposOf(cfg, modules),
-        cfg.branchPatterns().get(type).replace("{code}", id).replace("{slug}", slug), 0, 0, now, now, null, null);
+    Task task = Task.fresh(id, type, name, reposOf(cfg, modules),
+        cfg.branchPatterns().get(type).replace("{code}", id).replace("{slug}", slug), now);
 
     Path folder = dir.resolve("tasks").resolve(id + "-" + slug);
     repo.writeTask(folder, task, "# " + name + "\n\n## Yêu cầu gốc của PMO\n\n" + req.text() + "\n");
@@ -139,28 +159,62 @@ public class TaskService {
     return new Created(task, masked);
   }
 
+  /**
+   * FR-105: a move of the table in CR-04 §7, checked here whatever the caller (NFR-03, FR-130). Side states and gate refusals have
+   * their own calls: pause/resume, cancel/restore, reject (feedback), setRisk, reopen. Leaving ANALYSIS, the risk level routes the
+   * ticket: LIGHT and never implemented → READY (no solution gate) even when WAIT_APPROVAL was asked; anything else → WAIT_APPROVAL,
+   * and asking READY for it is refused.
+   */
   public synchronized Task transition(String project, String id, String toCode, Actor actor) {
     Stored s = stored(project, id);
     TaskStatus from = s.task().status();
     TaskStatus to = TaskStatus.parse(toCode);
-    if (!from.next().contains(to)) {
-      throw new IllegalArgumentException("Không chuyển được từ " + from.code() + " sang " + to.code() + " (ngoài bảng FR-86)");
+    refuseOutsideTable(s, from, to, actor);
+    if (to == TaskStatus.PAUSED || to == TaskStatus.CANCELLED || from == TaskStatus.PAUSED || from == TaskStatus.CANCELLED) {
+      throw new IllegalArgumentException("Dùng Tạm dừng / Tiếp tục / Huỷ / Khôi phục cho " + from.code() + " → " + to.code());
     }
     if (from == TaskStatus.DONE) {
       throw new IllegalArgumentException("Ticket đã Done: dùng \"Báo bug\" hoặc \"Bổ sung logic\" để mở lại");
     }
+    if ((from == TaskStatus.READY || from == TaskStatus.IMPLEMENT) && to == TaskStatus.WAIT_APPROVAL) {
+      throw new IllegalArgumentException("Về Chờ chốt giải pháp từ " + from.code() + " chỉ qua \"Đổi mức rủi ro\" (nhóm H)");
+    }
     if (from.isPmoGate(to) && actor != Actor.PMO) {
-      throw new PmoOnlyException("Chỉ PMO được " + (from == TaskStatus.WAIT_APPROVAL ? to == TaskStatus.ANALYSIS
-          ? "yêu cầu phân tích lại" : "chốt giải pháp" : from == TaskStatus.CANCELLED ? "mở lại ticket đã huỷ"
-          : to == TaskStatus.IMPLEMENT ? "yêu cầu sửa" : "xác nhận push"));
+      throw new PmoOnlyException("Chỉ PMO được " + (from == TaskStatus.WAIT_APPROVAL ? "chốt giải pháp" : "đồng ý push"));
+    }
+    boolean pushRejected = actor == Actor.DEVMAP && from == TaskStatus.WAIT_CONFIRM && to == TaskStatus.IMPLEMENT;
+    if (from.isRejection(to) && !pushRejected) {
+      if (actor != Actor.PMO) {
+        throw new PmoOnlyException("Chỉ PMO được " + (from == TaskStatus.WAIT_APPROVAL ? "không chốt giải pháp" : "không đồng ý kết quả"));
+      }
+      throw new IllegalArgumentException((from == TaskStatus.WAIT_APPROVAL ? "Không chốt" : "Không đồng ý")
+          + " cần góp ý: dùng nút trên thẻ quyết định (FR-124)");
     }
     if (from.isReanalysis(to) && actor != Actor.PMO && actor != Actor.DEVMAP) {
       throw new PmoOnlyException("Chỉ PMO (yêu cầu phân tích lại) hoặc DevMap (thay đổi ảnh hưởng AC, business rule, phạm vi) "
           + "đưa ticket về phân tích");
     }
-    boolean approve = from == TaskStatus.WAIT_APPROVAL && to != TaskStatus.ANALYSIS;
+    if (from == TaskStatus.WAIT_CONFIRM && to == TaskStatus.VERIFY && actor != Actor.DEVMAP) {
+      throw new PmoOnlyException("Chỉ DevMap đưa ticket từ chờ duyệt về kiểm chứng lại (nhánh nền đổi, PMO tự sửa code)");
+    }
+    String rule = from.isPmoGate(to) ? "cổng duyệt PMO (NFR-03)" : pushRejected ? "push bị từ chối (nhóm G)" : "bảng CR-04 §7";
+    Task task = s.task();
+    if (from == TaskStatus.ANALYSIS) {
+      task = raiseToFloor(project, s);
+      boolean skip = task.riskLevel() == RiskLevel.LIGHT && !implementedBefore(s);
+      if (to == TaskStatus.READY && !skip) {
+        throw new IllegalArgumentException("Mức " + task.riskLevel() + (implementedBefore(s) ? ", ticket đã từng triển khai" : "")
+            + ": phải qua Chờ chốt giải pháp (FR-102, FR-104)");
+      }
+      to = skip ? TaskStatus.READY : TaskStatus.WAIT_APPROVAL;
+      if (skip && docBlank(s, "plan.md")) {
+        throw new IllegalArgumentException("Chưa có plan.md, chưa sẵn sàng triển khai được");
+      }
+      rule = skip ? "mức Nhẹ: bỏ qua chốt giải pháp (FR-102)" : "mức " + task.riskLevel() + ": chờ PMO chốt (FR-102)";
+    }
+    boolean approve = from == TaskStatus.WAIT_APPROVAL && from.isPmoGate(to);
     if (approve) {
-      if (repo.readDoc(s.folder(), "plan.md").map(String::isBlank).orElse(true)) {
+      if (docBlank(s, "plan.md")) {
         throw new IllegalArgumentException("Chưa có plan.md, chưa chốt được giải pháp");
       }
       boolean before = implementedBefore(s);
@@ -177,17 +231,218 @@ public class TaskService {
     if (to == TaskStatus.DONE) {
       requirePushed(project, s);
     }
-    Task updated = s.task().withStatus(to, now());
+    Task updated = task.withStatus(to, now());
     if (approve) {
-      updated = updated.withFlags(updated.flags().withApprovedPlan(repo.versionCount(s.folder(), "plan.md"))
-          .withMidChange(false).withNeedsPmo(null), now());
+      updated = updated.withApprovalRound(updated.approvalRound() + 1).withFlags(updated.flags()
+          .withApprovedPlan(repo.versionCount(s.folder(), "plan.md")).withMidChange(false).withNeedsPmo(null), now());
+    } else if (from.isReanalysis(to)) {
+      updated = updated.withFlags(updated.flags().withMidChange(true), now()); // FR-104: approve again, even when LIGHT
     }
+    return move(project, s, updated, actor, rule, null);
+  }
+
+  /** FR-105 / FR-130 (6): a pair outside the table is refused and logged. */
+  private void refuseOutsideTable(Stored s, TaskStatus from, TaskStatus to, Actor actor) {
+    if (!from.next().contains(to)) {
+      history(s, actor, null, "FR-105", "Từ chối chuyển " + from.code() + " → " + to.code() + " (ngoài bảng CR-04 §7)");
+      throw new IllegalArgumentException("Không chuyển được từ " + from.code() + " sang " + to.code() + " (ngoài bảng CR-04 §7)");
+    }
+  }
+
+  /** Writes the moved ticket, keeps the queue, logs one line "from → to" with its source (FR-130 (5)). */
+  private Task move(String project, Stored s, Task updated, Actor actor, String rule, String why) {
+    TaskStatus from = s.task().status();
+    TaskStatus to = updated.status();
     repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
-    updateQueue(dir(project), id, to);
-    history(s, actor, null, from.isPmoGate(to) ? "cổng duyệt PMO (NFR-03)" : "bảng chuyển trạng thái FR-86",
-        "Chuyển trạng thái " + from.code() + " → " + to.code());
-    changed(project, id);
+    updateQueue(dir(project), s.task().id(), to);
+    history(s, actor, null, rule, "Chuyển trạng thái " + from.code() + " → " + to.code() + " · " + rule + (why == null ? "" : " · " + why));
+    changed(project, s.task().id());
     return updated;
+  }
+
+  private boolean docBlank(Stored s, String doc) {
+    return repo.readDoc(s.folder(), doc).map(String::isBlank).orElse(true);
+  }
+
+  // ---------------------------------------------------------------- risk level (FR-102 → FR-104)
+
+  /** FR-103: the hard-rule floor of a ticket from its repos, analysis.md, plan.md and the files changed so far. */
+  public RiskLevel.Floor floor(String project, String id) {
+    return floor(project, stored(project, id));
+  }
+
+  RiskLevel.Floor floor(String project, Stored s) {
+    StringBuilder text = new StringBuilder();
+    repo.readDoc(s.folder(), "analysis.md").ifPresent(t -> text.append(t).append('\n'));
+    repo.readDoc(s.folder(), "plan.md").ifPresent(t -> text.append(t).append('\n'));
+    for (DevState.RepoWork w : devState(project, s).repos()) {
+      Path wt = Path.of(w.worktree());
+      if (w.baseCommit() != null && Files.exists(wt)) {
+        try {
+          git.changedFiles(wt, w.baseCommit(), git.tip(wt, w.branch())).forEach(f -> text.append(f).append('\n'));
+        } catch (RuntimeException e) {
+          // a repo that cannot be read now is checked again on the next move
+        }
+      }
+    }
+    return RiskLevel.floor(s.task().repos(), text.toString(), project(project).config().room().sensitiveModules());
+  }
+
+  /** Leaving ANALYSIS: the level never stays below the hard rule (FR-103); the PMO may lower it again at the gate. */
+  private Task raiseToFloor(String project, Stored s) {
+    RiskLevel.Floor f = floor(project, s);
+    Task t = s.task();
+    if (f.level().ordinal() <= t.riskLevel().ordinal()) {
+      return t;
+    }
+    Task raised = t.withRisk(f.level(), now());
+    repo.writeTask(s.folder(), raised, repo.readTaskBody(s.folder()));
+    history(s, Actor.DEVMAP, null, "FR-103 luật cứng", "Nâng mức rủi ro " + t.riskLevel() + " → " + f.level() + ": " + f.reason());
+    return raised;
+  }
+
+  /**
+   * FR-102: SA proposes the level while analysing, the PMO changes it at any time. An agent never goes below the hard rule (FR-130
+   * (7)). LIGHT raised while READY/IMPLEMENT before any approval → WAIT_APPROVAL; the caller stopped Dev safely first (group H).
+   */
+  public synchronized Task setRisk(String project, String id, String level, String reason, Actor actor) {
+    Stored s = stored(project, id);
+    Task t = s.task();
+    if (t.status().isClosed()) {
+      throw new IllegalArgumentException("Ticket đã " + t.status().code());
+    }
+    RiskLevel want = RiskLevel.parse(level == null ? "" : level);
+    RiskLevel.Floor f = floor(project, s);
+    RiskLevel to = actor == Actor.PMO ? want : want.max(f.level());
+    String why = (reason == null || reason.isBlank() ? "" : ", " + masker.mask(reason.strip()).text())
+        + (to != want ? " (luật cứng: " + f.reason() + ")" : "");
+    if (to == t.riskLevel()) {
+      if (to != want) {
+        history(s, actor, null, "FR-103 luật cứng", "Giữ mức rủi ro " + to + ", không hạ xuống " + want + why);
+      }
+      return t;
+    }
+    Task updated = t.withRisk(to, now());
+    history(s, actor, null, "FR-102", "Đổi mức rủi ro " + t.riskLevel() + " → " + to + why);
+    boolean gate = t.riskLevel() == RiskLevel.LIGHT && to != RiskLevel.LIGHT && t.approvalRound() == 0
+        && (t.status() == TaskStatus.READY || t.status() == TaskStatus.IMPLEMENT);
+    if (!gate) {
+      repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
+      changed(project, id);
+      return updated;
+    }
+    updated = updated.withStatus(TaskStatus.WAIT_APPROVAL, now());
+    if (t.status() == TaskStatus.IMPLEMENT) {
+      updated = updated.withFlags(updated.flags().withMidChange(true), now()); // approval returns straight to IMPLEMENT
+    }
+    return move(project, s, updated, actor, "nhóm H: nâng mức từ Nhẹ, phải chốt giải pháp", null);
+  }
+
+  // ---------------------------------------------------------------- the PMO says no (group B, FR-106)
+
+  // ponytail: keyword guess, the PMO corrects it with "Đổi"; an SA classification session if the guess is often wrong
+  private static final Pattern REQUIREMENT = Pattern.compile("(?iu)(hiểu sai|hiểu nhầm|sai yêu cầu|không phải ý|sai ý|không đúng ý"
+      + "|yêu cầu|nghiệp vụ|business|\\bac-?\\d|tiêu chí|phạm vi|scope|quy tắc|chính sách|thiếu chức năng)");
+
+  /** FR-106: what a "Không đồng ý" points at: misunderstood requirement → ANALYSIS, otherwise a code fault → IMPLEMENT. */
+  static TaskStatus route(String feedback) {
+    return REQUIREMENT.matcher(feedback).find() ? TaskStatus.ANALYSIS : TaskStatus.IMPLEMENT;
+  }
+
+  /**
+   * "Không chốt" (WAIT_APPROVAL → ANALYSIS) or "Không đồng ý" (WAIT_CONFIRM → IMPLEMENT | ANALYSIS). Feedback is required; the PMO
+   * does not pick where it goes: DevMap routes it and the PMO may change the route afterwards ({@link #reroute}).
+   */
+  public synchronized Task reject(String project, String id, String feedback, Actor actor) {
+    requirePmo(actor, "không chốt / không đồng ý");
+    Stored s = stored(project, id);
+    TaskStatus from = s.task().status();
+    if (!from.waitsForPmo()) {
+      throw new IllegalArgumentException("Chỉ không chốt / không đồng ý khi ticket đang chờ PMO quyết (" + from.code() + ")");
+    }
+    if (feedback == null || feedback.strip().length() < 3) {
+      throw new IllegalArgumentException("Ghi góp ý (ít nhất một câu) để SA và Dev biết phải sửa gì");
+    }
+    String text = masker.mask(feedback.strip(), project(project).config().secrets()).text();
+    TaskStatus to = from == TaskStatus.WAIT_APPROVAL ? TaskStatus.ANALYSIS : route(text);
+    Task updated = s.task().withStatus(to, now())
+        .withFeedback(new Task.Feedback(now(), from, to, text, from == TaskStatus.WAIT_CONFIRM));
+    if (from == TaskStatus.WAIT_CONFIRM && to == TaskStatus.ANALYSIS) {
+      updated = updated.withFlags(updated.flags().withMidChange(true), now());
+    }
+    return move(project, s, updated, actor, from == TaskStatus.WAIT_APPROVAL ? "PMO không chốt (nhóm B)"
+        : "PMO không đồng ý, phân loại: " + routeLabel(to), "góp ý: " + text);
+  }
+
+  /** FR-106 "Đổi": the PMO corrects the route of the last "Không đồng ý", as long as the ticket has not moved since. */
+  public synchronized Task reroute(String project, String id, Actor actor) {
+    requirePmo(actor, "đổi phân loại góp ý");
+    Stored s = stored(project, id);
+    Task.Feedback f = s.task().feedback();
+    if (f == null || f.from() != TaskStatus.WAIT_CONFIRM || f.route() != s.task().status()) {
+      throw new IllegalArgumentException("Không có góp ý \"Không đồng ý\" nào để đổi phân loại (ticket đã chuyển bước)");
+    }
+    TaskStatus to = f.route() == TaskStatus.IMPLEMENT ? TaskStatus.ANALYSIS : TaskStatus.IMPLEMENT;
+    Task updated = s.task().withStatus(to, now()).withFeedback(new Task.Feedback(f.at(), f.from(), to, f.text(), false));
+    updated = updated.withFlags(updated.flags().withMidChange(to == TaskStatus.ANALYSIS), now());
+    return move(project, s, updated, actor, "PMO đổi phân loại góp ý: " + routeLabel(to), null);
+  }
+
+  private static String routeLabel(TaskStatus to) {
+    return to == TaskStatus.IMPLEMENT ? "lỗi code → Dev" : "hiểu sai yêu cầu → SA";
+  }
+
+  // ---------------------------------------------------------------- pause, resume, cancel, restore (group H)
+
+  /** Group H: the caller stopped the agents safely and committed WIP first; previous_status remembers where to resume. */
+  public synchronized Task pause(String project, String id, Actor actor) {
+    requirePmo(actor, "tạm dừng ticket");
+    Stored s = stored(project, id);
+    TaskStatus from = s.task().status();
+    refuseOutsideTable(s, from, TaskStatus.PAUSED, actor);
+    return move(project, s, s.task().withStatus(TaskStatus.PAUSED, now()).withPrevious(from), actor, "PMO tạm dừng (nhóm H)", null);
+  }
+
+  /** Group H: back to previous_status; the caller pulls the base branch before Dev goes on when that is IMPLEMENT. */
+  public synchronized Task resume(String project, String id, Actor actor) {
+    requirePmo(actor, "tiếp tục ticket");
+    Stored s = stored(project, id);
+    if (s.task().status() != TaskStatus.PAUSED) {
+      throw new IllegalArgumentException("Ticket không ở trạng thái tạm dừng");
+    }
+    TaskStatus to = s.task().previousStatus() == null ? TaskStatus.ANALYSIS : s.task().previousStatus();
+    refuseOutsideTable(s, TaskStatus.PAUSED, to, actor);
+    return move(project, s, s.task().withStatus(to, now()).withPrevious(null), actor, "PMO tiếp tục (nhóm H)", null);
+  }
+
+  /** Group H / D-66: from any state but DONE; documents, branch and local WIP stay, so "Khôi phục" can bring it back. */
+  public synchronized Task cancel(String project, String id, String reason, Actor actor) {
+    requirePmo(actor, "huỷ ticket");
+    Stored s = stored(project, id);
+    TaskStatus from = s.task().status();
+    if (from.isClosed()) {
+      throw new IllegalArgumentException("Ticket đã " + from.code());
+    }
+    refuseOutsideTable(s, from, TaskStatus.CANCELLED, actor);
+    String why = reason == null || reason.isBlank() ? null : masker.mask(reason.strip(), project(project).config().secrets()).text();
+    history(s, actor, "Huỷ ticket từ " + from.code() + (why == null ? "" : ", lý do: " + why));
+    return move(project, s, s.task().withStatus(TaskStatus.CANCELLED, now()).withPrevious(null), actor, "PMO huỷ (nhóm H)", null);
+  }
+
+  /** Group H "Khôi phục": CANCELLED → ANALYSIS; everything kept at cancel time is still there. */
+  public synchronized Task restoreCancelled(String project, String id, Actor actor) {
+    requirePmo(actor, "khôi phục ticket đã huỷ");
+    Stored s = stored(project, id);
+    if (s.task().status() != TaskStatus.CANCELLED) {
+      throw new IllegalArgumentException("Chỉ khôi phục được ticket đã huỷ");
+    }
+    return move(project, s, s.task().withStatus(TaskStatus.ANALYSIS, now()), actor, "PMO khôi phục (nhóm H)", null);
+  }
+
+  private static void requirePmo(Actor actor, String what) {
+    if (actor != Actor.PMO) {
+      throw new PmoOnlyException("Chỉ PMO được " + what);
+    }
   }
 
   public Doc readDoc(String project, String id, String name) {
@@ -258,7 +513,11 @@ public class TaskService {
     return updated;
   }
 
-  /** FR-85 / AC-41: rewrites task.md files that still carry an old status code; nothing else in the file changes. */
+  /**
+   * FR-85 / AC-41 / CR-04 §12: rewrites task.md files that still carry an old status code or no risk_level, once, with a log line.
+   * The old file is kept as task.md.bak; a ticket without a level gets STANDARD, raised by the hard rule (FR-103). The body and
+   * every other document stay byte for byte.
+   */
   public int migrate() {
     int n = 0;
     for (Project p : projects.list()) {
@@ -267,12 +526,18 @@ public class TaskService {
       }
       for (Stored s : repo.list(Path.of(p.dataDir()))) {
         synchronized (this) {
-          if (repo.hasLegacyStatus(s.folder())) {
-            repo.writeTask(s.folder(), s.task(), repo.readTaskBody(s.folder()));
-            history(s, Actor.DEVMAP, "Migration mô hình trạng thái mới (FR-85): trạng thái hiện là " + s.task().status().code()
-                + (s.task().reopened() > 0 ? ", mở lại " + s.task().reopened() + " lần" : ""));
-            n++;
+          if (!repo.needsMigration(s.folder())) {
+            continue;
           }
+          repo.backupTask(s.folder());
+          Task t = s.task();
+          RiskLevel.Floor f = floor(p.name(), s);
+          RiskLevel level = t.riskLevel().max(f.level());
+          repo.writeTask(s.folder(), t.withRisk(level, t.updated()), repo.readTaskBody(s.folder()));
+          history(s, Actor.DEVMAP, "Migration luồng CR-04: trạng thái " + t.status().code() + ", mức rủi ro " + level
+              + (f.level() == level && level != RiskLevel.STANDARD ? " (luật cứng: " + f.reason() + ")" : "")
+              + (t.reopened() > 0 ? ", mở lại " + t.reopened() + " lần" : "") + "; bản cũ ở task.md.bak");
+          n++;
         }
       }
     }
@@ -331,31 +596,9 @@ public class TaskService {
     return updated;
   }
 
-  /** D-66: the PMO cancels a ticket from any open state, with a reason; it is final, nothing is pushed. */
-  public synchronized Task cancel(String project, String id, String reason, Actor actor) {
-    if (actor != Actor.PMO) {
-      throw new PmoOnlyException("Chỉ PMO được huỷ ticket");
-    }
-    if (reason == null || reason.isBlank()) {
-      throw new IllegalArgumentException("Chưa ghi lý do huỷ ticket");
-    }
-    Stored s = stored(project, id);
-    TaskStatus from = s.task().status();
-    if (from.isClosed()) {
-      throw new IllegalArgumentException("Ticket đã " + from.code());
-    }
-    SecretMasker.Result why = masker.mask(reason.strip(), project(project).config().secrets());
-    Task updated = s.task().withStatus(TaskStatus.CANCELLED, now());
-    repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
-    updateQueue(dir(project), id, TaskStatus.CANCELLED);
-    history(s, actor, "Huỷ ticket từ " + from.code() + ", lý do: " + why.text());
-    changed(project, id);
-    return updated;
-  }
-
   /**
-   * D-72: the PMO sets any status by hand, with a reason, when the normal flow cannot move the ticket (stuck state, gate or push
-   * check that cannot pass). Skips next() and the gate/push checks on purpose; the reason goes to history.md.
+   * D-72 / D-83: the PMO moves a stuck ticket by hand, with a reason, when a gate or push check cannot pass. Skips those checks on
+   * purpose but stays inside the table of CR-04 §7 (FR-130 (6)); side states keep their own actions.
    */
   public synchronized Task forceStatus(String project, String id, String toCode, String reason, Actor actor) {
     if (actor != Actor.PMO) {
@@ -369,6 +612,10 @@ public class TaskService {
     TaskStatus to = TaskStatus.parse(toCode);
     if (from == to) {
       throw new IllegalArgumentException("Ticket đã ở " + to.code());
+    }
+    refuseOutsideTable(s, from, to, actor);
+    if (to == TaskStatus.PAUSED || to == TaskStatus.CANCELLED || from == TaskStatus.PAUSED || from == TaskStatus.CANCELLED) {
+      throw new IllegalArgumentException("Dùng Tạm dừng / Tiếp tục / Huỷ / Khôi phục cho " + from.code() + " → " + to.code());
     }
     SecretMasker.Result why = masker.mask(reason.strip(), project(project).config().secrets());
     Task updated = s.task().withStatus(to, now());

@@ -12,6 +12,7 @@ import com.devmap.secret.SecretMasker;
 import com.devmap.secret.SecretsConfig;
 import com.devmap.proposal.Proposal;
 import com.devmap.ticket.PmoOnlyException;
+import com.devmap.ticket.RiskLevel;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskChanged;
 import com.devmap.ticket.TaskService;
@@ -115,6 +116,12 @@ public class AgentService {
   static final String REVISE = "PMO yêu cầu phân tích lại: phương án chưa được chốt. Đọc spec.json, summary.md, analysis.md, plan.md, "
       + "xem lại phương án, sửa analysis.md và plan.md nếu cần, rồi set_status wait_approval.";
   static final String IMPLEMENT = "Triển khai theo plan.md đã chốt";
+  static final String RESUME_DEV = "PMO cho tiếp tục sau khi tạm dừng. DevMap đã pull nhánh nền; làm tiếp plan.md từ commit WIP, "
+      + "không làm lại phần đã commit.";
+  static final String RESUME_SA = "PMO cho tiếp tục ticket. Đọc spec.json, summary.md, analysis.md, plan.md, làm tiếp phần phân tích "
+      + "còn dở rồi set_status wait_approval.";
+  static final String FIX_ON_FEEDBACK = "DevMap phân loại góp ý là lỗi code. Sửa theo góp ý, thêm test hồi quy cho đúng lỗi này, "
+      + "chạy quality gate rồi set_status verify.";
   private static final Pattern QUESTIONS = Pattern.compile("(?imu)^#{1,6}\\s*(câu hỏi chờ pmo|questions for (the )?pmo).*$");
   private static final Pattern ITEM = Pattern.compile("^\\s*(?:\\d+[.)]|[-*])\\s+(.+)");
   private static final Pattern NONE = Pattern.compile("(?iu)^\\(?(không có|không còn|none|chưa có).*");
@@ -260,22 +267,36 @@ public class AgentService {
    * Still running after {@code seconds}: the provider ends it. Returns false when no Dev session was running.
    */
   public boolean stopDev(String project, String id, String reason, int seconds) {
-    String key = key(project, id, Role.DEV);
+    return stop(project, id, Role.DEV, reason, seconds);
+  }
+
+  /** FR-94 safe stop of one role's session (SA stops the same way: every later tool call is refused). */
+  private boolean stop(String project, String id, Role role, String reason, int seconds) {
+    String key = key(project, id, role);
     if (!busy.contains(key)) {
       return false;
     }
     stopRequests.put(key, reason);
     List<AgentSession> mine = live.values().stream()
-        .filter(s -> s.project.equals(project) && s.taskId.equals(id) && s.role == Role.DEV).toList();
+        .filter(s -> s.project.equals(project) && s.taskId.equals(id) && s.role == role).toList();
     mine.forEach(s -> s.stop = reason);
-    tasks.note(project, id, Actor.DEVMAP, "Yêu cầu Dev dừng an toàn sau thao tác sửa file hiện tại: " + reason);
+    String who = role == Role.DEV ? "Dev" : "SA";
+    tasks.note(project, id, Actor.DEVMAP, "Yêu cầu " + who + " dừng an toàn sau thao tác hiện tại: " + reason);
     if (!waitIdle(key, seconds * 1000L)) {
-      live.values().stream().filter(s -> s.project.equals(project) && s.taskId.equals(id) && s.role == Role.DEV)
+      live.values().stream().filter(s -> s.project.equals(project) && s.taskId.equals(id) && s.role == role)
           .forEach(s -> provider.cancel(s.token));
-      tasks.note(project, id, Actor.DEVMAP, "Dev không dừng trong " + seconds + " giây: huỷ phiên");
+      tasks.note(project, id, Actor.DEVMAP, who + " không dừng trong " + seconds + " giây: huỷ phiên");
       waitIdle(key, 10_000L);
     }
     return true;
+  }
+
+  /** FR-130 (3): every agent of the ticket stops safely, then Dev's work becomes a local WIP commit (never pushed). */
+  private List<String> halt(String project, String id, String reason) {
+    int seconds = projects.get(project).config().room().safeStopSeconds();
+    stop(project, id, Role.SA, reason, seconds);
+    stop(project, id, Role.DEV, reason, seconds);
+    return dev.wipCommit(project, id, reason, Actor.DEVMAP);
   }
 
   private boolean waitIdle(String key, long millis) {
@@ -303,16 +324,101 @@ public class AgentService {
     return submit(project, id, Role.DEV, Mode.ASK, IMPLEMENT, false, null, true);
   }
 
+  /** SA verifies the current code again (group H: the PMO changed code while the ticket waited for result approval). */
+  public ChatMessage verify(String project, String id) {
+    return submit(project, id, Role.SA, Mode.VERIFY, "", false, null, false);
+  }
+
   /** A new ticket goes to SA right away (PMO ticked "analyse now" on the form); SA moves it New → SA analysis as usual. */
   public ChatMessage analyzeNew(String project, String id) {
     return submit(project, id, Role.SA, Mode.ASK, AUTO_ANALYZE, false, null, true);
   }
 
-  /** D-66: no session may still be writing to a ticket the PMO cancels; FR-45 purge then runs on the change event. */
+  /** Group H "Huỷ": agents stop safely, WIP is committed locally, documents and branch stay; FR-45 purge runs on the change event. */
   public Task cancel(String project, String id, String reason) {
-    requireIdle(project, id);
+    if (!tasks.detail(project, id).task().status().isClosed()) {
+      halt(project, id, "PMO huỷ task");
+    }
     return tasks.cancel(project, id, reason, Actor.PMO);
   }
+
+  /** Group H "Tạm dừng": agents stop safely and WIP is committed locally first, so nothing is lost and nothing is pushed. */
+  public Task pause(String project, String id) {
+    TaskStatus from = tasks.detail(project, id).task().status();
+    if (!from.isPausable()) {
+      throw new IllegalArgumentException("Không tạm dừng được ticket đang " + from.code());
+    }
+    halt(project, id, "PMO tạm dừng task");
+    return tasks.pause(project, id, Actor.PMO);
+  }
+
+  /**
+   * Group H "Tiếp tục": back where it was. IMPLEMENT: Dev pulls the base branch (prepare) and goes on from the WIP commit; ANALYSIS:
+   * SA goes on; VERIFY: SA verifies again. Other states wait for the PMO or the queue as before.
+   */
+  public Task resume(String project, String id) {
+    Task t = tasks.resume(project, id, Actor.PMO);
+    switch (t.status()) {
+      case IMPLEMENT -> submit(project, id, Role.DEV, Mode.ASK, RESUME_DEV, false, null, false);
+      case NEW, ANALYSIS -> submit(project, id, Role.SA, Mode.ASK, RESUME_SA, false, null, false);
+      case VERIFY -> submit(project, id, Role.SA, Mode.VERIFY, "", false, null, false);
+      default -> {
+        // waits for the PMO (gates) or for its turn in the queue
+      }
+    }
+    return t;
+  }
+
+  /** Group H "Khôi phục": CANCELLED → ANALYSIS and SA picks the ticket up again from its documents. */
+  public Task restore(String project, String id) {
+    Task t = tasks.restoreCancelled(project, id, Actor.PMO);
+    submit(project, id, Role.SA, Mode.ASK, RESUME_SA, false, null, false);
+    return t;
+  }
+
+  /**
+   * Group B / FR-106: "Không chốt" or "Không đồng ý" with the PMO's feedback; DevMap routes it and the right agent starts with the
+   * feedback as its question: SA analyses again, or Dev fixes the code.
+   */
+  public Task reject(String project, String id, String feedback) {
+    requireIdle(project, id);
+    Task t = tasks.reject(project, id, feedback, Actor.PMO);
+    startOnFeedback(project, id, t);
+    return t;
+  }
+
+  /** FR-106 "Đổi": the other agent gets the feedback; the one that started on the wrong route stops safely first. */
+  public Task reroute(String project, String id) {
+    halt(project, id, "PMO đổi phân loại góp ý");
+    Task t = tasks.reroute(project, id, Actor.PMO);
+    startOnFeedback(project, id, t);
+    return t;
+  }
+
+  private void startOnFeedback(String project, String id, Task t) {
+    Task.Feedback f = t.feedback();
+    String head = (f.from() == TaskStatus.WAIT_APPROVAL ? "PMO không chốt giải pháp" : "PMO không đồng ý kết quả") + ". Góp ý: "
+        + f.text() + "\n\n";
+    if (t.status() == TaskStatus.IMPLEMENT) {
+      submit(project, id, Role.DEV, Mode.ASK, head + FIX_ON_FEEDBACK, false, null, false);
+    } else {
+      submit(project, id, Role.SA, Mode.ASK, head + (f.from() == TaskStatus.WAIT_APPROVAL ? REVISE : REANALYZE), false, null, false);
+    }
+  }
+
+  /**
+   * FR-102 / group H "Đổi mức rủi ro" by the PMO. Raising a LIGHT ticket that skipped the solution gate while READY or IMPLEMENT
+   * sends it to WAIT_APPROVAL; Dev stops safely and its work is committed as WIP first.
+   */
+  public Task setRisk(String project, String id, String level) {
+    Task t = tasks.detail(project, id).task();
+    RiskLevel to = RiskLevel.parse(level == null ? "" : level);
+    if (t.riskLevel() == RiskLevel.LIGHT && to != RiskLevel.LIGHT && t.approvalRound() == 0 && t.status() == TaskStatus.IMPLEMENT) {
+      halt(project, id, "PMO nâng mức rủi ro, phải chốt giải pháp");
+    }
+    return tasks.setRisk(project, id, level, null, Actor.PMO);
+  }
+
 
   /** D-72: no agent is started; the PMO resumes with the usual buttons (chat, Dev triển khai) once the status is right. */
   public Task forceStatus(String project, String id, String to, String reason) {

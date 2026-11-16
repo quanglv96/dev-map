@@ -197,7 +197,7 @@ class WebTest {
     mvc.perform(get("/api/projects/webshop/tasks/FEAT-001/doc").param("name", "spec.json").header(TokenFilter.HEADER, h))
         .andExpect(jsonPath("$.content").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("sk_live"))));
     mvc.perform(get("/api/projects/webshop/tasks/FEAT-001").header(TokenFilter.HEADER, h))
-        .andExpect(jsonPath("$.actions[0].to").value("wait_approval"));
+        .andExpect(jsonPath("$.actions[0].to").value("paused"));
     mvc.perform(get("/api/overview").header(TokenFilter.HEADER, h))
         .andExpect(jsonPath("$[0].running[0].id").value("FEAT-001"));
     mvc.perform(get("/api/events").header(TokenFilter.HEADER, h)).andExpect(status().isOk());

@@ -28,6 +28,7 @@ public class TaskRepository {
       .enable(SerializationFeature.INDENT_OUTPUT);
   private static final String FRONT = "---\n";
   private static final Pattern STATUS_LINE = Pattern.compile("(?m)^status: \"?([a-z_]+)\"?\\s*$");
+  private static final Pattern RISK_LINE = Pattern.compile("(?m)^risk_level: ");
   private static final Pattern LEGACY_REOPENED = Pattern.compile("(?m)^status: \"?reopened\"?\\s*$");
   private static final Pattern BUG_DOC = Pattern.compile("bugs/[A-Z]+-\\d{2,}\\.md");
 
@@ -70,10 +71,19 @@ public class TaskRepository {
     return LEGACY_REOPENED.matcher(front).find() && t.reopened() == 0 ? t.withReopened(1) : t;
   }
 
-  /** True when task.md still carries a pre-D-74 status code; TaskService.migrate rewrites it. */
-  public boolean hasLegacyStatus(Path folder) {
-    Matcher m = STATUS_LINE.matcher(read(folder.resolve("task.md")));
-    return m.find() && TaskStatus.LEGACY.containsKey(m.group(1));
+  /** True when task.md carries a pre-D-74 status code or no risk_level (before CR-04); TaskService.migrate rewrites it. */
+  public boolean needsMigration(Path folder) {
+    String text = read(folder.resolve("task.md"));
+    Matcher m = STATUS_LINE.matcher(text);
+    return m.find() && TaskStatus.LEGACY.containsKey(m.group(1)) || !RISK_LINE.matcher(text).find();
+  }
+
+  /** CR-04 §12: the file as it was before migration, kept once next to it. */
+  public void backupTask(Path folder) {
+    Path bak = folder.resolve("task.md.bak");
+    if (!Files.exists(bak)) {
+      Yaml.writeText(bak, read(folder.resolve("task.md")));
+    }
   }
 
   /** The Markdown body of task.md (the original request), without the YAML header. */

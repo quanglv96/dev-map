@@ -215,6 +215,16 @@ class RoomFlowTest {
     }
   }
 
+  /** Puts a fresh ticket in a status directly in task.md (setup only: the table of CR-04 §7 does not allow such jumps). */
+  void put(String id, String code) {
+    try {
+      Path f = tasks.folder("shop", id).resolve("task.md");
+      Files.writeString(f, Files.readString(f).replaceFirst("(?m)^status: [a-z_]+","status: " + code));
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
+  }
+
   TaskStatus status(String id) {
     return tasks.detail("shop", id).task().status();
   }
@@ -388,8 +398,8 @@ class RoomFlowTest {
 
     // hourly cap: 2 automatic sessions per hour, the third event waits and the ticket pauses for the PMO
     String other = tasks.create("shop", "MAINT", "R-36B", "trần", "x").task().id();
-    tasks.forceStatus("shop", other, "implement", "test", Actor.PMO);
-    config(new RoomConfig(null, null, null, 2, null, null, null, null, null));
+    put(other, "implement");
+    config(new RoomConfig(null, null, null, 2, null, null, null, null, null, null));
     int before = fake.calls.size();
     for (int i = 0; i < 3; i++) {
       sync.enqueue("shop", other, Kind.PMO_CODE_CHANGE, Map.of("text", "commit " + i), null, 0);
@@ -586,7 +596,7 @@ class RoomFlowTest {
   @Test
   void caseB3ReopensTheOtherTicketAndFlagsOverlap() throws Exception {
     String old = tasks.create("shop", "FEAT", "R-46A", "Thông báo đơn", "x").task().id();
-    tasks.forceStatus("shop", old, "done", "đã push trước đây", Actor.PMO);
+    put(old, "done");
     tasks.writeDoc("shop", old, "changes.md", "# Thay đổi – R-46A\n\n## order-service\n\n- Commit:\n  - abc123 notify\n- File sửa:\n"
         + "  - src/main/java/com/shop/order/service/OrderService.java\n", Actor.DEVMAP);
     String id = implementing("R-46");
@@ -633,7 +643,7 @@ class RoomFlowTest {
   @Test
   void bugCasesAreGuessedLocally() throws Exception {
     String old = tasks.create("shop", "FEAT", "R-48A", "Báo cáo", "x").task().id();
-    tasks.forceStatus("shop", old, "done", "đã push", Actor.PMO);
+    put(old, "done");
     tasks.writeDoc("shop", old, "changes.md", "- File sửa:\n  - src/main/java/com/shop/order/web/OrderReportController.java\n",
         Actor.DEVMAP);
     String id = implementing("R-48");
@@ -716,7 +726,7 @@ class RoomFlowTest {
     assertThat(done(id)).containsExactly(Kind.PMO_CODE_CHANGE);
 
     String other = tasks.create("shop", "FEAT", "R-77B", "Hoàn tiền cũ", "x").task().id();
-    tasks.forceStatus("shop", other, "done", "đã push", Actor.PMO);
+    put(other, "done");
     fake.scripts.add(c -> {
       assertThat(c.prompt()).contains("BUG_AFTER_DEPLOY", "REOPEN_BUG", "Hoàn tiền lần 2 bị trùng");
       tool(c, "write_ticket_doc", Map.of("name", "analysis.md", "content", "- AC-1 …\n- AC-2: BUG-01 không hoàn hai lần\n"));
@@ -811,5 +821,119 @@ class RoomFlowTest {
     assertThat(git.run(repo, "show", "--stat", "--format=", "HEAD").output()).contains("Half.java");
     assertThat(dev.view("shop", id).repos().get(0).pushedHead()).isNull();
     assertThat(history(id)).contains("Dev không dừng trong 1 giây: huỷ phiên", "commit WIP cục bộ");
+  }
+
+  // ---------------------------------------------------------------- CR-04 group H (AC-62 → AC-65)
+
+  /** A commit on the base branch "test" of order-service while the ticket branch stays checked out (someone else merged). */
+  void baseMoved(String file) throws Exception {
+    Path repo = repos.resolve("order-service");
+    Path side = tmp.resolve("base-" + file);
+    git.run(repo, "worktree", "add", side.toString(), "test");
+    Files.writeString(side.resolve(file), "base\n");
+    git.run(side, "add", file);
+    git.run(side, "commit", "-m", "base moved " + file);
+    git.run(repo, "worktree", "remove", side.toString());
+  }
+
+  /** AC-62: pause while implementing commits WIP locally; resume pulls the base branch and Dev goes on from the WIP commit. */
+  @Test
+  void pauseWhileImplementingKeepsWipAndResumePullsBase() throws Exception {
+    String id = implementing("R-62");
+    devWrote(id, Map.of(CODE + "Half.java", "package com.shop.order.service;\n\nclass Half {\n}\n"), false);
+    Task p = agents.pause("shop", id);
+    assertThat(p.status()).isEqualTo(TaskStatus.PAUSED);
+    assertThat(p.previousStatus()).isEqualTo(TaskStatus.IMPLEMENT);
+    Path repo = repos.resolve("order-service");
+    assertThat(git.run(repo, "log", "-1", "--format=%s").output()).contains("WIP(R-62): tạm dừng do PMO tạm dừng task");
+    assertThat(git.uncommitted(repo)).isEmpty();
+    assertThat(dev.view("shop", id).repos().get(0).pushedHead()).isNull(); // never pushed
+    String wip = git.head(repo);
+
+    baseMoved("BASE62.md");
+    fake.scripts.add(c -> {
+      assertThat(c.prompt()).contains("PMO cho tiếp tục sau khi tạm dừng", "Pull nhánh nền");
+      String log = git.run(repo, "log", "--format=%s").output();
+      assertThat(log).contains("WIP(R-62)", "base moved BASE62.md"); // Dev starts from WIP with the new base merged in
+      assertThat(git.run(repo, "merge-base", "--is-ancestor", wip, "HEAD").code()).isZero();
+      return "Đã làm tiếp";
+    });
+    Task r = agents.resume("shop", id);
+    assertThat(r.status()).isEqualTo(TaskStatus.IMPLEMENT);
+    assertThat(fake.calls).hasSize(1);
+    assertThat(history(id)).contains("implement → paused", "paused → implement", "pull nhánh nền");
+  }
+
+  /** AC-63: cancel then restore keeps documents, branch and WIP; the ticket comes back in ANALYSIS and SA picks it up. */
+  @Test
+  void cancelThenRestoreKeepsEverything() throws Exception {
+    String id = implementing("R-63");
+    devWrote(id, Map.of(CODE + "Draft.java", "package com.shop.order.service;\n\nclass Draft {\n}\n"), false);
+    Task c = agents.cancel("shop", id, null);
+    assertThat(c.status()).isEqualTo(TaskStatus.CANCELLED);
+    Path repo = repos.resolve("order-service");
+    String branch = tasks.detail("shop", id).task().branch();
+    assertThat(git.run(repo, "log", "-1", "--format=%s", branch).output()).contains("WIP(R-63)");
+    assertThat(git.run(repo, "show", "--stat", "--format=", branch).output()).contains("Draft.java");
+    assertThat(tasks.readDoc("shop", id, "plan.md").content()).isEqualTo(PLAN);
+
+    fake.scripts.add(call -> {
+      assertThat(call.prompt()).contains("PMO cho tiếp tục ticket");
+      return "Đã đọc lại tài liệu";
+    });
+    assertThat(agents.restore("shop", id).status()).isEqualTo(TaskStatus.ANALYSIS);
+    assertThat(fake.calls).hasSize(1);
+    assertThat(git.run(repo, "log", "-1", "--format=%s", branch).output()).contains("WIP(R-63)");
+    assertThat(tasks.readDoc("shop", id, "analysis.md").content()).isEqualTo(ANALYSIS);
+  }
+
+  /** AC-64: a LIGHT ticket raised to STANDARD while implementing: Dev stops safely (WIP), the ticket waits for approval. */
+  @Test
+  void raisingLightWhileImplementingStopsDevAndAsksApproval() throws Exception {
+    String id = tasks.create("shop", "MAINT", "R-64", "Đổi nhãn", "Đổi nhãn nút hoàn tiền ở order-service").task().id();
+    tasks.setRepos("shop", id, List.of("order-service"), Actor.PMO);
+    tasks.transition("shop", id, "analysis", Actor.SA);
+    tasks.writeDoc("shop", id, "analysis.md", ANALYSIS, Actor.SA);
+    tasks.writeDoc("shop", id, "plan.md", PLAN, Actor.SA);
+    tasks.setRisk("shop", id, "LIGHT", "chỉ đổi nhãn", Actor.SA);
+    assertThat(tasks.transition("shop", id, "wait_approval", Actor.SA).status()).isEqualTo(TaskStatus.READY);
+    dev.start("shop", id, Actor.DEV);
+    devWrote(id, Map.of(CODE + "Label.java", "package com.shop.order.service;\n\nclass Label {\n}\n"), false);
+
+    Task t = agents.setRisk("shop", id, "STANDARD");
+    assertThat(t.status()).isEqualTo(TaskStatus.WAIT_APPROVAL);
+    assertThat(t.riskLevel()).isEqualTo(com.devmap.ticket.RiskLevel.STANDARD);
+    Path repo = repos.resolve("order-service");
+    assertThat(git.run(repo, "log", "-1", "--format=%s").output()).contains("WIP(R-64)");
+    assertThat(history(id)).contains("implement → wait_approval · nhóm H: nâng mức từ Nhẹ");
+
+    sync.transition("shop", id, "implement"); // approved: straight back to IMPLEMENT, Dev gets the plan diff (REAPPROVED)
+    assertThat(status(id)).isEqualTo(TaskStatus.IMPLEMENT);
+  }
+
+  /** AC-65: the PMO commits code while the ticket waits for result approval → back to VERIFY, gate again, SA verifies again. */
+  @Test
+  void pmoEditWhileWaitingForApprovalVerifiesAgain() throws Exception {
+    String id = implementing("R-65");
+    devWrote(id, Map.of(CODE + "Refund.java", "package com.shop.order.service;\n\nclass Refund {\n}\n"), true);
+    fake.scripts.add(c -> "Dev xong");
+    agents.ask("shop", id, "dev", "Làm tiếp", false); // records the worktree heads of the last Dev session
+    dev.gate("shop", id, Actor.DEV);
+    tasks.transition("shop", id, "verify", Actor.DEV);
+    tasks.transition("shop", id, "wait_confirm", Actor.SA);
+
+    Path repo = repos.resolve("order-service");
+    Files.writeString(repo.resolve("PMO.md"), "pmo edit\n");
+    git.run(repo, "add", "PMO.md");
+    git.run(repo, "commit", "-m", "PMO tweak while waiting");
+    fake.scripts.add(c -> { // SA verification of the new code
+      assertThat(agents.chat("shop", id).messages().get(agents.chat("shop", id).messages().size() - 1).mode()).isEqualTo("verify");
+      return "Đang kiểm chứng lại";
+    });
+    assertThat(sync.scanPmoChanges()).isEqualTo(1);
+    assertThat(status(id)).isEqualTo(TaskStatus.VERIFY);
+    assertThat(history(id)).contains("wait_confirm → verify", "Chạy quality gate: đạt");
+    assertThat(dev.view("shop", id).repos().get(0).gatePassed()).isTrue(); // push would send the PMO's commit
+    assertThat(cards(id)).anySatisfy(c -> assertThat(c.text()).contains("SA kiểm chứng lại trước khi duyệt"));
   }
 }

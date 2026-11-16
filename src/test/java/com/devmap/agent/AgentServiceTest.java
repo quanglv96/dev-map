@@ -574,7 +574,7 @@ class AgentServiceTest {
     assertThat(agents.chat("shop", id).messages()).last().satisfies(m -> assertThat(m.from()).isEqualTo("SA"));
   }
 
-  /** FEAT-005: "Yêu cầu phân tích lại" before approval used to only flip the status; SA now runs on it too. */
+  /** FEAT-005 / CR-04 group B: "Không chốt" needs feedback; SA runs on it at once. */
   @Test
   void reanalysisBeforeApprovalStartsSa() {
     String id = ticket("NYX-8", "Trigger");
@@ -585,8 +585,10 @@ class AgentServiceTest {
       assertThat(c.prompt()).contains("phương án chưa được chốt");
       return "Đang xem lại";
     });
-    assertThat(agents.transition("shop", id, "analysis").status()).isEqualTo(TaskStatus.ANALYSIS);
+    assertThatThrownBy(() -> agents.transition("shop", id, "analysis")).hasMessageContaining("góp ý");
+    assertThat(agents.reject("shop", id, "Chưa tính phí hoàn, xem lại phương án").status()).isEqualTo(TaskStatus.ANALYSIS);
     assertThat(fake.calls).hasSize(before + 1);
+    assertThat(fake.calls.get(before).prompt()).contains("Chưa tính phí hoàn");
     assertThat(agents.chat("shop", id).messages()).last().satisfies(m -> assertThat(m.text()).isEqualTo("Đang xem lại"));
   }
 

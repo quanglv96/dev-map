@@ -395,7 +395,23 @@ function renderRight(right, project, detail, dev, repoNames, reviewBox, totals, 
       showError(error, err);
     }
   };
-  const move = async (to, gate) => {
+  const move = async (to, gate, feedback) => {
+    // CR-04: "Không chốt / Không đồng ý" need feedback; pause, resume and restore have their own calls
+    const own = feedback ? "/reject" : to === "paused" ? "/pause" : to === "resume" ? "/resume" : from === "cancelled" ? "/restore" : null;
+    if (own) {
+      const text = feedback ? window.prompt(t("feedbackPrompt")) : "";
+      if (feedback && !text?.trim()) {
+        return;
+      }
+      try {
+        await api(`${base(project, task.id)}${own}`, { method: "POST", body: feedback ? { feedback: text } : {} });
+        selectedTab.set(task.id, "chat");
+        rerender();
+      } catch (err) {
+        showError(error, err);
+      }
+      return;
+    }
     if (from === "wait_confirm" && to === "done") {
       await pushReview(reviewBox, project, detail, dev, error);
       return;
@@ -422,7 +438,7 @@ function renderRight(right, project, detail, dev, repoNames, reviewBox, totals, 
   const queued = activity.queueRunning && (from === "ready" || activity.queueTicket === task.id);
   const pause = queued ? [el("button", { type: "button", class: "secondary", onclick: () => window.dispatchEvent(new Event("queue-pause")) }, t("implementPause")),
     el("p", { class: "muted small" }, t("implementPauseHint"))] : null;
-  const decide = detail.actions.filter((a) => a.pmoGate || implementNow(a));
+  const decide = detail.actions.filter((a) => a.pmoGate || a.feedback || implementNow(a));
   const manual = detail.actions.filter((a) => !decide.includes(a));
   const gates = decide.filter((a) => !(queued && implementNow(a)));
 
@@ -562,7 +578,7 @@ function renderRight(right, project, detail, dev, repoNames, reviewBox, totals, 
       dev.repos.length ? [el("dt", {}, t("gateRow")), el("dd", {}, gateSummary(dev, openCode))] : null),
     gates.length || from === "done" || !running || (queued && from !== "implement") ? el("h3", { class: "section" }, t("pmoDecisions")) : null,
     el("div", { class: "actions" }, gates.map((a) => el("button", {
-      type: "button", class: a.pmoGate || implementNow(a) ? "primary" : "secondary", title: implementNow(a) ? t("implementOne") : null, onclick: () => move(a.to, a.pmoGate)
+      type: "button", class: a.pmoGate || implementNow(a) ? "primary" : "secondary", title: implementNow(a) ? t("implementOne") : null, onclick: () => move(a.to, a.pmoGate, a.feedback)
     }, actionLabel(from, a.to))), from === "implement" ? null : pause,
     from === "done" || from === "cancelled" || running ? null
       : el("button", { type: "button", class: "secondary", onclick: cancelTask }, t("cancelTask")),

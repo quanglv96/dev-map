@@ -42,6 +42,12 @@ public class TaskController {
   public record ReopenRequest(String kind, String description) {
   }
 
+  public record FeedbackRequest(String feedback) {
+  }
+
+  public record RiskRequest(String level) {
+  }
+
   private final TaskService tasks;
   private final AgentService agents;
   private final Orchestrator sync;
@@ -85,6 +91,39 @@ public class TaskController {
   @PostMapping("/projects/{project}/tasks/{id}/cancel")
   public Task cancel(@PathVariable String project, @PathVariable String id, @RequestBody CancelRequest req) {
     return agents.cancel(project, id, req.reason());
+  }
+
+  /** CR-04 group H: pause, resume, restore a cancelled ticket. */
+  @PostMapping("/projects/{project}/tasks/{id}/pause")
+  public Task pause(@PathVariable String project, @PathVariable String id) {
+    return agents.pause(project, id);
+  }
+
+  @PostMapping("/projects/{project}/tasks/{id}/resume")
+  public Task resume(@PathVariable String project, @PathVariable String id) {
+    return agents.resume(project, id);
+  }
+
+  @PostMapping("/projects/{project}/tasks/{id}/restore")
+  public Task restore(@PathVariable String project, @PathVariable String id) {
+    return agents.restore(project, id);
+  }
+
+  /** CR-04 group B: "Không chốt" / "Không đồng ý" with feedback (FR-106, FR-124); reroute = "Đổi" the guessed route. */
+  @PostMapping("/projects/{project}/tasks/{id}/reject")
+  public Task reject(@PathVariable String project, @PathVariable String id, @RequestBody FeedbackRequest req) {
+    return agents.reject(project, id, req.feedback());
+  }
+
+  @PostMapping("/projects/{project}/tasks/{id}/reroute")
+  public Task reroute(@PathVariable String project, @PathVariable String id) {
+    return agents.reroute(project, id);
+  }
+
+  /** FR-102: the PMO changes the risk level at any time. */
+  @PostMapping("/projects/{project}/tasks/{id}/risk")
+  public Task risk(@PathVariable String project, @PathVariable String id, @RequestBody RiskRequest req) {
+    return agents.setRisk(project, id, req.level());
   }
 
   @PostMapping("/projects/{project}/tasks/{id}/status")

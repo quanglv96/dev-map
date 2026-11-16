@@ -15,7 +15,8 @@ public record RoomConfig(
     List<String> saKeywords,
     List<String> devKeywords,
     List<String> bugKeywords,
-    List<String> changeKeywords) {
+    List<String> changeKeywords,
+    List<String> sensitiveModules) {
 
   /** FR-72 (2): business, analysis, root cause → SA. */
   public static final List<String> SA_WORDS = List.of("nghiệp vụ", "quy tắc", "business", "rule", "phân tích", "nguyên nhân",
@@ -42,22 +43,29 @@ public record RoomConfig(
     devKeywords = devKeywords == null || devKeywords.isEmpty() ? DEV_WORDS : List.copyOf(devKeywords);
     bugKeywords = bugKeywords == null || bugKeywords.isEmpty() ? BUG_WORDS : List.copyOf(bugKeywords);
     changeKeywords = changeKeywords == null || changeKeywords.isEmpty() ? CHANGE_WORDS : List.copyOf(changeKeywords);
+    sensitiveModules = sensitiveModules == null ? List.of() : List.copyOf(sensitiveModules);
   }
 
-  public static final RoomConfig DEFAULT = new RoomConfig(null, null, null, null, null, null, null, null, null);
+  public static final RoomConfig DEFAULT = new RoomConfig(null, null, null, null, null, null, null, null, null, null);
 
   public RoomConfig withSkipReapproval(boolean v) {
     return new RoomConfig(devCanProposeBeforeApproval, v, maxRounds, maxAutoSessionsPerHour, safeStopSeconds, saKeywords,
-        devKeywords, bugKeywords, changeKeywords);
+        devKeywords, bugKeywords, changeKeywords, sensitiveModules);
   }
 
   public RoomConfig withSafeStopSeconds(int s) {
     return new RoomConfig(devCanProposeBeforeApproval, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, s,
-        saKeywords, devKeywords, bugKeywords, changeKeywords);
+        saKeywords, devKeywords, bugKeywords, changeKeywords, sensitiveModules);
+  }
+
+  /** FR-103: modules whose ticket is at least DEEP (for example payment, auth). */
+  public RoomConfig withSensitiveModules(List<String> modules) {
+    return new RoomConfig(devCanProposeBeforeApproval, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, safeStopSeconds,
+        saKeywords, devKeywords, bugKeywords, changeKeywords, modules);
   }
 
   public RoomConfig withDevCanPropose(boolean v) {
     return new RoomConfig(v, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, safeStopSeconds, saKeywords,
-        devKeywords, bugKeywords, changeKeywords);
+        devKeywords, bugKeywords, changeKeywords, sensitiveModules);
   }
 }

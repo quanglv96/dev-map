@@ -2,34 +2,39 @@ package com.devmap.ticket;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
+import java.util.EnumSet;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * The 8 states of a ticket (PROMPT_ROOM FR-85, D-74), replacing the D-13 codes. Status only moves at controlled points: technical
- * rounds between SA and Dev change the runtime activity, never the status. Cancelled (D-66) stays outside the flow: only
- * {@code TaskService.cancel} enters it, and only the PMO takes it back to New. Old codes in task.md files are read as their new
- * state (FR-85 migration), see {@link #parse(String)}.
+ * The 10 states of a ticket (CR-04 §5.1, D-83), replacing PROMPT_ROOM FR-85. Status only moves at controlled points: technical
+ * rounds between SA and Dev change the runtime activity, never the status (FR-97). PAUSED and CANCELLED are side states entered from
+ * many states through their own actions (group H), never through a plain transition. Old codes in task.md files are read as their
+ * new state (FR-85 / CR-04 §12 migration), see {@link #parse(String)}.
  */
 public enum TaskStatus {
-  NEW, ANALYSIS, WAIT_APPROVAL, READY, IMPLEMENT, VERIFY, WAIT_CONFIRM, DONE, CANCELLED;
+  NEW, ANALYSIS, WAIT_APPROVAL, READY, IMPLEMENT, VERIFY, WAIT_CONFIRM, DONE, PAUSED, CANCELLED;
 
   /** D-13 codes and the old "Mở lại" state; "reopened" also raises the reopened counter (TaskRepository). */
   static final Map<String, TaskStatus> LEGACY = Map.of(
       "sa_analysis", ANALYSIS, "reopened", ANALYSIS, "awaiting_approval", WAIT_APPROVAL, "in_dev", IMPLEMENT,
       "sa_verify", VERIFY, "sa_review", VERIFY, "awaiting_push", WAIT_CONFIRM);
 
-  /** FR-86: every pair outside this table is refused by the server. */
+  /** States a paused ticket may return to: every state that can be paused. */
+  private static final Set<TaskStatus> PAUSABLE = EnumSet.of(NEW, ANALYSIS, WAIT_APPROVAL, READY, IMPLEMENT, VERIFY, WAIT_CONFIRM);
+
+  /** FR-105 / CR-04 §7: every pair outside this table is refused by the server. */
   private static final Map<TaskStatus, Set<TaskStatus>> NEXT = Map.of(
-      NEW, Set.of(ANALYSIS),
-      ANALYSIS, Set.of(WAIT_APPROVAL),
-      WAIT_APPROVAL, Set.of(READY, IMPLEMENT, ANALYSIS),
-      READY, Set.of(IMPLEMENT),
-      IMPLEMENT, Set.of(VERIFY, ANALYSIS),
-      VERIFY, Set.of(IMPLEMENT, ANALYSIS, WAIT_CONFIRM),
-      WAIT_CONFIRM, Set.of(IMPLEMENT, DONE),
-      DONE, Set.of(ANALYSIS),
-      CANCELLED, Set.of(NEW));
+      NEW, EnumSet.of(ANALYSIS, PAUSED, CANCELLED),
+      ANALYSIS, EnumSet.of(WAIT_APPROVAL, READY, PAUSED, CANCELLED),
+      WAIT_APPROVAL, EnumSet.of(READY, IMPLEMENT, ANALYSIS, PAUSED, CANCELLED),
+      READY, EnumSet.of(IMPLEMENT, WAIT_APPROVAL, PAUSED, CANCELLED),
+      IMPLEMENT, EnumSet.of(VERIFY, ANALYSIS, WAIT_APPROVAL, PAUSED, CANCELLED),
+      VERIFY, EnumSet.of(WAIT_CONFIRM, IMPLEMENT, ANALYSIS, PAUSED, CANCELLED),
+      WAIT_CONFIRM, EnumSet.of(DONE, IMPLEMENT, ANALYSIS, VERIFY, PAUSED, CANCELLED),
+      DONE, EnumSet.of(ANALYSIS),
+      PAUSED, EnumSet.of(NEW, ANALYSIS, WAIT_APPROVAL, READY, IMPLEMENT, VERIFY, WAIT_CONFIRM, CANCELLED),
+      CANCELLED, EnumSet.of(ANALYSIS));
 
   @JsonValue
   public String code() {
@@ -40,17 +45,22 @@ public enum TaskStatus {
     return NEXT.get(this);
   }
 
-  /** True when moving from this state to {@code to} is a decision only the PMO may take (approve, re-analyse, fix, push). */
+  /** FR-130 (1): the two PMO gates, approve the solution and approve the result (push). */
   public boolean isPmoGate(TaskStatus to) {
-    return this == WAIT_APPROVAL || this == WAIT_CONFIRM || this == DONE || this == CANCELLED;
+    return this == WAIT_APPROVAL && (to == READY || to == IMPLEMENT) || this == WAIT_CONFIRM && to == DONE;
   }
 
-  /** FR-86: a change that touches AC, business rule or scope sends the ticket back to analysis; DevMap or the PMO only, never an agent. */
+  /** "Không chốt" / "Không đồng ý": the PMO's no at a gate, always with feedback (FR-106, FR-124). */
+  public boolean isRejection(TaskStatus to) {
+    return this == WAIT_APPROVAL && to == ANALYSIS || this == WAIT_CONFIRM && (to == ANALYSIS || to == IMPLEMENT);
+  }
+
+  /** Group D: a change that touches AC, business rule or scope sends the ticket back to analysis; DevMap or the PMO only. */
   public boolean isReanalysis(TaskStatus to) {
     return to == ANALYSIS && (this == IMPLEMENT || this == VERIFY);
   }
 
-  /** Shown with a dot in the task list: the ticket is blocked until the PMO decides. */
+  /** The ticket is blocked until the PMO decides at a gate. */
   public boolean waitsForPmo() {
     return this == WAIT_APPROVAL || this == WAIT_CONFIRM;
   }
@@ -60,6 +70,10 @@ public enum TaskStatus {
     return this == DONE || this == CANCELLED;
   }
 
+  public boolean isPausable() {
+    return PAUSABLE.contains(this);
+  }
+
   public boolean isRunning() {
     return this == ANALYSIS || this == IMPLEMENT || this == VERIFY;
   }
@@ -67,6 +81,14 @@ public enum TaskStatus {
   /** The PMO approved the plan at least once in this round: Dev may change code (FR-73). */
   public boolean isApproved() {
     return this == READY || this == IMPLEMENT || this == VERIFY || this == WAIT_CONFIRM;
+  }
+
+  /** FR-99: the 6 states the PMO sees; the inner steps only show in the activity line and the progress bar (FR-101). */
+  public String display() {
+    return switch (this) {
+      case NEW, ANALYSIS, READY, IMPLEMENT, VERIFY -> "ai_working";
+      default -> code();
+    };
   }
 
   @JsonCreator

@@ -132,12 +132,15 @@ class TaskServiceTest {
     assertThatThrownBy(() -> tasks.transition("shop", a, "ready", Actor.PMO)).hasMessageContaining("plan.md");
     tasks.writeDoc("shop", a, "plan.md", "# Plan", Actor.PMO);
     tasks.writeDoc("shop", b, "plan.md", "# Plan", Actor.PMO);
-    // FR-86: never implemented yet, so the approval queues it (READY) instead of going straight to IMPLEMENT
+    // never implemented yet, so the approval queues it (READY) instead of going straight to IMPLEMENT
     assertThatThrownBy(() -> tasks.transition("shop", a, "implement", Actor.PMO)).hasMessageContaining("Chốt lần đầu");
     assertThatThrownBy(() -> tasks.transition("shop", a, "ready", Actor.SA)).isInstanceOf(PmoOnlyException.class);
+    assertThat(tasks.detail("shop", a).actions()).containsExactly(new TaskService.Action("ready", true),
+        new TaskService.Action("analysis", false, true));
 
     tasks.transition("shop", a, "ready", Actor.PMO);
     tasks.transition("shop", b, "ready", Actor.PMO);
+    assertThat(tasks.detail("shop", a).task().approvalRound()).isEqualTo(1);
     assertThat(tasks.queue("shop")).extracting(Task::id).containsExactly(a, b);
     assertThat(tasks.reorderQueue("shop", List.of(b, a))).extracting(Task::id).containsExactly(b, a);
     assertThatThrownBy(() -> tasks.reorderQueue("shop", List.of(b))).hasMessageContaining("Hàng đợi");
@@ -151,12 +154,14 @@ class TaskServiceTest {
       assertThat(o.pending()).extracting(Task::id).containsExactly(b);
       assertThat(o.running()).extracting(Task::id).containsExactly(a);
     });
+    assertThat(tasks.detail("shop", b).actions()).containsExactly(new TaskService.Action("done", true),
+        new TaskService.Action("implement", false, true));
     assertThatThrownBy(() -> tasks.transition("shop", b, "done", Actor.DEV)).isInstanceOf(PmoOnlyException.class);
     assertThat(tasks.transition("shop", b, "done", Actor.PMO).status()).isEqualTo(TaskStatus.DONE);
     assertThat(tasks.detail("shop", b).actions()).isEmpty();
   }
 
-  /** D-68: a new decision after approval goes back to SA through the PMO, from in_dev or awaiting_push; SA can then write plan.md again. */
+  /** D-68: the PMO sends an implementing ticket back to SA; an agent cannot, DevMap can (AC/scope change). */
   @Test
   void pmoSendsApprovedTicketBackToAnalysis() {
     String id = tasks.create("shop", "MAINT", null, "outbox", "x").task().id();
@@ -166,10 +171,12 @@ class TaskServiceTest {
     tasks.transition("shop", id, "ready", Actor.PMO);
     tasks.transition("shop", id, "implement", Actor.DEV);
 
-    assertThat(tasks.detail("shop", id).actions()).contains(new TaskService.Action("analysis", true));
+    assertThat(tasks.detail("shop", id).actions()).containsExactly(new TaskService.Action("paused", false)); // FR-127
     assertThatThrownBy(() -> tasks.transition("shop", id, "analysis", Actor.DEV)).isInstanceOf(PmoOnlyException.class)
         .hasMessageContaining("phân tích lại");
-    assertThat(tasks.transition("shop", id, "analysis", Actor.PMO).status()).isEqualTo(TaskStatus.ANALYSIS);
+    Task back = tasks.transition("shop", id, "analysis", Actor.PMO);
+    assertThat(back.status()).isEqualTo(TaskStatus.ANALYSIS);
+    assertThat(back.flags().midChange()).isTrue(); // approved again later goes straight back to IMPLEMENT
   }
 
   /** FR-09: every save of analysis.md / plan.md is a version with a diff. */
@@ -193,55 +200,98 @@ class TaskServiceTest {
     assertThat(Files.readString(folder(id).resolve("history.md"))).contains("Sửa analysis.md → v1", "→ v2, đã che 1");
   }
 
-  /** D-66: PMO cancels a ticket with a masked reason; it leaves the queue, and only the PMO brings it back to New. */
+  /** Group H / AC-63 (service part): cancel from any open state, reason optional and masked; "Khôi phục" goes to ANALYSIS. */
   @Test
-  void pmoCancelsTicketWithReason() throws Exception {
+  void pmoCancelsAndRestores() throws Exception {
     String id = tasks.create("shop", "FEAT", "SHOP-9", "refund", "hoàn tiền").task().id();
     tasks.transition("shop", id, "analysis", Actor.PMO);
-    tasks.transition("shop", id, "wait_approval", Actor.PMO);
     tasks.writeDoc("shop", id, "plan.md", "p", Actor.PMO);
+    tasks.transition("shop", id, "wait_approval", Actor.PMO);
     tasks.transition("shop", id, "ready", Actor.PMO);
     assertThatThrownBy(() -> tasks.cancel("shop", id, "x", Actor.SA)).isInstanceOf(PmoOnlyException.class);
-    assertThatThrownBy(() -> tasks.cancel("shop", id, " ", Actor.PMO)).hasMessageContaining("lý do");
 
     Task t = tasks.cancel("shop", id, "Khách bỏ yêu cầu, server 10.0.0.12", Actor.PMO);
     assertThat(t.status()).isEqualTo(TaskStatus.CANCELLED);
     assertThat(tasks.queue("shop")).isEmpty();
-    assertThat(tasks.detail("shop", id).actions()).containsExactly(new TaskService.Action("new", true));
+    assertThat(tasks.detail("shop", id).actions()).containsExactly(new TaskService.Action("analysis", false));
     String log = Files.readString(folder(id).resolve("history.md"));
-    assertThat(log).contains("Huỷ ticket từ ready", "Khách bỏ yêu cầu").doesNotContain("10.0.0.12");
+    assertThat(log).contains("Huỷ ticket từ ready", "Khách bỏ yêu cầu", "ready → cancelled").doesNotContain("10.0.0.12");
     assertThatThrownBy(() -> tasks.cancel("shop", id, "x", Actor.PMO)).hasMessageContaining("đã cancelled");
     assertThatThrownBy(() -> tasks.reopen("shop", id, "logic", "làm lại", Actor.PMO)).hasMessageContaining("đã Done");
     assertThatThrownBy(() -> tasks.transition("shop", id, "done", Actor.PMO)).hasMessageContaining("Không chuyển được");
-    assertThatThrownBy(() -> tasks.transition("shop", id, "new", Actor.SA)).isInstanceOf(PmoOnlyException.class);
-    assertThat(tasks.transition("shop", id, "new", Actor.PMO).status()).isEqualTo(TaskStatus.NEW);
-    assertThat(Files.readString(folder(id).resolve("history.md"))).contains("cancelled → new");
+    assertThatThrownBy(() -> tasks.transition("shop", id, "analysis", Actor.PMO)).hasMessageContaining("Khôi phục");
+    assertThatThrownBy(() -> tasks.restoreCancelled("shop", id, Actor.SA)).isInstanceOf(PmoOnlyException.class);
+    assertThat(tasks.restoreCancelled("shop", id, Actor.PMO).status()).isEqualTo(TaskStatus.ANALYSIS);
+    assertThat(tasks.readDoc("shop", id, "plan.md").content()).isEqualTo("p");
+    assertThat(Files.readString(folder(id).resolve("history.md"))).contains("cancelled → analysis · PMO khôi phục");
+
+    String done = tasks.create("shop", "FEAT", "SHOP-10", "xong", "x").task().id();
+    put(done, TaskStatus.DONE);
+    assertThatThrownBy(() -> tasks.cancel("shop", done, null, Actor.PMO)).hasMessageContaining("đã done");
   }
 
-  /** D-72: a stuck ticket is moved by hand to any status, skipping next() and the gate/push checks; PMO only, with a reason. */
+  /** Group H: pause keeps previous_status and leaves the queue; resume goes back there; DONE and CANCELLED cannot pause. */
+  @Test
+  void pauseAndResume() throws Exception {
+    String id = tasks.create("shop", "FEAT", "SHOP-11", "refund", "x").task().id();
+    tasks.transition("shop", id, "analysis", Actor.SA);
+    tasks.writeDoc("shop", id, "plan.md", "p", Actor.SA);
+    tasks.transition("shop", id, "wait_approval", Actor.SA);
+    tasks.transition("shop", id, "ready", Actor.PMO);
+    assertThatThrownBy(() -> tasks.pause("shop", id, Actor.DEV)).isInstanceOf(PmoOnlyException.class);
+    assertThatThrownBy(() -> tasks.transition("shop", id, "paused", Actor.PMO)).hasMessageContaining("Tạm dừng");
+
+    Task p = tasks.pause("shop", id, Actor.PMO);
+    assertThat(p.status()).isEqualTo(TaskStatus.PAUSED);
+    assertThat(p.previousStatus()).isEqualTo(TaskStatus.READY);
+    assertThat(p.status().display()).isEqualTo("paused");
+    assertThat(tasks.queue("shop")).isEmpty();
+    assertThat(tasks.detail("shop", id).actions()).containsExactly(new TaskService.Action("resume", false));
+    assertThatThrownBy(() -> tasks.transition("shop", id, "ready", Actor.PMO)).hasMessageContaining("Tiếp tục");
+    assertThatThrownBy(() -> tasks.pause("shop", id, Actor.PMO)).hasMessageContaining("ngoài bảng");
+
+    Task r = tasks.resume("shop", id, Actor.PMO);
+    assertThat(r.status()).isEqualTo(TaskStatus.READY);
+    assertThat(r.previousStatus()).isNull();
+    assertThat(tasks.queue("shop")).extracting(Task::id).containsExactly(id);
+    assertThat(Files.readString(folder(id).resolve("history.md"))).contains("ready → paused · PMO tạm dừng",
+        "paused → ready · PMO tiếp tục");
+
+    tasks.cancel("shop", id, null, Actor.PMO);
+    assertThatThrownBy(() -> tasks.pause("shop", id, Actor.PMO)).hasMessageContaining("ngoài bảng");
+  }
+
+  /** D-72 / D-83: a stuck ticket moves by hand inside the table, skipping the gate/push checks; PMO only, with a reason. */
   @Test
   void pmoForcesStatusWithReason() throws Exception {
     String id = tasks.create("shop", "FEAT", "SHOP-8", "refund", "hoàn tiền").task().id();
-    assertThatThrownBy(() -> tasks.forceStatus("shop", id, "implement", "x", Actor.SA)).isInstanceOf(PmoOnlyException.class);
-    assertThatThrownBy(() -> tasks.forceStatus("shop", id, "implement", " ", Actor.PMO)).hasMessageContaining("lý do");
+    assertThatThrownBy(() -> tasks.forceStatus("shop", id, "analysis", "x", Actor.SA)).isInstanceOf(PmoOnlyException.class);
+    assertThatThrownBy(() -> tasks.forceStatus("shop", id, "analysis", " ", Actor.PMO)).hasMessageContaining("lý do");
     assertThatThrownBy(() -> tasks.forceStatus("shop", id, "new", "x", Actor.PMO)).hasMessageContaining("đã ở new");
+    assertThatThrownBy(() -> tasks.forceStatus("shop", id, "ready", "x", Actor.PMO)).hasMessageContaining("ngoài bảng");
+    assertThatThrownBy(() -> tasks.forceStatus("shop", id, "paused", "x", Actor.PMO)).hasMessageContaining("Tạm dừng");
 
-    assertThat(tasks.forceStatus("shop", id, "ready", "kẹt, token 10.0.0.12", Actor.PMO).status()).isEqualTo(TaskStatus.READY);
+    tasks.forceStatus("shop", id, "analysis", "kẹt, token 10.0.0.12", Actor.PMO);
+    assertThat(tasks.forceStatus("shop", id, "ready", "không cần chốt", Actor.PMO).status()).isEqualTo(TaskStatus.READY);
     assertThat(tasks.queue("shop")).extracting(Task::id).containsExactly(id);
+    tasks.forceStatus("shop", id, "implement", "x", Actor.PMO);
+    tasks.forceStatus("shop", id, "verify", "x", Actor.PMO);
+    tasks.forceStatus("shop", id, "wait_confirm", "x", Actor.PMO);
     assertThat(tasks.forceStatus("shop", id, "done", "đã push tay", Actor.PMO).status()).isEqualTo(TaskStatus.DONE);
     assertThat(tasks.queue("shop")).isEmpty();
     String log = Files.readString(folder(id).resolve("history.md"));
-    assertThat(log).contains("Đổi trạng thái bằng tay new → ready", "ready → done, lý do: đã push tay").doesNotContain("10.0.0.12");
+    assertThat(log).contains("Đổi trạng thái bằng tay new → analysis", "wait_confirm → done, lý do: đã push tay")
+        .doesNotContain("10.0.0.12");
   }
 
-  /** FR-10 / AC-03 (manual part): reopening keeps the code, logs the bug in bugs/, rebuilds spec.json. */
+  /** FR-10 / AC-03 (manual part) / group F: reopening keeps the code, logs the bug in bugs/, rebuilds spec.json. */
   @Test
   void reopenKeepsCode() throws Exception {
     String id = tasks.create("shop", "FEAT", "SHOP-1", "refund", "hoàn tiền ở order-service").task().id();
     assertThatThrownBy(() -> tasks.reopen("shop", id, "bug", "lỗi", Actor.PMO)).hasMessageContaining("đã Done");
     tasks.transition("shop", id, "analysis", Actor.PMO);
-    tasks.transition("shop", id, "wait_approval", Actor.PMO);
     tasks.writeDoc("shop", id, "plan.md", "p", Actor.PMO);
+    tasks.transition("shop", id, "wait_approval", Actor.PMO);
     tasks.setRepos("shop", id, List.of(), Actor.PMO); // no code in this manual flow: no worktree, gate or push to check
     for (String s : List.of("ready", "implement", "verify", "wait_confirm", "done")) {
       tasks.transition("shop", id, s, Actor.PMO);
@@ -269,53 +319,231 @@ class TaskServiceTest {
     assertThat(new TaskRepository().readSpec(f).targetModules()).containsExactly("payment-service");
   }
 
-  /** AC-40 / FR-86: every pair of states outside the table is refused by the server, whoever asks. */
+  /** Writes a status straight into task.md: test setup for states the table cannot reach in one step. */
+  private void put(String id, TaskStatus status) throws Exception {
+    TaskRepository r = new TaskRepository();
+    Path f = folder(id);
+    r.writeTask(f, r.readTask(f).withStatus(status, "2026-11-16 10:00"), r.readTaskBody(f));
+  }
+
+  /** AC-55 / FR-105 / FR-130 (6): every pair of states outside the table of CR-04 §7 is refused and logged, whoever asks. */
   @Test
-  void everyPairOutsideTheTableIsRefused() {
+  void everyPairOutsideTheTableIsRefused() throws Exception {
     String id = tasks.create("shop", "FEAT", null, "bảng chuyển", "x").task().id();
     java.util.Map<TaskStatus, java.util.Set<TaskStatus>> table = java.util.Map.of(
-        TaskStatus.NEW, java.util.Set.of(TaskStatus.ANALYSIS),
-        TaskStatus.ANALYSIS, java.util.Set.of(TaskStatus.WAIT_APPROVAL),
-        TaskStatus.WAIT_APPROVAL, java.util.Set.of(TaskStatus.READY, TaskStatus.IMPLEMENT, TaskStatus.ANALYSIS),
-        TaskStatus.READY, java.util.Set.of(TaskStatus.IMPLEMENT),
-        TaskStatus.IMPLEMENT, java.util.Set.of(TaskStatus.VERIFY, TaskStatus.ANALYSIS),
-        TaskStatus.VERIFY, java.util.Set.of(TaskStatus.IMPLEMENT, TaskStatus.ANALYSIS, TaskStatus.WAIT_CONFIRM),
-        TaskStatus.WAIT_CONFIRM, java.util.Set.of(TaskStatus.IMPLEMENT, TaskStatus.DONE),
+        TaskStatus.NEW, java.util.Set.of(TaskStatus.ANALYSIS, TaskStatus.PAUSED, TaskStatus.CANCELLED),
+        TaskStatus.ANALYSIS, java.util.Set.of(TaskStatus.WAIT_APPROVAL, TaskStatus.READY, TaskStatus.PAUSED, TaskStatus.CANCELLED),
+        TaskStatus.WAIT_APPROVAL, java.util.Set.of(TaskStatus.READY, TaskStatus.IMPLEMENT, TaskStatus.ANALYSIS, TaskStatus.PAUSED,
+            TaskStatus.CANCELLED),
+        TaskStatus.READY, java.util.Set.of(TaskStatus.IMPLEMENT, TaskStatus.WAIT_APPROVAL, TaskStatus.PAUSED, TaskStatus.CANCELLED),
+        TaskStatus.IMPLEMENT, java.util.Set.of(TaskStatus.VERIFY, TaskStatus.ANALYSIS, TaskStatus.WAIT_APPROVAL, TaskStatus.PAUSED,
+            TaskStatus.CANCELLED),
+        TaskStatus.VERIFY, java.util.Set.of(TaskStatus.WAIT_CONFIRM, TaskStatus.IMPLEMENT, TaskStatus.ANALYSIS, TaskStatus.PAUSED,
+            TaskStatus.CANCELLED),
+        TaskStatus.WAIT_CONFIRM, java.util.Set.of(TaskStatus.DONE, TaskStatus.IMPLEMENT, TaskStatus.ANALYSIS, TaskStatus.VERIFY,
+            TaskStatus.PAUSED, TaskStatus.CANCELLED),
         TaskStatus.DONE, java.util.Set.of(TaskStatus.ANALYSIS),
-        TaskStatus.CANCELLED, java.util.Set.of(TaskStatus.NEW));
+        TaskStatus.PAUSED, java.util.Set.of(TaskStatus.NEW, TaskStatus.ANALYSIS, TaskStatus.WAIT_APPROVAL, TaskStatus.READY,
+            TaskStatus.IMPLEMENT, TaskStatus.VERIFY, TaskStatus.WAIT_CONFIRM, TaskStatus.CANCELLED),
+        TaskStatus.CANCELLED, java.util.Set.of(TaskStatus.ANALYSIS));
     for (TaskStatus from : TaskStatus.values()) {
       assertThat(from.next()).as(from.code()).isEqualTo(table.get(from));
-      tasks.forceStatus("shop", id, from == TaskStatus.NEW ? "analysis" : from.code(), "test", Actor.PMO);
-      if (from == TaskStatus.NEW) {
-        tasks.forceStatus("shop", id, "new", "test", Actor.PMO);
-      }
+      put(id, from);
       for (TaskStatus to : TaskStatus.values()) {
         if (!table.get(from).contains(to)) {
           for (Actor actor : Actor.values()) {
             assertThatThrownBy(() -> tasks.transition("shop", id, to.code(), actor)).as(from + "→" + to)
-                .hasMessageContaining("ngoài bảng FR-86");
+                .hasMessageContaining("ngoài bảng CR-04 §7");
           }
         }
       }
     }
-    // DONE → ANALYSIS only through "Báo bug / Bổ sung logic"; IMPLEMENT/VERIFY → ANALYSIS never by an agent
-    tasks.forceStatus("shop", id, "done", "test", Actor.PMO);
+    assertThat(Files.readString(folder(id).resolve("history.md"))).contains("Từ chối chuyển new → done (ngoài bảng CR-04 §7)");
+    // gates and side moves inside the table still have their owner (FR-130 (1)), checked here, not in the UI
+    put(id, TaskStatus.DONE);
     assertThatThrownBy(() -> tasks.transition("shop", id, "analysis", Actor.PMO)).hasMessageContaining("Báo bug");
-    tasks.forceStatus("shop", id, "implement", "test", Actor.PMO);
+    put(id, TaskStatus.IMPLEMENT);
     assertThatThrownBy(() -> tasks.transition("shop", id, "analysis", Actor.SA)).isInstanceOf(PmoOnlyException.class);
+    assertThatThrownBy(() -> tasks.transition("shop", id, "wait_approval", Actor.PMO)).hasMessageContaining("Đổi mức rủi ro");
     assertThat(tasks.transition("shop", id, "analysis", Actor.DEVMAP).status()).isEqualTo(TaskStatus.ANALYSIS);
+    put(id, TaskStatus.WAIT_CONFIRM);
+    for (Actor actor : List.of(Actor.SA, Actor.DEV, Actor.DEVMAP)) {
+      assertThatThrownBy(() -> tasks.transition("shop", id, "done", actor)).isInstanceOf(PmoOnlyException.class);
+    }
+    assertThatThrownBy(() -> tasks.transition("shop", id, "verify", Actor.SA)).isInstanceOf(PmoOnlyException.class);
+    assertThatThrownBy(() -> tasks.transition("shop", id, "implement", Actor.PMO)).hasMessageContaining("góp ý");
+    assertThat(tasks.transition("shop", id, "verify", Actor.DEVMAP).status()).isEqualTo(TaskStatus.VERIFY);
+    put(id, TaskStatus.WAIT_APPROVAL);
+    for (Actor actor : List.of(Actor.SA, Actor.DEV, Actor.DEVMAP)) {
+      assertThatThrownBy(() -> tasks.transition("shop", id, "ready", actor)).isInstanceOf(PmoOnlyException.class);
+    }
   }
 
-  /** AC-41 / FR-85: old tickets keep every byte of their documents; "Mở lại" becomes ANALYSIS with the reopened flag. */
+  /** FR-99: 10 inner states, 6 shown to the PMO. */
+  @Test
+  void sixDisplayStates() {
+    assertThat(java.util.Arrays.stream(TaskStatus.values()).map(TaskStatus::display).distinct())
+        .containsExactly("ai_working", "wait_approval", "wait_confirm", "done", "paused", "cancelled");
+    assertThat(TaskStatus.VERIFY.display()).isEqualTo("ai_working");
+  }
+
+  /** AC-51: LIGHT goes ANALYSIS → READY without the solution gate, and still stops at WAIT_CONFIRM for the PMO. */
+  @Test
+  void lightSkipsSolutionGateButNotResultGate() throws Exception {
+    String id = tasks.create("shop", "MAINT", "L-51", "sửa chính tả", "sửa chữ trong log").task().id();
+    tasks.transition("shop", id, "analysis", Actor.SA);
+    assertThat(tasks.detail("shop", id).task().riskLevel()).isEqualTo(RiskLevel.STANDARD); // until SA proposes one
+    tasks.writeDoc("shop", id, "plan.md", "# Plan\n- sửa chuỗi log", Actor.SA);
+    assertThat(tasks.setRisk("shop", id, "LIGHT", "sửa nhỏ", Actor.SA).riskLevel()).isEqualTo(RiskLevel.LIGHT);
+
+    Task t = tasks.transition("shop", id, "wait_approval", Actor.SA); // SA asks as usual; DevMap routes by the level
+    assertThat(t.status()).isEqualTo(TaskStatus.READY);
+    assertThat(tasks.queue("shop")).extracting(Task::id).containsExactly(id);
+    assertThat(Files.readString(folder(id).resolve("history.md"))).contains("analysis → ready · mức Nhẹ: bỏ qua chốt giải pháp");
+    for (String s : List.of("implement", "verify", "wait_confirm")) {
+      tasks.transition("shop", id, s, s.equals("wait_confirm") ? Actor.SA : Actor.DEV);
+    }
+    assertThat(tasks.detail("shop", id).task().status()).isEqualTo(TaskStatus.WAIT_CONFIRM);
+    assertThatThrownBy(() -> tasks.transition("shop", id, "done", Actor.SA)).isInstanceOf(PmoOnlyException.class);
+    assertThat(tasks.transition("shop", id, "done", Actor.PMO).status()).isEqualTo(TaskStatus.DONE);
+
+    String std = tasks.create("shop", "FEAT", "S-51", "tính năng", "x").task().id();
+    tasks.transition("shop", std, "analysis", Actor.SA);
+    tasks.writeDoc("shop", std, "plan.md", "p", Actor.SA);
+    assertThatThrownBy(() -> tasks.transition("shop", std, "ready", Actor.SA)).hasMessageContaining("phải qua Chờ chốt giải pháp");
+    assertThat(tasks.transition("shop", std, "wait_approval", Actor.SA).status()).isEqualTo(TaskStatus.WAIT_APPROVAL);
+  }
+
+  /** AC-52 / FR-104: a LIGHT ticket whose AC changes while implementing goes through WAIT_APPROVAL, labelled "chốt lại". */
+  @Test
+  void lightWithMidChangeMustBeApprovedAgain() throws Exception {
+    String id = tasks.create("shop", "MAINT", "L-52", "đổi nhãn", "x").task().id();
+    tasks.transition("shop", id, "analysis", Actor.SA);
+    tasks.writeDoc("shop", id, "plan.md", "# Plan v1", Actor.SA);
+    tasks.setRisk("shop", id, "LIGHT", null, Actor.SA);
+    tasks.transition("shop", id, "wait_approval", Actor.SA);
+    tasks.transition("shop", id, "implement", Actor.DEV);
+
+    tasks.transition("shop", id, "analysis", Actor.DEVMAP); // the hard rule saw an AC change (group D)
+    tasks.writeDoc("shop", id, "plan.md", "# Plan v2", Actor.SA);
+    assertThat(tasks.transition("shop", id, "wait_approval", Actor.SA).status()).isEqualTo(TaskStatus.WAIT_APPROVAL);
+    TaskService.Detail d = tasks.detail("shop", id);
+    assertThat(d.reapproval()).isEqualTo(2); // "chốt lại · v2"
+    assertThat(d.actions()).first().isEqualTo(new TaskService.Action("implement", true));
+    assertThat(tasks.transition("shop", id, "implement", Actor.PMO).status()).isEqualTo(TaskStatus.IMPLEMENT); // no queue again
+    assertThat(tasks.detail("shop", id).task().flags().midChange()).isFalse();
+  }
+
+  /** AC-53 / FR-103 / FR-130 (7): a migration file keeps the ticket at STANDARD whatever SA proposes; only the PMO goes lower. */
+  @Test
+  void hardRuleRaisesRiskLevel() throws Exception {
+    String id = tasks.create("shop", "MAINT", "L-53", "thêm cột", "x").task().id();
+    tasks.transition("shop", id, "analysis", Actor.SA);
+    tasks.writeDoc("shop", id, "plan.md", "- thêm file db/migration/V7__refund_note.sql", Actor.SA);
+    Task t = tasks.setRisk("shop", id, "LIGHT", "chỉ thêm một cột", Actor.SA);
+    assertThat(t.riskLevel()).isEqualTo(RiskLevel.STANDARD);
+    assertThat(Files.readString(folder(id).resolve("history.md"))).contains("không hạ xuống LIGHT", "migration");
+    assertThat(tasks.transition("shop", id, "wait_approval", Actor.SA).status()).isEqualTo(TaskStatus.WAIT_APPROVAL);
+    assertThat(tasks.setRisk("shop", id, "LIGHT", null, Actor.PMO).riskLevel()).isEqualTo(RiskLevel.LIGHT); // PMO may
+
+    // SA never set a level: leaving analysis still applies the floor
+    String other = tasks.create("shop", "FEAT", "L-53B", "hai service", "x").task().id();
+    tasks.setRepos("shop", other, List.of("order-service", "payment-service"), Actor.SA);
+    tasks.transition("shop", other, "analysis", Actor.SA);
+    put(other, TaskStatus.ANALYSIS);
+    TaskRepository r = new TaskRepository();
+    Path f = folder(other);
+    r.writeTask(f, r.readTask(f).withRisk(RiskLevel.LIGHT, "x"), r.readTaskBody(f));
+    tasks.writeDoc("shop", other, "plan.md", "p", Actor.SA);
+    Task moved = tasks.transition("shop", other, "wait_approval", Actor.SA);
+    assertThat(moved.status()).isEqualTo(TaskStatus.WAIT_APPROVAL);
+    assertThat(moved.riskLevel()).isEqualTo(RiskLevel.STANDARD);
+  }
+
+  /** FR-103 table: sensitive module → DEEP, contract/DB or two services → STANDARD, else LIGHT. */
+  @Test
+  void riskFloor() {
+    assertThat(RiskLevel.floor(List.of("payment-service"), "x", List.of("payment")).level()).isEqualTo(RiskLevel.DEEP);
+    assertThat(RiskLevel.floor(List.of("order-service"), "gọi auth để kiểm quyền", List.of("auth")).level()).isEqualTo(RiskLevel.DEEP);
+    assertThat(RiskLevel.floor(List.of("order-service"), "authorization header", List.of("auth")).level()).isEqualTo(RiskLevel.LIGHT);
+    assertThat(RiskLevel.floor(List.of("order-service"), "sửa openapi.yaml", List.of()).level()).isEqualTo(RiskLevel.STANDARD);
+    assertThat(RiskLevel.floor(List.of("order-service"), "ALTER TABLE orders", List.of()).level()).isEqualTo(RiskLevel.STANDARD);
+    assertThat(RiskLevel.floor(List.of("a", "b"), "", List.of()).level()).isEqualTo(RiskLevel.STANDARD);
+    assertThat(RiskLevel.floor(List.of("a"), "đổi chữ trong log", List.of()).level()).isEqualTo(RiskLevel.LIGHT);
+    assertThat(RiskLevel.DEEP.max(RiskLevel.LIGHT)).isEqualTo(RiskLevel.DEEP);
+  }
+
+  /** AC-54 / FR-106: "Không chốt" needs feedback; "Không đồng ý" is routed by what it says; the PMO may change the route. */
+  @Test
+  void rejectionNeedsFeedbackAndIsRouted() throws Exception {
+    String id = tasks.create("shop", "FEAT", "R-54", "hoàn tiền", "x").task().id();
+    tasks.transition("shop", id, "analysis", Actor.SA);
+    tasks.writeDoc("shop", id, "plan.md", "p", Actor.SA);
+    tasks.transition("shop", id, "wait_approval", Actor.SA);
+    assertThatThrownBy(() -> tasks.transition("shop", id, "analysis", Actor.PMO)).hasMessageContaining("góp ý");
+    assertThatThrownBy(() -> tasks.reject("shop", id, " ", Actor.PMO)).hasMessageContaining("Ghi góp ý");
+    assertThatThrownBy(() -> tasks.reject("shop", id, "chưa ổn", Actor.SA)).isInstanceOf(PmoOnlyException.class);
+    Task back = tasks.reject("shop", id, "Thiếu phí hoàn tiền", Actor.PMO);
+    assertThat(back.status()).isEqualTo(TaskStatus.ANALYSIS);
+    assertThat(back.feedback().text()).isEqualTo("Thiếu phí hoàn tiền");
+    assertThat(Files.readString(folder(id).resolve("history.md"))).contains("wait_approval → analysis · PMO không chốt",
+        "góp ý: Thiếu phí hoàn tiền");
+
+    tasks.transition("shop", id, "wait_approval", Actor.SA);
+    tasks.transition("shop", id, "ready", Actor.PMO);
+    for (String s : List.of("implement", "verify", "wait_confirm")) {
+      tasks.transition("shop", id, s, Actor.SA);
+    }
+    Task code = tasks.reject("shop", id, "Bấm hoàn tiền bị lỗi 500 NullPointerException", Actor.PMO);
+    assertThat(code.status()).isEqualTo(TaskStatus.IMPLEMENT);
+    assertThat(code.feedback().guessed()).isTrue();
+    Task moved = tasks.reroute("shop", id, Actor.PMO); // "Đổi"
+    assertThat(moved.status()).isEqualTo(TaskStatus.ANALYSIS);
+    assertThat(moved.feedback().route()).isEqualTo(TaskStatus.ANALYSIS);
+    assertThat(Files.readString(folder(id).resolve("history.md"))).contains("implement → analysis · PMO đổi phân loại góp ý");
+    tasks.transition("shop", id, "wait_approval", Actor.SA); // the ticket moved on: nothing left to re-route
+    assertThatThrownBy(() -> tasks.reroute("shop", id, Actor.PMO)).hasMessageContaining("Không có góp ý");
+
+    tasks.transition("shop", id, "implement", Actor.PMO);
+    tasks.transition("shop", id, "verify", Actor.DEV);
+    tasks.transition("shop", id, "wait_confirm", Actor.SA);
+    assertThat(tasks.reject("shop", id, "Hiểu sai yêu cầu: AC-2 phải hoàn theo phí", Actor.PMO).status())
+        .isEqualTo(TaskStatus.ANALYSIS);
+    assertThat(TaskService.route("Nút lưu không phản hồi")).isEqualTo(TaskStatus.IMPLEMENT);
+  }
+
+  /** AC-64 (service part) / group H: LIGHT raised to STANDARD before any approval → WAIT_APPROVAL; approval then returns to IMPLEMENT. */
+  @Test
+  void raisingLightBeforeApprovalGoesToTheGate() throws Exception {
+    String id = tasks.create("shop", "MAINT", "L-64", "sửa nhỏ", "x").task().id();
+    tasks.transition("shop", id, "analysis", Actor.SA);
+    tasks.writeDoc("shop", id, "plan.md", "p", Actor.SA);
+    tasks.setRisk("shop", id, "LIGHT", null, Actor.SA);
+    tasks.transition("shop", id, "wait_approval", Actor.SA);
+    tasks.transition("shop", id, "implement", Actor.DEV);
+
+    Task t = tasks.setRisk("shop", id, "STANDARD", null, Actor.PMO);
+    assertThat(t.status()).isEqualTo(TaskStatus.WAIT_APPROVAL);
+    assertThat(t.riskLevel()).isEqualTo(RiskLevel.STANDARD);
+    assertThat(tasks.transition("shop", id, "implement", Actor.PMO).status()).isEqualTo(TaskStatus.IMPLEMENT);
+    assertThat(tasks.setRisk("shop", id, "DEEP", null, Actor.PMO).status()).isEqualTo(TaskStatus.IMPLEMENT); // approved once: stays
+  }
+
+  /** AC-41 / FR-85 / CR-04 §12: old tickets keep every byte of their documents, task.md.bak, risk level STANDARD + hard rule. */
   @Test
   void oldStatusesMigrate() throws Exception {
     String a = tasks.create("shop", "FEAT", null, "cũ mở lại", "yêu cầu A").task().id();
     String b = tasks.create("shop", "BUG", null, "cũ đang dev", "yêu cầu B").task().id();
+    String c = tasks.create("shop", "FEAT", null, "cũ hai service", "yêu cầu C").task().id();
     tasks.writeDoc("shop", a, "analysis.md", "- AC-1: giữ nguyên", Actor.SA);
+    tasks.setRepos("shop", c, List.of("order-service", "payment-service"), Actor.PMO);
     Path fa = folder(a).resolve("task.md");
     Path fb = folder(b).resolve("task.md");
+    Path fc = folder(c).resolve("task.md");
     Files.writeString(fa, Files.readString(fa).replace("status: new", "status: reopened"));
     Files.writeString(fb, Files.readString(fb).replace("status: new", "status: in_dev"));
+    String oldC = Files.readString(fc).replace("risk_level: STANDARD\n", "").replace("status: new", "status: awaiting_approval");
+    Files.writeString(fc, oldC);
     String bodyA = new TaskRepository().readTaskBody(folder(a));
 
     Task ta = tasks.detail("shop", a).task();
@@ -323,12 +551,15 @@ class TaskServiceTest {
     assertThat(ta.reopened()).isEqualTo(1);
     assertThat(tasks.detail("shop", b).task().status()).isEqualTo(TaskStatus.IMPLEMENT);
 
-    assertThat(tasks.migrate()).isEqualTo(2);
-    assertThat(Files.readString(fa)).contains("status: analysis", "reopened: 1").doesNotContain("status: reopened");
+    assertThat(tasks.migrate()).isEqualTo(3);
+    assertThat(Files.readString(fa)).contains("status: analysis", "reopened: 1", "risk_level: STANDARD")
+        .doesNotContain("status: reopened");
     assertThat(Files.readString(fb)).contains("status: implement");
+    assertThat(Files.readString(fc)).contains("status: wait_approval", "risk_level: STANDARD");
+    assertThat(Files.readString(folder(c).resolve("task.md.bak"))).isEqualTo(oldC);
     assertThat(new TaskRepository().readTaskBody(folder(a))).isEqualTo(bodyA);
     assertThat(tasks.readDoc("shop", a, "analysis.md").content()).isEqualTo("- AC-1: giữ nguyên");
-    assertThat(Files.readString(folder(a).resolve("history.md"))).contains("Migration mô hình trạng thái mới");
+    assertThat(Files.readString(folder(a).resolve("history.md"))).contains("Migration luồng CR-04", "task.md.bak");
     assertThat(tasks.migrate()).isZero();
     assertThat(TaskStatus.parse("sa_verify")).isEqualTo(TaskStatus.VERIFY);
     assertThat(TaskStatus.parse("awaiting_push")).isEqualTo(TaskStatus.WAIT_CONFIRM);

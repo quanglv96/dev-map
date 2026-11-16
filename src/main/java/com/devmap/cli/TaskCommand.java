@@ -67,8 +67,8 @@ class TaskCommand implements Runnable {
         + ", mở lại: " + t.reopened());
     System.out.println("  branch: " + t.branch() + ", repo: " + t.repos());
     System.out.println("  tài liệu: " + String.join(", ", d.docs()));
-    System.out.println("  chuyển được sang: " + d.actions().stream()
-        .map(a -> a.to() + (a.pmoGate() ? " (PMO)" : "")).toList());
+    System.out.println("  mức rủi ro: " + t.riskLevel() + ", chuyển được sang (bảng CR-04 §7): "
+        + t.status().next().stream().map(s -> s.code() + (t.status().isPmoGate(s) ? " (PMO)" : "")).toList());
     return 0;
   }
 
