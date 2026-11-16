@@ -31,6 +31,7 @@ Chạy toàn bộ: `./mvnw verify` (JUnit 5 + Checkstyle + ESLint). Dự án m�
 | AC-56 → AC-61 Cờ chặn, push | CR-04 bước 2 | Đạt (tự động, agent giả, git thật); K-13 chưa chạy | Mục "Luồng vận hành ticket mới" |
 | AC-66 → AC-69 Tự kiểm chứng | CR-04 bước 3 | Đạt (tự động, agent giả, git thật); K-13 chưa chạy | Mục "Luồng vận hành ticket mới" |
 | AC-70 → AC-72 Giao diện | CR-04 bước 4 | AC-70, AC-71 đạt (node --test + JUnit); AC-72 kiểm thủ công trên dữ liệu thử | Mục "Luồng vận hành ticket mới" |
+| FR-128 Thông báo 10.8 | CR-04 bước 5 | Đạt (JUnit, notifier giả; node --test) | Mục "Luồng vận hành ticket mới" |
 
 ## Test tự động Phase 1
 
@@ -370,6 +371,9 @@ Bước 1: máy trạng thái, mức rủi ro, bất biến, migration. Agent gi
 | `RoomFlowTest.contractDiffIsEvidence` | Mục 9: so contract OpenAPI trước–sau |
 | `src/test/js/flow.test.js` (npm test) | AC-70 nhóm "Cần bạn" trên cùng, sắp theo thời gian chờ; AC-71 nút thanh hành động đúng bảng 10.7; FR-122 bước, mức Nhẹ bỏ qua, số vòng; "AC đạt" |
 | `TaskServiceTest.detailCountsRoundsForTheProgressBar` | FR-122 `rounds`, `since`; FR-100 `blocking` |
+| `NotificationTest.newBlockingFlagsRaiseANotice` | FR-128: cờ chặn mới bật popup một lần, đúng nhóm tắt tiếng; cờ còn nguyên không bật lại |
+| `TrayServiceTest.onlyTheBlockingFlagPopsUpNotTheRetries` | FR-128: ghi chú tự thử lại không bật popup; `agent_error` sau khi hết lượt bật popup, icon đỏ |
+| `TrayServiceTest.theTicketOpenInAVisibleTabStaysQuiet` | 10.8: không bật popup khi PMO đang xem đúng room |
 | `TaskServiceTest.qualityCountsFromHistory` | FR-115 |
 
 **K-13 (Claude Code thật trên `samples/shop`)** — chưa chạy
@@ -383,6 +387,7 @@ Bước 1: máy trạng thái, mức rủi ro, bất biến, migration. Agent gi
 - [ ] Ngắt mạng lúc agent đang chạy: hai lần tự thử lại (1 và 5 phút) rồi mới có thẻ "Agent lỗi".
 - [ ] Ticket STANDARD thật: Dev viết test trước, `run_test_first` fail, SA duyệt trace.md, Dev mới sửa code; verify.md mỗi AC có link evidence/.
 - [x] Giao diện trên dữ liệu thử 8 ticket (Chrome headless, 2026-11-16): nhóm Cần bạn (3) trên cùng theo thời gian chờ, thẻ chốt/duyệt ghim, push một phần hiện ✓/✗ và "Thử lại repo lỗi", "Triển khai ×2", Done chỉ có "Báo bug · Bổ sung logic", dải mất kết nối.
+- [ ] Thông báo 10.8 trên Windows thật: toast có âm báo khi có thẻ chốt/duyệt/chặn mới; không có toast khi đang mở đúng room đó; không có toast khi agent tự thử lại.
 - [ ] AC-72 với PMO thật: từ trang chủ tới chốt một giải pháp ≤ 3 cú bấm, tới đồng ý push ≤ 3 cú bấm.
 - [ ] Ticket DEEP trên dự án Java có PIT: `room.mutation_command: mvn -q org.pitest:pitest-maven:mutationCoverage`, điểm thấp thì về Dev.
 - [ ] Ticket hai repo, một repo chưa có quyền push: "Đồng ý push" báo lỗi repo đó, ticket vẫn chờ duyệt; cấp quyền rồi bấm lại chỉ push repo còn lại.

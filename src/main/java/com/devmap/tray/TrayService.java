@@ -13,7 +13,6 @@ import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskChanged;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskStatus;
-import com.devmap.ticket.TicketGitService.GateFailed;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.time.LocalDateTime;
@@ -34,8 +33,9 @@ import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 
 /**
- * FR-58 → FR-67: turns what happens in DevMap into the tray icon and pop-ups. Listeners only leave a mark; one background thread reads
- * tickets and decides, so a request or an agent step never waits for the tray. Nothing runs until `devmap serve` calls start().
+ * FR-58 → FR-67, CR-04 FR-128: turns what happens in DevMap into the tray icon and pop-ups. Listeners only leave a mark; one
+ * background thread reads tickets and decides, so a request or an agent step never waits for the tray. Nothing runs until
+ * `devmap serve` calls start().
  */
 @Service
 public class TrayService implements TrayActions {
@@ -160,11 +160,11 @@ public class TrayService implements TrayActions {
       AgentService.Activity activity = agents.activity(p.name());
       for (Task t : tasks.list(p.name())) {
         if (!t.status().isClosed()) {
-          // FR-79 / FR-88: needs_pmo (mid-change, SA and Dev disagree, hourly cap) is a decision like an approval
-          NoticeKind waiting = t.status() == TaskStatus.WAIT_APPROVAL || t.flags().needsPmo() != null ? NoticeKind.DECISION
+          // CR-04 FR-128: a gate is a decision card; needs_pmo, agent_error after retries, conflicts... are blocking cards
+          NoticeKind waiting = t.status() == TaskStatus.WAIT_APPROVAL ? NoticeKind.DECISION
               : t.status() == TaskStatus.WAIT_CONFIRM ? NoticeKind.PUSH : null;
           items.put(p.name() + "/" + t.id(), new TraySnapshot.Item(p.name(), t.id(), waiting,
-              activity.questions().getOrDefault(t.id(), 0), activity.failed().contains(t.id())));
+              activity.questions().getOrDefault(t.id(), 0), t.flags().blocking()));
         }
       }
     }
@@ -197,13 +197,6 @@ public class TrayService implements TrayActions {
   public void onAgent(AgentProgress e) {
     if (!"running".equals(e.state())) {
       dirty = true;
-    }
-  }
-
-  @EventListener
-  public void onGateFailed(GateFailed e) {
-    if (active) {
-      events.add(new Notice(NoticeKind.FAILURE, e.project(), e.taskId(), "Quality gate không đạt"));
     }
   }
 

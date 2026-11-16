@@ -24,6 +24,9 @@ test("AC-70: 'Cần bạn' first, longest wait on top; blocked and asking ticket
   assert.equal(tone(list[1], {}), "wait");
   assert.equal(tone(list[0], {}), "ai");
   assert.equal(tone(list[5], {}), "ok");
+  // 10.8: a failed session being retried stays with the AI; only the agent_error flag after the retries reaches the PMO
+  assert.equal(needsYou(list[0], { failed: ["A"] }), false);
+  assert.equal(tone(list[0], { failed: ["A"] }), "ai");
 });
 
 test("AC-71: action bar = table 10.7 for every status, nothing else", () => {

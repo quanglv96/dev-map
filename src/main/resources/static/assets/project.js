@@ -102,27 +102,32 @@ const openTask = (id) => () => {
   location.hash = `task=${encodeURIComponent(id)}`;
 };
 
-/** Notify when the agent needs the PMO, finished, or failed; only while this tab is in the background. */
+/** What notifyChanges compares: the ticket objects of the last list (refreshTasks replaces them, so these stay as they were). */
+const snapshot = () => new Map(tasks.map((x) => [x.id, x]));
+
+/**
+ * CR-04 FR-128: only a new decision card (a gate) or a new blocking card (a question, a blocking flag) reaches the OS, while this tab
+ * is in the background. A plain status change, a finished step or an agent retrying shows on the page only.
+ */
 function notifyChanges(before, after) {
   if (trayNotifies) {
     return; // the tray icon already says it, also with the browser closed
   }
   for (const x of tasks) {
     const old = before.get(x.id);
-    if (old && old !== x.status && WAITS_FOR_PMO.includes(x.status)) {
+    if (!old) {
+      continue;
+    }
+    if (old.status !== x.status && WAITS_FOR_PMO.includes(x.status)) {
       notify(`${project.name} · ${x.id}`, t(`notify.${x.status}`, { title: x.title }), `${name}/${x.id}`, openTask(x.id), true);
     }
-  }
-  for (const id of after.failed.filter((x) => !activity.failed.includes(x))) {
-    notify(`${project.name} · ${id}`, t("notify.error"), `${name}/${id}`, openTask(id));
-  }
-  for (const id of activity.running.filter((x) => !after.running.includes(x) && !after.failed.includes(x))) {
-    const x = tasks.find((y) => y.id === id);
-    if (x && !WAITS_FOR_PMO.includes(x.status) && !after.questions[id]) {
-      notify(`${project.name} · ${id}`, t("notify.done"), `${name}/${id}`, openTask(id));
+    const raised = blocking(x).filter((f) => !blocking(old).includes(f));
+    if (raised.length) {
+      notify(`${project.name} · ${x.id}`, t("notify.block", { what: t(`block.${raised[0]}`), title: x.title }), `${name}/${x.id}`,
+        openTask(x.id), true);
     }
   }
-  // SA/Dev asked the PMO something: stays on screen until the PMO clicks through to the Questions tab
+  // SA/Dev asked the PMO something: stays on screen until the PMO clicks through
   for (const [id, n] of Object.entries(after.questions)) {
     if (n > (activity.questions[id] ?? 0)) {
       const x = tasks.find((y) => y.id === id);
@@ -476,7 +481,7 @@ function listen() {
     }
   });
   events.addEventListener("task", async (e) => {
-    const before = new Map(tasks.map((x) => [x.id, x.status]));
+    const before = snapshot();
     await refreshTasks();
     await refreshActivity(before);
     const r = route();
@@ -491,7 +496,7 @@ function listen() {
     const change = JSON.parse(e.data);
     onAgentEvent(change);
     if (change.state !== "running" || !activity.running.includes(change.taskId)) {
-      await refreshActivity(new Map(tasks.map((x) => [x.id, x.status])));
+      await refreshActivity(snapshot());
     }
   });
 }

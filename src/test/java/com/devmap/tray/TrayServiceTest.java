@@ -10,7 +10,6 @@ import com.devmap.secret.SecretMasker;
 import com.devmap.sync.SyncService;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
-import com.devmap.ticket.TicketGitService.GateFailed;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
@@ -196,14 +195,19 @@ class TrayServiceTest {
     assertThat(notifier.last().pending()).isEqualTo(before + 1);
   }
 
-  /** FR-64 */
+  /** CR-04 FR-128: a retry note stays in the room; the blocking flag raised once the retries are spent pops up. */
   @Test
-  void aFailedGatePopsUp() {
+  void onlyTheBlockingFlagPopsUpNotTheRetries() {
     String id = ticket();
     step();
-    tray.onGateFailed(new GateFailed("shop", id));
+    tasks.note("shop", id, Actor.DEVMAP, "Dev lỗi (#1), tự thử lại lần 1/2 sau 60 giây");
     settle();
-    assertThat(notifier.popups).containsExactly(new Popup("[shop] " + id, "Quality gate không đạt", "/shop?ticket=" + id));
+    assertThat(notifier.popups).isEmpty();
+    tasks.block("shop", id, "agent_error", "Dev lỗi sau 2 lần tự thử lại");
+    settle();
+    assertThat(notifier.popups).containsExactly(new Popup("[shop] " + id, "Agent lỗi sau khi đã tự thử lại, cần bạn xem",
+        "/shop?ticket=" + id));
+    assertThat(notifier.last().error()).isTrue();
   }
 
   /** FR-58: until `devmap serve` starts it, the service does nothing with events. */
@@ -212,7 +216,7 @@ class TrayServiceTest {
     FakeNotifier idle = new FakeNotifier();
     TrayService notStarted = new TrayService(projects, tasks, agents, sync, new SecretMasker(), settings, idle, links,
         new StartupShortcut((Path) null), env);
-    notStarted.onGateFailed(new GateFailed("shop", "NYX-1"));
+    notStarted.onTaskChanged(null);
     notStarted.stop();
     assertThat(idle.started).isFalse();
     assertThat(idle.stopped).isFalse();

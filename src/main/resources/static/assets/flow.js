@@ -9,10 +9,12 @@ export function blocking(task) {
     .filter(Boolean);
 }
 
-/** "Cần bạn": a gate waits for the PMO, a blocking flag is up, the agent asked the PMO something or failed after its retries. */
+/**
+ * "Cần bạn": a gate waits for the PMO, a blocking flag is up (agent_error once the retries are spent) or the agent asked the PMO
+ * something. A session that failed and is being retried is not on the PMO yet (10.8).
+ */
 export function needsYou(task, activity = {}) {
-  return WAITS_FOR_PMO.includes(task.status) || blocking(task).length > 0
-    || Boolean(activity.questions?.[task.id]) || Boolean(activity.failed?.includes(task.id));
+  return WAITS_FOR_PMO.includes(task.status) || blocking(task).length > 0 || Boolean(activity.questions?.[task.id]);
 }
 
 /**
@@ -51,7 +53,7 @@ export function grouped(tasks, activity) {
 
 /** 10.1 (6) fixed colors: wait = yellow (decide), block = red (fix), ai = grey (AI working), ok = green (done). */
 export function tone(task, activity) {
-  if (blocking(task).length || activity?.failed?.includes(task.id)) {
+  if (blocking(task).length) {
     return "block";
   }
   if (WAITS_FOR_PMO.includes(task.status) || activity?.questions?.[task.id]) {

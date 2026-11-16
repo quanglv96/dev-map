@@ -549,9 +549,6 @@ function blockCard(project, detail, questions, activity, error) {
     rows.push(el("li", {}, el("strong", {}, t("work.questions", { n: questions.length })), " ",
       el("button", { type: "button", class: "primary small", onclick: openTab(task.id, "questions") }, t("answerNow"))));
   }
-  if (!f.agentError && activity.failed?.includes(task.id)) {
-    rows.push(el("li", {}, el("strong", {}, t("work.error")), " ", link(t("card.viewRoom"), openTab(task.id, "chat"))));
-  }
   return rows.length ? el("section", { class: "card decision block", "aria-label": t("block.title") },
     el("h3", {}, t("block.title")), el("ul", {}, rows), blockActions(project, task, error)) : null;
 }

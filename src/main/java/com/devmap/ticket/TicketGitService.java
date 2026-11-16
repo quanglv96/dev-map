@@ -47,10 +47,6 @@ public class TicketGitService {
   public record BasePulled(String project) {
   }
 
-  /** The quality gate of a ticket did not pass: the tray tells the PMO (FR-64). */
-  public record GateFailed(String project, String taskId) {
-  }
-
   private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
   private final TaskService tasks;
@@ -397,8 +393,7 @@ public class TicketGitService {
     tasks.history(s, actor, null, "quality: tách lớp, phân tích tĩnh, unit test", "Chạy quality gate: " + (passed ? "đạt" : "không đạt"));
     tasks.changed(project, id);
     if (!passed) {
-      failed(project, id, all, skipped);
-      events.publishEvent(new GateFailed(project, id));
+      failed(project, id, all, skipped); // CR-04 FR-128: Dev fixes it by itself, no pop-up; past the limit it becomes a blocking flag
     }
     return all;
   }

@@ -30,7 +30,7 @@ class NotificationTest {
   }
 
   private static TraySnapshot.Item item(NoticeKind waiting, int questions, boolean failed) {
-    return new TraySnapshot.Item("shop", "NYX-1", waiting, questions, failed);
+    return new TraySnapshot.Item("shop", "NYX-1", waiting, questions, failed ? List.of("agent_error") : List.of());
   }
 
   /** AC-21: the events of FR-64 raise a notice, once. */
@@ -42,6 +42,19 @@ class NotificationTest {
     assertThat(snapshot(item(NoticeKind.PUSH, 0, false)).noticesSince(idle)).extracting(Notice::kind).containsExactly(NoticeKind.PUSH);
     assertThat(snapshot(item(null, 2, false)).noticesSince(idle)).extracting(Notice::kind).containsExactly(NoticeKind.QUESTION);
     assertThat(snapshot(item(null, 0, true)).noticesSince(idle)).extracting(Notice::kind).containsExactly(NoticeKind.FAILURE);
+  }
+
+  /** CR-04 FR-128: every new blocking card pops up once, under the mute switch that fits it; one that stays raises nothing. */
+  @Test
+  void newBlockingFlagsRaiseANotice() {
+    TraySnapshot idle = snapshot(item(null, 0, false));
+    TraySnapshot blocked = snapshot(new TraySnapshot.Item("shop", "NYX-1", null, 0, List.of("needs_pmo", "base_conflict")));
+    assertThat(blocked.noticesSince(idle)).extracting(Notice::kind).containsExactly(NoticeKind.DECISION, NoticeKind.SYNC);
+    assertThat(blocked.noticesSince(blocked)).isEmpty();
+    for (String flag : List.of("needs_pmo", "agent_error", "env_unavailable", "file_overlap", "base_conflict", "sync_conflict")) {
+      assertThat(TraySnapshot.blockText(flag)).isNotBlank().hasSizeLessThan(60);
+    }
+    assertThat(blocked.items().values().iterator().next().waitsForPmo()).isTrue();
   }
 
   /** AC-21: an agent step, a sync or a document edit leaves the snapshot as it was, so nothing pops up. */

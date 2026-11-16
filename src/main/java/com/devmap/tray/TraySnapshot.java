@@ -5,21 +5,31 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The open tickets at one moment. Comparing two snapshots gives the pop-ups (FR-64), so a ticket that merely stays in a waiting state
- * or an agent finishing a step never raises one, and nothing is raised for what was already waiting when DevMap started.
+ * The open tickets at one moment. Comparing two snapshots gives the pop-ups (CR-04 FR-128): a new decision card (a gate), a new
+ * blocking card (a question, a blocking flag such as agent_error after the retries, a conflict). A plain status change, a document
+ * update, a finished step or an agent retrying never raises one, and nothing is raised for what was already waiting at start.
  */
 public record TraySnapshot(Map<String, Item> items) {
 
-  /** waiting: DECISION or PUSH while the ticket sits at that PMO gate, else null. Key in the map = project/ticket. */
-  public record Item(String project, String ticket, NoticeKind waiting, int questions, boolean failed) {
+  /** waiting: DECISION or PUSH while the ticket sits at that PMO gate, else null; blocks: Task.Flags.blocking(). Key = project/ticket. */
+  public record Item(String project, String ticket, NoticeKind waiting, int questions, List<String> blocks) {
 
-    /** Counts as "việc chờ bạn": a gate or an open question. A failed session is the error mark instead (FR-59). */
+    public Item {
+      blocks = blocks == null ? List.of() : List.copyOf(blocks);
+    }
+
+    /** Counts as "việc chờ bạn": a gate, an open question or a blocking flag. */
     public boolean waitsForPmo() {
-      return waiting != null || questions > 0;
+      return waiting != null || questions > 0 || !blocks.isEmpty();
+    }
+
+    /** The error mark on the icon (FR-59): the agent or the test environment failed and DevMap stopped retrying. */
+    public boolean failed() {
+      return blocks.contains("agent_error") || blocks.contains("env_unavailable");
     }
 
     public String reason() {
-      return text(waiting != null ? waiting : NoticeKind.QUESTION);
+      return waiting != null ? text(waiting) : !blocks.isEmpty() ? blockText(blocks.get(0)) : text(NoticeKind.QUESTION);
     }
   }
 
@@ -28,27 +38,45 @@ public record TraySnapshot(Map<String, Item> items) {
     items.forEach((key, now) -> {
       Item old = before.items.get(key);
       if (now.waiting != null && (old == null || old.waiting != now.waiting)) {
-        out.add(notice(now.waiting, now));
+        out.add(new Notice(now.waiting, now.project, now.ticket, text(now.waiting)));
       }
       if (now.questions > (old == null ? 0 : old.questions)) {
-        out.add(notice(NoticeKind.QUESTION, now));
+        out.add(new Notice(NoticeKind.QUESTION, now.project, now.ticket, text(NoticeKind.QUESTION)));
       }
-      if (now.failed && (old == null || !old.failed)) {
-        out.add(notice(NoticeKind.FAILURE, now));
+      for (String flag : now.blocks) {
+        if (old == null || !old.blocks.contains(flag)) {
+          out.add(new Notice(blockKind(flag), now.project, now.ticket, blockText(flag)));
+        }
       }
     });
     return out;
   }
 
-  private static Notice notice(NoticeKind kind, Item item) {
-    return new Notice(kind, item.project, item.ticket, text(kind));
+  /** Which mute switch of the settings card covers a blocking flag. */
+  static NoticeKind blockKind(String flag) {
+    return switch (flag) {
+      case "agent_error", "env_unavailable" -> NoticeKind.FAILURE;
+      case "base_conflict", "sync_conflict" -> NoticeKind.SYNC;
+      default -> NoticeKind.DECISION;
+    };
+  }
+
+  static String blockText(String flag) {
+    return switch (flag) {
+      case "agent_error" -> "Agent lỗi sau khi đã tự thử lại, cần bạn xem";
+      case "env_unavailable" -> "Môi trường test không chạy, cần bạn chọn";
+      case "base_conflict" -> "Xung đột khi pull nhánh nền, cần bạn xử lý";
+      case "sync_conflict" -> "Xung đột đồng bộ, cần bạn xử lý";
+      case "file_overlap" -> "Chạm cùng file với task khác, cần bạn chọn task làm trước";
+      default -> "Cần bạn quyết định";
+    };
   }
 
   static String text(NoticeKind kind) {
     return switch (kind) {
       case DECISION -> "Chờ bạn chốt giải pháp";
       case QUESTION -> "Agent hỏi lại nghiệp vụ, chờ bạn trả lời";
-      case PUSH -> "SA kiểm chứng xong, chờ bạn xác nhận push";
+      case PUSH -> "SA kiểm chứng xong, chờ bạn duyệt kết quả và push";
       case FAILURE -> "Agent lỗi, cần bạn xem";
       case SYNC -> "Đồng bộ cần bạn xử lý";
     };
