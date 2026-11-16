@@ -630,4 +630,22 @@ class TaskServiceTest {
     assertThat(q.avgSelfFix()).isEqualTo(0.5);
     assertThat(q.avgTokensByRisk()).containsEntry("STANDARD", 800L); // (1200 + 400) / 2, November excluded
   }
+
+  /** FR-122: rounds per status since the last reopen for "Triển khai ×2", time of the last move; FR-100 blocking list. */
+  @Test
+  void detailCountsRoundsForTheProgressBar() throws Exception {
+    String id = tasks.create("shop", "FEAT", "SHOP-R1", "vòng", "x").task().id();
+    Files.writeString(folder(id).resolve("history.md"), String.join("\n",
+        "- 2026-10-01 09:00 · SA · Chuyển trạng thái analysis → implement · bảng CR-04 §7",
+        "- 2026-10-01 10:00 · PMO · Báo bug bugs/BUG-01.md, mở lại lần 1",
+        "- 2026-10-02 09:00 · SA · Chuyển trạng thái ready → implement · bảng CR-04 §7",
+        "- 2026-10-02 10:00 · SA · Chuyển trạng thái implement → verify · bảng CR-04 §7",
+        "- 2026-10-02 11:00 · SA · Chuyển trạng thái verify → implement · bảng CR-04 §7",
+        "- 2026-10-02 12:00 · DEV · Trả lời câu #1, token vào 1 (cache đọc 0), ra 1", ""));
+    tasks.block("shop", id, "agent_error", "hết lượt");
+    TaskService.Detail d = tasks.detail("shop", id);
+    assertThat(d.rounds()).containsEntry("implement", 2).containsEntry("verify", 1);
+    assertThat(d.since()).isEqualTo("2026-10-02 11:00");
+    assertThat(d.blocking()).containsExactly("agent_error");
+  }
 }

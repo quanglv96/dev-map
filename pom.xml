@@ -135,7 +135,7 @@
         </executions>
       </plugin>
 
-      <!-- ESLint for src/main/resources/static, runs in mvn verify with a project-local Node -->
+      <!-- ESLint for src/main/resources/static and the UI tests in src/test/js (node:test), run in mvn verify with a project-local Node -->
       <plugin>
         <groupId>com.github.eirslett</groupId>
         <artifactId>frontend-maven-plugin</artifactId>
@@ -161,6 +161,12 @@
             <phase>verify</phase>
             <goals><goal>npm</goal></goals>
             <configuration><arguments>run lint</arguments></configuration>
+          </execution>
+          <execution>
+            <id>ui-tests</id>
+            <phase>verify</phase>
+            <goals><goal>npm</goal></goals>
+            <configuration><arguments>test</arguments></configuration>
           </execution>
         </executions>
       </plugin>

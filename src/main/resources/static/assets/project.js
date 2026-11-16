@@ -1,7 +1,8 @@
 // Project workspace (localhost:7070/<project>): task list | task content | details and PMO decisions.
 // Routes: #  overview · #config · #rules · #graph · #log · #new · #task=<id>
 import { applyI18n, mountLangSwitch, t } from "./i18n.js";
-import { STATUSES, WAITS_FOR_PMO, api, el, fill, notify, setFavicon, showError, workState } from "./lib.js";
+import { WAITS_FOR_PMO, api, el, fill, notify, setFavicon, showError, workState } from "./lib.js";
+import { GROUPS, blocking, displayKey, grouped, hoursSince, needsYou, tone, waitingSince } from "./flow.js";
 import { renderConfig } from "./views/config.js";
 import { onAgentEvent, tokens } from "./views/chat.js";
 import { renderGraph } from "./views/graph.js";
@@ -9,7 +10,7 @@ import { mountSync, onSync, onSyncEvent, renderConflicts, syncStatus } from "./s
 import { reportFocus, trayActive } from "./tray.js";
 import { renderLog } from "./views/log.js";
 import { renderRules } from "./views/rules.js";
-import { flagList, renderNewTask, renderTask } from "./views/task.js";
+import { decide, flagList, renderNewTask, renderTask } from "./views/task.js";
 
 applyI18n();
 mountLangSwitch(document.getElementById("lang"));
@@ -20,8 +21,9 @@ const mid = document.getElementById("mid");
 const right = document.getElementById("right");
 const list = document.getElementById("task-list");
 const queueBox = document.getElementById("queue");
-const filterStatus = document.getElementById("filter-status");
+const search = document.getElementById("task-search");
 const filterType = document.getElementById("filter-type");
+const filterRisk = document.getElementById("filter-risk");
 const state = { masked: 0 };
 let project;
 let tasks = [];
@@ -35,12 +37,36 @@ if (linkedTicket) {
   history.replaceState(null, "", `${location.pathname}#task=${encodeURIComponent(linkedTicket)}`);
 }
 
-fill(filterStatus, el("option", { value: "" }, t("allStatus")),
-  STATUSES.map((s) => el("option", { value: s }, t(`status.${s}`))));
+// FR-120: search by code or title, quick filters by type and risk level
+search.placeholder = t("searchTask");
 fill(filterType, el("option", { value: "" }, t("allTypes")),
   ["FEAT", "MAINT", "BUG"].map((v) => el("option", { value: v }, v)));
-filterStatus.addEventListener("change", renderList);
-filterType.addEventListener("change", renderList);
+fill(filterRisk, el("option", { value: "" }, t("allRisks")),
+  ["LIGHT", "STANDARD", "DEEP"].map((v) => el("option", { value: v }, t(`risk.${v}`))));
+[search, filterType, filterRisk].forEach((f) => f.addEventListener("input", renderList));
+
+// FR-116: the right column folds away; the left and middle columns always show
+const cols = document.getElementById("cols");
+const toggleRight = document.getElementById("toggle-right");
+const RIGHT_KEY = "devmap.rightFolded";
+const setRight = (folded) => {
+  cols.classList.toggle("no-right", folded);
+  toggleRight.setAttribute("aria-expanded", String(!folded));
+  toggleRight.textContent = t(folded ? "showInfo" : "hideInfo");
+  try {
+    localStorage.setItem(RIGHT_KEY, folded ? "1" : "");
+  } catch {
+    // storage blocked: the choice lasts for this page only
+  }
+};
+setRight((() => {
+  try {
+    return localStorage.getItem(RIGHT_KEY) === "1";
+  } catch {
+    return false;
+  }
+})());
+toggleRight.addEventListener("click", () => setRight(!cols.classList.contains("no-right")));
 
 function route() {
   const hash = location.hash.slice(1);
@@ -175,21 +201,91 @@ async function implement(id) {
   }
 }
 
+/** FR-118 line 2: what is going on now, or why it is blocked. */
+function activityLine(x) {
+  const f = x.flags ?? {};
+  const block = blocking(x)[0];
+  if (block === "needs_pmo") {
+    return t("line.needsPmo", { why: f.needsPmo });
+  }
+  if (block) {
+    const k = { agent_error: "agentError", env_unavailable: "envUnavailable", base_conflict: "baseConflict", sync_conflict: "syncConflict" }[block];
+    return k ? t("line.blocked", { why: f[k].reason }) : t(`flag.${block}`, { ids: f.fileOverlap.join(", ") });
+  }
+  if (activity.questions?.[x.id]) {
+    return t("work.questions", { n: activity.questions[x.id] });
+  }
+  const w = workState(x, activity);
+  return activity.doing?.[x.id] ?? (w ? t(w.key, { n: w.n }) : "");
+}
+
+const RISK_ICON = { LIGHT: "○", STANDARD: "◐", DEEP: "●" };
+const folded = new Map(); // group → folded, kept across refreshes
+
+function row(x, r) {
+  const wait = needsYou(x, activity) ? hoursSince(waitingSince(x)) : 0;
+  const line = activityLine(x);
+  return el("li", { class: r.id === x.id ? "active" : "" },
+    el("a", { href: `#task=${encodeURIComponent(x.id)}`, "data-task": x.id },
+      el("div", { class: "row" }, el("strong", {}, x.id), el("span", { class: "grow ellipsis", title: x.title }, x.title),
+        el("small", { class: `label ${tone(x, activity)}` }, t(displayKey(x, activity)))),
+      line ? el("div", { class: "task-activity", title: line }, line) : null,
+      el("div", { class: "row small muted" },
+        el("span", { title: t("riskLevel") }, `${RISK_ICON[x.riskLevel] ?? ""} ${t(`risk.${x.riskLevel}`)}`),
+        conflictPill(x),
+        wait >= 1 ? el("span", { class: "flag" }, t("waitedHours", { n: wait })) : null,
+        flagList(x).filter((f) => !f.classList.contains("needs_pmo")))));
+}
+
+/** FR-117 → FR-120: fixed groups, "Cần bạn" first and longest wait on top; the first two open, the rest folded. */
 function renderList() {
   const r = route();
-  const shown = tasks.filter((x) => (!filterStatus.value || x.status === filterStatus.value)
-    && (!filterType.value || x.type === filterType.value));
-  list.replaceChildren(...shown.map((x) => el("li", { class: r.id === x.id ? "active" : "" },
-    el("a", { href: `#task=${encodeURIComponent(x.id)}` },
-      // FR-89: code + title + status; what is going on right now; flags (needs_pmo loudest)
-      el("div", { class: "row" }, el("strong", { class: "grow" }, x.id), conflictPill(x), workPill(x)),
-      el("div", {}, x.title, " ", el("small", { class: `badge ${x.status}` }, `${x.type} · ${t(`status.${x.status}`)}`)),
-      activity.doing?.[x.id] ? el("div", { class: "task-activity", title: activity.doing[x.id] }, activity.doing[x.id]) : null,
-      flagList(x).length ? el("div", {}, flagList(x)) : null))));
-  if (shown.length === 0) {
-    list.replaceChildren(el("li", { class: "muted" }, t("noTasks")));
-  }
+  const q = search.value.trim().toLowerCase();
+  const shown = tasks.filter((x) => (!q || x.id.toLowerCase().includes(q) || x.title.toLowerCase().includes(q))
+    && (!filterType.value || x.type === filterType.value) && (!filterRisk.value || x.riskLevel === filterRisk.value));
+  const groups = grouped(shown, activity);
+  fill(list, GROUPS.map((g) => {
+    if (g !== "needs" && groups[g].length === 0) {
+      return null;
+    }
+    const box = el("details", { class: `task-group ${g}`, open: !(folded.get(g) ?? !["needs", "working"].includes(g)) },
+      el("summary", {}, `${t(`group.${g}`)} (${groups[g].length})`),
+      groups[g].length ? el("ul", {}, groups[g].map((x) => row(x, r)))
+        : el("p", { class: "muted small" }, q || filterType.value || filterRisk.value ? t("noTasks")
+          : t("group.needsEmpty", { n: groups.working.length })));
+    box.addEventListener("toggle", () => folded.set(g, !box.open));
+    return box;
+  }));
 }
+
+/** 10.9: J / K next / previous task, G then N the oldest "Cần bạn", A / R the pinned decision, / search. */
+let lastKey = "";
+document.addEventListener("keydown", (e) => {
+  const typing = e.target.closest?.("input, textarea, select, [contenteditable]");
+  if (typing || e.ctrlKey || e.metaKey || e.altKey) {
+    return;
+  }
+  const key = e.key.toLowerCase();
+  const ids = [...list.querySelectorAll("details[open] a[data-task]")].map((a) => a.dataset.task);
+  const at = ids.indexOf(route().id);
+  if (key === "/") {
+    e.preventDefault();
+    search.focus();
+  } else if (key === "j" || key === "k") {
+    const next = ids[at < 0 ? 0 : Math.min(Math.max(at + (key === "j" ? 1 : -1), 0), ids.length - 1)];
+    if (next) {
+      openTask(next)();
+    }
+  } else if (key === "n" && lastKey === "g") {
+    const first = grouped(tasks, activity).needs[0];
+    if (first) {
+      openTask(first.id)();
+    }
+  } else if ((key === "a" || key === "r") && route().view === "task") {
+    decide(key === "a"); // "a" on a push always opens the confirmation (FR-129)
+  }
+  lastKey = key;
+});
 
 const queueRun = el("div", { class: "queue-run" });
 
@@ -358,6 +454,19 @@ const EDITING = "textarea.editor, .reopen textarea, .confirm-card, .card input:n
 /** Another tab, the CLI or (later) an agent changed a ticket: refresh, but never under an open editor. */
 function listen() {
   const events = new EventSource(`/api/events?project=${encodeURIComponent(name)}`);
+  // 10.10: lost devmap serve: banner on top, decision buttons off until the stream is back (EventSource retries by itself)
+  const offline = document.getElementById("offline");
+  events.addEventListener("error", () => {
+    offline.hidden = false;
+    document.body.classList.add("offline");
+  });
+  events.addEventListener("open", async () => {
+    if (!offline.hidden) {
+      offline.hidden = true;
+      document.body.classList.remove("offline");
+      await render(); // what changed while the stream was down
+    }
+  });
   events.addEventListener("sync", (e) => onSyncEvent(JSON.parse(e.data)));
   onSync(async (s, pulled) => {
     renderList();

@@ -1,6 +1,7 @@
 // A ticket: create form, Documents tab (versions + diff), right column with status and PMO decisions.
 import { t } from "../i18n.js";
-import { STATUSES, api, diffView, el, fill, markdown, showError, workState } from "../lib.js";
+import { STATUSES, WAITS_FOR_PMO, api, diffView, el, fill, markdown, showError } from "../lib.js";
+import { acProgress, actionButtons, displayKey, steps, tone } from "../flow.js";
 import { askAgent, placeChat, renderChat, renderProgress } from "./chat.js";
 import { renderConflicts, syncStatus } from "../sync.js";
 
@@ -12,11 +13,6 @@ const base = (project, id) => `/api/projects/${encodeURIComponent(project)}/task
 
 /** Re-runs the page router; SSE also refreshes, this covers a dropped event stream. */
 const rerender = () => window.dispatchEvent(new HashChangeEvent("hashchange"));
-
-function actionLabel(from, to) {
-  const specific = `act.${to}.${from}`;
-  return t(specific) === specific ? t(`act.${to}`) : t(specific);
-}
 
 export function renderNewTask(mid, project, onCreated) {
   const auto = project.config.ticketCode === "auto";
@@ -181,37 +177,6 @@ function renderCode(box, project, detail, dev) {
         } }, t("commit"))) : null,
       status, out);
   }));
-}
-
-/** Before the push: what goes where, the quality gate report and the diffs; the push itself is the PMO's click (FR-27). */
-async function pushReview(box, project, detail, dev, error) {
-  const id = detail.task.id;
-  let tests = null;
-  try {
-    tests = (await api(`${base(project, id)}/doc?name=tests.md`)).content;
-  } catch {
-    // no gate report: the server refuses the push anyway
-  }
-  const diffs = await Promise.all(dev.repos.filter((r) => r.commits.length).map(async (r) =>
-    [r, (await api(`${base(project, id)}/dev/diff?repo=${encodeURIComponent(r.repo)}`)).diff]));
-  fill(box, el("section", { class: "card confirm-card" },
-    el("h3", {}, t("pushReview")),
-    el("ul", {}, diffs.map(([r]) => el("li", {}, el("strong", {}, r.repo), ` → origin/${r.branch} · ${r.commits.length} commit · `,
-      r.gatePassed ? t("gatePassed") : t("gateNotPassed")))),
-    diffs.length ? null : el("p", { class: "muted" }, t("nothingToPush")),
-    tests ? markdown(tests) : el("p", { class: "warn" }, t("noTests")),
-    diffs.map(([r, d]) => el("details", {}, el("summary", {}, `diff ${r.repo}`), diffView(d))),
-    el("div", { class: "row" },
-      el("button", { type: "button", class: "primary", onclick: async () => {
-        try {
-          await api(`${base(project, id)}/dev/push`, { method: "POST" });
-          rerender();
-        } catch (err) {
-          showError(error, err);
-        }
-      } }, t("pushNow")),
-      el("button", { type: "button", class: "link", onclick: () => box.replaceChildren() }, t("cancel")))));
-  box.scrollIntoView({ behavior: "smooth" });
 }
 
 /** FR-55: what moves to the other machine; confirming is the PMO's push confirmation. */
@@ -415,226 +380,378 @@ function blockActions(project, task, error) {
   return buttons.length ? el("div", { class: "actions" }, buttons) : null;
 }
 
-function renderRight(right, project, detail, dev, repoNames, reviewBox, totals, activity, openCode) {
+/** Opens a document or a tab of the room (links of the cards: "Xem giải pháp", "Xem verify.md", "Trả lời"…). */
+const openDoc = (id, name) => () => {
+  selectedDoc.set(id, name);
+  selectedTab.set(id, "docs");
+  rerender();
+};
+const openTab = (id, name) => () => {
+  selectedTab.set(id, name);
+  rerender();
+};
+const link = (label, onclick) => el("button", { type: "button", class: "link small", onclick }, label);
+
+async function post(project, id, path, body, error) {
+  try {
+    await api(`${base(project, id)}${path}`, { method: "POST", body });
+    rerender();
+    return true;
+  } catch (err) {
+    showError(error, err);
+    return false;
+  }
+}
+
+async function readDoc(project, id, name) {
+  try {
+    return (await api(`${base(project, id)}/doc?name=${encodeURIComponent(name)}`)).content;
+  } catch {
+    return ""; // not written yet
+  }
+}
+
+/** Lines under a "## <title>" heading of a Markdown document, up to the next heading. */
+function section(md, title) {
+  const lines = md.split("\n");
+  const start = lines.findIndex((l) => /^#{1,6}\s/.test(l) && l.toLowerCase().includes(title.toLowerCase()));
+  if (start < 0) {
+    return null;
+  }
+  const end = lines.findIndex((l, i) => i > start && /^#{1,6}\s/.test(l));
+  return lines.slice(start + 1, end < 0 ? undefined : end).map((l) => l.trim()).filter(Boolean);
+}
+
+/** First sentence-like line of the analysis: the 3-line summary of the approval card (10.1 (5)). */
+function summaryLine(md) {
+  const lines = section(md, "tóm tắt") ?? section(md, "summary") ?? md.split("\n").map((l) => l.trim());
+  return lines.find((l) => l && !/^(#|\||-{3}|>)/.test(l))?.replace(/^[-*]\s+/, "") ?? "";
+}
+
+/** FR-124: "Không chốt / Không đồng ý" opens a required feedback box inside the card. */
+function feedbackBox(slot, project, id, error) {
+  const area = el("textarea", { rows: 3, placeholder: t("feedbackPrompt"), "aria-label": t("feedbackPrompt") });
+  const send = el("button", { type: "button", class: "primary", onclick: async () => {
+    if (area.value.trim().length < 5) {
+      showError(error, new Error(t("feedbackShort")));
+      area.focus();
+      return;
+    }
+    send.disabled = true;
+    selectedTab.set(id, "chat");
+    if (!await post(project, id, "/reject", { feedback: area.value.trim() }, error)) {
+      send.disabled = false;
+    }
+  } }, t("feedbackSend"));
+  fill(slot, el("div", { class: "feedback-box" }, area, el("div", { class: "row" }, send,
+    link(t("cancel"), () => slot.replaceChildren()))));
+  area.focus();
+}
+
+/** One click → the server; the PMO sees the outcome in the room. "Chốt" asks nothing (10.1 (7): only push and cancel confirm). */
+async function approve(project, detail, dev, error) {
   const task = detail.task;
-  const work = workState(task, activity);
-  const running = Boolean(activity.working?.[task.id]);
+  const gate = detail.actions.find((a) => a.pmoGate);
+  if (task.status === "wait_confirm") {
+    await confirmPush(project, task, dev, error);
+    return;
+  }
+  selectedTab.set(task.id, "chat");
+  await api(`${base(project, task.id)}/transition`, { method: "POST", body: { to: gate.to } })
+    .then(rerender, (err) => showError(error, err));
+}
+
+let flash = null; // one-time notice of the next render of this ticket (base branch moved, FR-125)
+
+/** FR-125: the one confirmation of the normal flow, listing what goes where; FR-126 a retry pushes only the repos not pushed. */
+async function confirmPush(project, task, dev, error) {
+  const todo = dev.repos.filter((r) => r.commits.length && task.pushState?.[r.repo] !== "PUSHED");
+  const list = todo.map((r) => `• ${r.repo} → origin/${r.branch}`).join("\n");
+  if (!confirm(t("pushConfirm", { id: task.id, list: list || t("nothingToPush") }))) {
+    return;
+  }
+  try {
+    await api(`${base(project, task.id)}/dev/push`, { method: "POST" });
+    const after = await api(base(project, task.id));
+    if (after.task.status === "verify") {
+      flash = { id: task.id, text: t("baseMovedReverify") };
+    }
+  } catch (err) {
+    showError(error, err);
+  }
+  rerender();
+}
+
+const pushLabel = { PUSHED: "✓", FAILED: "✗", REJECTED: "⟲" };
+
+/** 10.6 decision cards, pinned on top of the room until the PMO decides (FR-123). */
+async function decisionCard(project, detail, dev, docs, error) {
+  const task = detail.task;
+  const id = task.id;
+  const slot = el("div");
+  const buttons = (yes, no) => el("div", { class: "row decide" },
+    el("button", { type: "button", class: "primary", "aria-keyshortcuts": "A", onclick: () => approve(project, detail, dev, error) }, yes),
+    el("button", { type: "button", class: "secondary", "aria-keyshortcuts": "R", onclick: () => feedbackBox(slot, project, id, error) }, no));
+  pinned = {
+    approve: () => approve(project, detail, dev, error),
+    reject: () => feedbackBox(slot, project, id, error)
+  };
+  if (task.status === "wait_approval") {
+    const v = detail.reapproval;
+    const compare = el("div");
+    return el("section", { class: "card decision wait", "aria-label": t("card.approveTitle") },
+      el("h3", {}, t("card.approveTitle"), " · ", t("card.round", { n: (task.approvalRound ?? 0) + 1 }), v ? ` (v${v})` : ""),
+      el("p", {}, t("card.riskRepos", { risk: t(`risk.${task.riskLevel}`), n: task.repos.length, repos: task.repos.join(", ") || "–" })),
+      summaryLine(docs.analysis) ? el("p", {}, el("strong", {}, t("card.summary")), " ", summaryLine(docs.analysis)) : null,
+      el("div", { class: "row" }, link(`▸ ${t("card.viewPlan")}`, openDoc(id, "plan.md")), link(`▸ ${t("card.viewAc")}`, openDoc(id, "analysis.md")),
+        v > 1 ? link(`▸ ${t("card.compare", { n: v - 1 })}`, async () => {
+          if (compare.childElementCount) {
+            compare.replaceChildren();
+            return;
+          }
+          const d = await api(`${base(project, id)}/doc/diff?name=plan.md&from=${v - 1}&to=${v}`);
+          compare.replaceChildren(diffView(d.diff || "(=)"));
+        }) : null),
+      compare, buttons(t("act.ready"), t("act.analysis.wait_approval")), slot);
+  }
+  const ac = acProgress(docs.analysis, docs.verify);
+  const outside = section(docs.verify, "thay đổi ngoài ac")?.[0] ?? "–";
+  const skipped = task.flags?.skippedSteps ?? [];
+  const pushed = Object.entries(task.pushState ?? {});
+  const evidence = detail.docs.filter((n) => n.startsWith("evidence/")).sort().at(-1);
+  return el("section", { class: "card decision wait", "aria-label": t("card.confirmTitle") },
+    el("h3", {}, t("card.confirmTitle")),
+    el("p", {}, t("card.acPassed", { passed: ac.passed, total: ac.total }), " · ", t("card.outside", { text: outside })),
+    el("p", { class: "small" }, dev.repos.filter((r) => r.files.length).map((r) => t("card.files", { repo: r.repo, n: r.files.length })).join(" · ") || "–"),
+    el("p", { class: "small" }, t("card.skipped", { list: skipped.length ? skipped.join("; ") : t("card.none") })),
+    pushed.length ? el("ul", { class: "small push-state" }, pushed.map(([repo, st]) =>
+      el("li", { class: st.toLowerCase() }, `${pushLabel[st] ?? ""} ${repo}: ${t(`push.${st}`)}`))) : null,
+    el("div", { class: "row" }, link(`▸ ${t("card.viewDiff")}`, openTab(id, "code")),
+      evidence ? link(`▸ ${t("card.viewEvidence")}`, openDoc(id, evidence)) : null,
+      link(`▸ ${t("card.viewVerify")}`, openDoc(id, "verify.md"))),
+    buttons(pushed.some(([, st]) => st === "FAILED") ? t("push.retry") : t("act.done"), t("act.implement.wait_confirm")), slot);
+}
+
+/** FR-108 blocking card (red): every flag with its reason and the one way out; questions of the agent go to the Questions tab. */
+function blockCard(project, detail, questions, activity, error) {
+  const task = detail.task;
+  const f = task.flags ?? {};
+  const rows = [];
+  const keys = { needs_pmo: "needsPmo", agent_error: "agentError", env_unavailable: "envUnavailable", base_conflict: "baseConflict",
+    sync_conflict: "syncConflict", file_overlap: "fileOverlap" };
+  for (const flag of detail.blocking) {
+    const v = f[keys[flag]];
+    const why = typeof v === "string" ? v : Array.isArray(v) ? t("flag.file_overlap", { ids: v.join(", ") }) : v?.reason;
+    rows.push(el("li", {}, el("strong", {}, t(`block.${flag}`)), why ? [": ", why] : null,
+      v?.since ? el("small", { class: "muted" }, ` · ${v.since}`) : null));
+  }
+  if (questions.length) {
+    rows.push(el("li", {}, el("strong", {}, t("work.questions", { n: questions.length })), " ",
+      el("button", { type: "button", class: "primary small", onclick: openTab(task.id, "questions") }, t("answerNow"))));
+  }
+  if (!f.agentError && activity.failed?.includes(task.id)) {
+    rows.push(el("li", {}, el("strong", {}, t("work.error")), " ", link(t("card.viewRoom"), openTab(task.id, "chat"))));
+  }
+  return rows.length ? el("section", { class: "card decision block", "aria-label": t("block.title") },
+    el("h3", {}, t("block.title")), el("ul", {}, rows), blockActions(project, task, error)) : null;
+}
+
+/** FR-124 after "Không đồng ý": what SA understood and the "Đổi" button (group B). */
+function feedbackCard(project, task, error) {
+  const fb = task.feedback;
+  if (!fb || fb.from !== "wait_confirm" || task.status !== fb.route) {
+    return null;
+  }
+  return el("section", { class: "card note" },
+    el("p", {}, t(`feedback.${fb.route}`), fb.guessed ? [" · ", link(t("feedback.change"), () => post(project, task.id, "/reroute", undefined, error))] : null),
+    el("p", { class: "muted small" }, `“${fb.text}”`));
+}
+
+const RISKS = ["LIGHT", "STANDARD", "DEEP"];
+
+/** FR-121 head of the room: code and title, plain status label, risk level (click to change), menu "⋯". */
+function roomHead(project, detail, dev, activity, boxes, error) {
+  const task = detail.task;
+  const closed = task.status === "done" || task.status === "cancelled";
+  // 10.1 (3): nothing greyed out; a closed ticket shows its level as text
+  const risk = closed ? el("span", { class: "muted" }, t(`risk.${task.riskLevel}`))
+    : el("select", { class: "risk-pick", "aria-label": t("riskLevel") }, RISKS.map((r) =>
+      el("option", { value: r, selected: r === task.riskLevel }, t(`risk.${r}`))));
+  risk.addEventListener("change", () => post(project, task.id, "/risk", { level: risk.value }, error));
+  return el("div", { class: "room-head" },
+    el("h2", { class: "grow" }, `${task.id} · ${task.title}`),
+    el("span", { class: `label ${tone(task, activity)}` }, t(displayKey(task, activity))),
+    risk,
+    roomMenu(project, detail, dev, activity, boxes, risk, error));
+}
+
+/** 10.7 menu "⋯": only what can be done now; Dev tools of the implement step live here too (outside the CR table). */
+function roomMenu(project, detail, dev, activity, boxes, risk, error) {
+  const task = detail.task;
   const from = task.status;
-  const error = el("div");
-  const call = async (path) => {
-    try {
-      await api(`${base(project, task.id)}${path}`, { method: "POST" });
-      rerender();
-    } catch (err) {
-      showError(error, err);
-    }
-  };
-  const move = async (to, gate, feedback) => {
-    // CR-04: "Không chốt / Không đồng ý" need feedback; pause, resume and restore have their own calls
-    const own = feedback ? "/reject" : to === "paused" ? "/pause" : to === "resume" ? "/resume" : from === "cancelled" ? "/restore" : null;
-    if (own) {
-      const text = feedback ? window.prompt(t("feedbackPrompt")) : "";
-      if (feedback && !text?.trim()) {
-        return;
-      }
-      try {
-        await api(`${base(project, task.id)}${own}`, { method: "POST", body: feedback ? { feedback: text } : {} });
-        selectedTab.set(task.id, "chat");
-        rerender();
-      } catch (err) {
-        showError(error, err);
-      }
-      return;
-    }
-    if (from === "wait_confirm" && to === "done") {
-      await pushReview(reviewBox, project, detail, dev, error);
-      return;
-    }
-    if (from === "ready" && to === "implement") {
-      await call("/implement"); // Dev pulls the base branch and implements plan.md on its own; SA verifies after
-      return;
-    }
-    if (gate && !confirm(t("confirmGate", { action: actionLabel(from, to), id: task.id }))) {
-      return;
-    }
-    try {
-      await api(`${base(project, task.id)}/transition`, { method: "POST", body: { to } });
-      if (to === "analysis" || to === "implement") {
-        selectedTab.set(task.id, "chat"); // any move back to SA starts SA at once (D-68)
-      }
-      rerender();
-    } catch (err) {
-      showError(error, err);
-    }
-  };
-  const implementNow = (a) => from === "ready" && a.to === "implement";
-  // the queue is running and this ticket is in it: same pause button as the queue box instead of starting it out of turn
+  const closed = from === "done" || from === "cancelled";
+  const running = Boolean(activity.working?.[task.id]);
   const queued = activity.queueRunning && (from === "ready" || activity.queueTicket === task.id);
-  const pause = queued ? [el("button", { type: "button", class: "secondary", onclick: () => window.dispatchEvent(new Event("queue-pause")) }, t("implementPause")),
-    el("p", { class: "muted small" }, t("implementPauseHint"))] : null;
-  const decide = detail.actions.filter((a) => a.pmoGate || a.feedback || implementNow(a));
-  const manual = detail.actions.filter((a) => !decide.includes(a));
-  const gates = decide.filter((a) => !(queued && implementNow(a)));
+  const call = (path, body) => () => post(project, task.id, path, body, error);
+  const items = [
+    closed ? null : [t("menu.risk"), () => risk.focus()],
+    !closed && dev.repos.length && !dev.direct && !running ? [t("handoff"), () => handoffReview(boxes.review, project, task, error)] : null,
+    closed ? null : [t(task.flags?.syncPaused ? "menu.syncResume" : "menu.syncPause"),
+      call("/room/pause", { paused: !task.flags?.syncPaused })],
+    closed ? null : [t("cancelTask"), () => cancelBox(boxes.form, project, task, error)],
+    [t("menu.history"), openDoc(task.id, "history.md")],
+    queued ? [t("implementPause"), () => window.dispatchEvent(new Event("queue-pause"))] : null,
+    from === "implement" && !running && !queued ? [t("implement"), call("/implement")] : null,
+    from === "implement" && dev.repos.length ? [t("runGate"), call("/dev/gate")] : null,
+    from === "implement" ? [t("pullBase"), call("/dev/start")] : null,
+    from === "implement" && dev.repos.length && !running ? [t("waiveGate"), () => waiveBox(boxes.form, project, task, dev, error)] : null,
+    running ? null : [t("forceStatus"), () => forceBox(boxes.form, project, task, error)]
+  ].filter(Boolean);
+  const menu = el("details", { class: "menu" }, el("summary", { "aria-label": t("menu.more"), title: t("menu.more") }, "⋯"),
+    el("div", { class: "menu-items", role: "menu" }, items.map(([label, run]) => el("button", {
+      type: "button", role: "menuitem", onclick: () => {
+        menu.open = false;
+        run();
+      }
+    }, label))));
+  return menu;
+}
 
-  const gateButton = el("button", { type: "button", class: "secondary", onclick: async () => {
-    gateButton.disabled = true;
-    gateButton.textContent = t("gateRunning");
-    await call("/dev/gate");
-    gateButton.disabled = false;
-    gateButton.textContent = t("runGate");
-  } }, t("runGate"));
+/** A small form under the room head (cancel, force status, waive gate, report bug); one at a time. */
+function formBox(box, title, hint, fields, sendLabel, onSend, error) {
+  const send = el("button", { type: "button", class: "primary", onclick: async () => {
+    send.disabled = true;
+    if (await onSend()) {
+      box.replaceChildren();
+    } else {
+      send.disabled = false;
+    }
+  } }, sendLabel);
+  fill(box, el("section", { class: "card confirm-card" }, el("strong", {}, title), el("p", { class: "muted small" }, hint), fields,
+    el("div", { class: "row" }, send, link(t("cancel"), () => box.replaceChildren())), error));
+  box.querySelector("textarea, select")?.focus();
+}
 
-  const reopenBox = el("div", { class: "reopen" });
-  // D-65: the gate fails outside the ticket (build environment) and the PMO checked it by hand; the reason goes to tests.md
-  const waiveGate = () => {
-    const area = el("textarea", { rows: 3, placeholder: t("waiveReason") });
-    // the waiver vouches for commits, so uncommitted work is committed here first, with the same checks as the Code tab
-    const dirty = dev.repos.filter((r) => r.uncommitted.length);
-    const pending = el("div");
-    let approved = false;
-    const send = el("button", { type: "button", class: "primary", onclick: async () => {
-      send.disabled = true;
-      try {
-        const scopes = await Promise.all(dirty.map((r) => api(`${base(project, task.id)}/dev/scope?repo=${encodeURIComponent(r.repo)}`)));
-        const secrets = scopes.flatMap((s) => s.secrets);
-        if (secrets.length) {
-          throw new Error(t("secretFiles", { files: secrets.join(", ") }));
-        }
-        const needs = dirty.map((r, i) => ({ repo: r.repo, files: scopes[i].needApproval })).filter((n) => n.files.length);
-        if (needs.length && !approved) {
-          approved = true; // second click = the PMO approved the listed files
-          pending.replaceChildren(el("div", { class: "warn" }, el("strong", {}, t("needApproval")),
-            el("ul", {}, needs.flatMap((n) => n.files.map((f) => el("li", {}, el("code", {}, `${n.repo}/${f}`)))))));
-          send.textContent = t("waiveApprove");
-          send.disabled = false;
-          return;
-        }
-        for (const n of needs) {
-          await api(`${base(project, task.id)}/dev/approve`, { method: "POST", body: n });
-        }
-        for (const r of dirty) {
-          await api(`${base(project, task.id)}/dev/commit`, { method: "POST", body: { repo: r.repo, message: t("waiveCommitMessage", { files: r.uncommitted.join(", ") }) } });
-        }
-        await api(`${base(project, task.id)}/dev/waive-gate`, { method: "POST", body: { reason: area.value } });
-        reopenBox.replaceChildren();
-        selectedTab.set(task.id, "chat");
-        rerender();
-      } catch (err) {
-        send.disabled = false;
-        showError(error, err);
-      }
-    } }, dirty.length ? t("waiveCommit") : t("waiveGate"));
-    reopenBox.replaceChildren(el("strong", {}, t("waiveGate")), el("p", { class: "muted small" }, t("waiveHint")), area,
-      dirty.length ? [el("p", { class: "warn small" }, t("waiveDirty")),
-        el("ul", { class: "small" }, dirty.flatMap((r) => r.uncommitted.map((f) => el("li", {}, el("code", {}, `${r.repo}/${f}`)))))] : null,
-      pending,
-      el("div", { class: "row" }, send,
-        el("button", { type: "button", class: "link", onclick: () => reopenBox.replaceChildren() }, t("cancel"))));
-    area.focus();
-  };
-  // D-66: the ticket ends without a push (dropped, nothing to change); the reason goes to history.md
-  const cancelTask = () => {
-    const area = el("textarea", { rows: 3, placeholder: t("cancelReason") });
-    const send = el("button", { type: "button", class: "primary", onclick: async () => {
-      send.disabled = true;
-      try {
-        await api(`${base(project, task.id)}/cancel`, { method: "POST", body: { reason: area.value } });
-        reopenBox.replaceChildren();
-        rerender();
-      } catch (err) {
-        send.disabled = false;
-        showError(error, err);
-      }
-    } }, t("cancelTask"));
-    reopenBox.replaceChildren(el("strong", {}, t("cancelTask")), el("p", { class: "muted small" }, t("cancelHint")), area,
-      el("div", { class: "row" }, send,
-        el("button", { type: "button", class: "link", onclick: () => reopenBox.replaceChildren() }, t("cancel"))));
-    area.focus();
-  };
-  // D-72: way out of a stuck ticket; any status, reason required, no agent started
-  const forceStatus = () => {
-    const pick = el("select", {}, STATUSES.filter((s) => s !== from).map((s) => el("option", { value: s }, t(`status.${s}`))));
-    const area = el("textarea", { rows: 3, placeholder: t("forceReason") });
-    const send = el("button", { type: "button", class: "primary", onclick: async () => {
-      send.disabled = true;
-      try {
-        await api(`${base(project, task.id)}/status`, { method: "POST", body: { to: pick.value, reason: area.value } });
-        reopenBox.replaceChildren();
-        rerender();
-      } catch (err) {
-        send.disabled = false;
-        showError(error, err);
-      }
-    } }, t("forceStatus"));
-    reopenBox.replaceChildren(el("strong", {}, t("forceStatus")), el("p", { class: "muted small" }, t("forceHint")), pick, area,
-      el("div", { class: "row" }, send,
-        el("button", { type: "button", class: "link", onclick: () => reopenBox.replaceChildren() }, t("cancel"))));
-    pick.focus();
-  };
-  const reopen = (kind) => {
-    const area = el("textarea", { rows: 4, placeholder: t("describe") });
-    const send = el("button", { type: "button", class: "primary", onclick: async () => {
-      send.disabled = true;
-      try {
-        await api(`${base(project, task.id)}/reopen`, { method: "POST", body: { kind, description: area.value } });
-        reopenBox.replaceChildren();
-        selectedTab.set(task.id, "chat"); // SA starts at once: its progress is what the PMO wants to see next
-        rerender();
-      } catch (err) {
-        send.disabled = false;
-        showError(error, err);
-      }
-    } }, t("send"));
-    reopenBox.replaceChildren(el("strong", {}, t(kind === "bug" ? "reportBug" : "addLogic")),
-      el("p", { class: "muted small" }, t("reopenHint")), area,
-      el("div", { class: "row" }, send,
-        el("button", { type: "button", class: "link", onclick: () => reopenBox.replaceChildren() }, t("cancel"))));
-    area.focus();
-  };
+/** 10.7: cancel always asks, and says the documents and unfinished code stay and the ticket can be restored. */
+function cancelBox(box, project, task, error) {
+  const area = el("textarea", { rows: 3, placeholder: t("cancelReason") });
+  formBox(box, t("cancelTask"), t("cancelHint"), area, t("cancelConfirm"),
+    () => post(project, task.id, "/cancel", { reason: area.value }, error), error);
+}
 
+/** D-72: way out of a stuck ticket, limited to the moves of the CR-04 table; reason required, no agent started. */
+function forceBox(box, project, task, error) {
+  const pick = el("select", {}, STATUSES.filter((s) => s !== task.status).map((s) => el("option", { value: s }, t(`status.${s}`))));
+  const area = el("textarea", { rows: 3, placeholder: t("forceReason") });
+  formBox(box, t("forceStatus"), t("forceHint"), [pick, area], t("forceStatus"),
+    () => post(project, task.id, "/status", { to: pick.value, reason: area.value }, error), error);
+}
+
+/** D-65: the gate fails outside the ticket and the PMO checked by hand; uncommitted work is committed first with the usual checks. */
+function waiveBox(box, project, task, dev, error) {
+  const area = el("textarea", { rows: 3, placeholder: t("waiveReason") });
+  const dirty = dev.repos.filter((r) => r.uncommitted.length);
+  const pending = el("div");
+  let approved = false;
+  formBox(box, t("waiveGate"), t("waiveHint"), [area,
+    dirty.length ? [el("p", { class: "warn small" }, t("waiveDirty")),
+      el("ul", { class: "small" }, dirty.flatMap((r) => r.uncommitted.map((f) => el("li", {}, el("code", {}, `${r.repo}/${f}`)))))] : null,
+    pending], dirty.length ? t("waiveCommit") : t("waiveGate"), async () => {
+    try {
+      const scopes = await Promise.all(dirty.map((r) => api(`${base(project, task.id)}/dev/scope?repo=${encodeURIComponent(r.repo)}`)));
+      const secrets = scopes.flatMap((s) => s.secrets);
+      if (secrets.length) {
+        throw new Error(t("secretFiles", { files: secrets.join(", ") }));
+      }
+      const needs = dirty.map((r, i) => ({ repo: r.repo, files: scopes[i].needApproval })).filter((n) => n.files.length);
+      if (needs.length && !approved) {
+        approved = true; // second click = the PMO approved the listed files
+        pending.replaceChildren(el("div", { class: "warn" }, el("strong", {}, t("needApproval")),
+          el("ul", {}, needs.flatMap((n) => n.files.map((f) => el("li", {}, el("code", {}, `${n.repo}/${f}`)))))));
+        return false;
+      }
+      for (const n of needs) {
+        await api(`${base(project, task.id)}/dev/approve`, { method: "POST", body: n });
+      }
+      for (const r of dirty) {
+        await api(`${base(project, task.id)}/dev/commit`, { method: "POST", body: { repo: r.repo, message: t("waiveCommitMessage", { files: r.uncommitted.join(", ") }) } });
+      }
+      selectedTab.set(task.id, "chat");
+      return post(project, task.id, "/dev/waive-gate", { reason: area.value }, error);
+    } catch (err) {
+      showError(error, err);
+      return false;
+    }
+  }, error);
+}
+
+/** "Báo bug / Bổ sung logic" of a Done ticket: SA starts at once from the description. */
+function reopenBox(box, project, task, kind, error) {
+  const area = el("textarea", { rows: 4, placeholder: t("describe") });
+  formBox(box, t(kind === "bug" ? "reportBug" : "addLogic"), t("reopenHint"), area, t("send"), () => {
+    selectedTab.set(task.id, "chat");
+    return post(project, task.id, "/reopen", { kind, description: area.value }, error);
+  }, error);
+}
+
+function actionBar(project, detail, dev, boxes, error) {
+  const task = detail.task;
+  const label = { "approve.wait_approval": t("act.ready"), "reject.wait_approval": t("act.analysis.wait_approval"),
+    "approve.wait_confirm": Object.values(task.pushState ?? {}).includes("FAILED") ? t("push.retry") : t("act.done"), "reject.wait_confirm": t("act.implement.wait_confirm"), paused: t("act.paused"),
+    resume: t("act.resume"), restore: t("act.analysis.cancelled"), reportBug: t("reportBug"), addLogic: t("addLogic") };
+  const run = {
+    paused: () => post(project, task.id, "/pause", {}, error),
+    resume: () => post(project, task.id, "/resume", {}, error),
+    restore: () => post(project, task.id, "/restore", {}, error),
+    reportBug: () => reopenBox(boxes.form, project, task, "bug", error),
+    addLogic: () => reopenBox(boxes.form, project, task, "logic", error)
+  };
+  return el("div", { class: "action-bar", role: "toolbar", "aria-label": t("actionBar") },
+    actionButtons(task.status, detail.actions).map((k) => el("button", {
+      type: "button", class: k.startsWith("approve") ? "primary" : "secondary",
+      onclick: () => (k.startsWith("approve") ? pinned?.approve() : k.startsWith("reject") ? pinned?.reject() : run[k]())
+    }, label[k] ?? k)));
+}
+
+/** FR-122 step bar: ● done, ◐ now (with what the agent is doing), ○ not yet; LIGHT skips approval; rounds "×2". */
+function stepBar(detail, activity) {
+  const doing = activity.doing?.[detail.task.id];
+  const mark = { done: "●", now: "◐", todo: "○", skipped: "–" };
+  return el("ol", { class: "steps", "aria-label": t("steps.title") }, steps(detail.task, detail.rounds).map((s) => el("li", {
+    class: s.state, "aria-current": s.state === "now" ? "step" : null
+  }, el("span", { class: "mark", "aria-hidden": "true" }, mark[s.state]), " ", t(`step.${s.step}`),
+  s.rounds > 1 ? el("small", {}, ` ×${s.rounds}`) : null,
+  s.state === "skipped" ? el("small", { class: "muted" }, ` ${t("step.skippedLight")}`) : null,
+  s.state === "now" && doing ? el("div", { class: "muted small" }, doing) : null)));
+}
+
+/** Right column (FR-116, 10.2): what the ticket touches and costs; decisions live in the room, not here. */
+function renderRight(right, project, detail, dev, repoNames, totals, ac, openCode) {
+  const task = detail.task;
+  const error = el("div");
   fill(right,
-    el("h3", {}, task.id),
+    el("h3", {}, t("info")),
     el("dl", {},
-      el("dt", {}, t("status")), el("dd", {}, el("span", { class: `badge ${task.status}` }, t(`status.${task.status}`)),
-        // FR-87: first approval or approval again of plan.md v<n>
-        from === "wait_approval" ? [" ", el("small", { class: "muted" },
-          detail.reapproval ? t("approval.again", { n: detail.reapproval }) : t("approval.first"))] : null,
-        work ? [" ", el("span", { class: `work ${work.cls}` }, t(work.key, { n: work.n }))] : null),
-      flagList(task).length ? [el("dt", {}, t("flags")), el("dd", {}, flagList(task), blockActions(project, task, error))] : null,
-      el("dt", {}, t("type")), el("dd", {}, task.type),
-      el("dt", {}, t("branch")), el("dd", {}, renderBranch(project, task, dev, error)),
       el("dt", {}, t("repos")), el("dd", {}, renderRepoPicker(project, detail, repoNames, error)
         ?? (task.repos.length ? task.repos.join(", ") : "–")),
-      el("dt", {}, t("version")), el("dd", {}, String(task.version)),
-      el("dt", {}, t("reopened")), el("dd", {}, String(task.reopened)),
-      detail.queuePosition ? [el("dt", {}, t("queuePos")), el("dd", {}, String(detail.queuePosition))] : null,
+      el("dt", {}, t("branch")), el("dd", {}, renderBranch(project, task, dev, error)),
+      ac.total ? [el("dt", {}, t("acRow")), el("dd", {}, `${ac.passed}/${ac.total}`)] : null,
       el("dt", {}, t("tokens")), el("dd", {}, totals),
-      dev.repos.length ? [el("dt", {}, t("gateRow")), el("dd", {}, gateSummary(dev, openCode))] : null),
-    gates.length || from === "done" || !running || (queued && from !== "implement") ? el("h3", { class: "section" }, t("pmoDecisions")) : null,
-    el("div", { class: "actions" }, gates.map((a) => el("button", {
-      type: "button", class: a.pmoGate || implementNow(a) ? "primary" : "secondary", title: implementNow(a) ? t("implementOne") : null, onclick: () => move(a.to, a.pmoGate, a.feedback)
-    }, actionLabel(from, a.to))), from === "implement" ? null : pause,
-    from === "done" || from === "cancelled" || running ? null
-      : el("button", { type: "button", class: "secondary", onclick: cancelTask }, t("cancelTask")),
-    running ? null : el("button", { type: "button", class: "link", onclick: forceStatus }, t("forceStatus"))),
-    from === "done" ? el("div", { class: "actions" },
-      el("button", { type: "button", class: "secondary", onclick: () => reopen("bug") }, t("reportBug")),
-      el("button", { type: "button", class: "secondary", onclick: () => reopen("logic") }, t("addLogic"))) : null,
-    reopenBox,
-    from === "implement" ? [el("h3", { class: "section" }, t("devSteps")), el("div", { class: "actions" },
-      running || queued ? null : el("button", { type: "button", class: "primary", onclick: () => call("/implement") }, t("implement")),
-      pause,
-      dev.repos.length ? gateButton : null,
-      el("button", { type: "button", class: "secondary", onclick: () => call("/dev/start") }, t("pullBase")),
-      dev.repos.length && !dev.direct && !running ? el("button", { type: "button", class: "secondary",
-        onclick: () => handoffReview(reviewBox, project, task, error) }, t("handoff")) : null,
-      dev.repos.length && !running ? el("button", { type: "button", class: "secondary", onclick: waiveGate }, t("waiveGate")) : null),
-    el("p", { class: "muted small" }, t("gateHint"))] : null,
-    manual.length ? [el("h3", { class: "section" }, t("manualMoves")), el("p", { class: "muted small" }, t("manualHint")),
-      el("div", { class: "actions" }, manual.map((a) => el("button", {
-        type: "button", class: "secondary", onclick: () => move(a.to, false)
-      }, actionLabel(from, a.to))))] : null,
+      el("dt", {}, t("type")), el("dd", {}, task.type),
+      el("dt", {}, t("versionHistory")), el("dd", {}, t("versionLine", { v: task.version, a: task.approvalRound ?? 0, r: task.reopened })),
+      detail.queuePosition ? [el("dt", {}, t("queuePos")), el("dd", {}, String(detail.queuePosition))] : null,
+      dev.repos.length ? [el("dt", {}, t("gateRow")), el("dd", {}, gateSummary(dev, openCode))] : null,
+      flagList(task).length ? [el("dt", {}, t("flags")), el("dd", {}, flagList(task))] : null),
     error);
+}
+
+let pinned = null; // the decision card on screen: A / R shortcuts (10.9)
+
+/** 10.9 A / R: approve or open the feedback box of the pinned decision; never while disconnected (10.10). */
+export function decide(yes) {
+  if (pinned && !document.body.classList.contains("offline")) {
+    (yes ? pinned.approve : pinned.reject)();
+  }
 }
 
 let lastRender = 0;
@@ -649,17 +766,17 @@ export async function renderTask(mid, right, project, id, state) {
     showError(mid, err);
     return;
   }
-  const [dev, info, activity] = await Promise.all([
+  const [dev, info, activity, analysis, verify] = await Promise.all([
     api(`${base(project, id)}/dev`).catch(() => ({ repos: [] })),
     api(`/api/projects/${encodeURIComponent(project)}`),
-    api(`/api/projects/${encodeURIComponent(project)}/agents`).catch(() => ({ working: {}, questions: {}, failed: [] }))]);
+    api(`/api/projects/${encodeURIComponent(project)}/agents`).catch(() => ({ working: {}, questions: {}, failed: [] })),
+    detail.docs.includes("analysis.md") ? readDoc(project, id, "analysis.md") : "",
+    detail.docs.includes("verify.md") ? readDoc(project, id, "verify.md") : ""]);
   const notice = state.masked ? el("p", { class: "warn" }, t("masked", { n: state.masked })) : null;
   state.masked = 0;
   const body = el("div", { class: "tab-body" });
-  const review = el("div");
   const totals = el("span", { class: "small" }, "–");
-  const summary = detail.docs.includes("summary.md")
-    ? await api(`${base(project, id)}/doc?name=summary.md`).then((d) => d.content).catch(() => "") : "";
+  const summary = detail.docs.includes("summary.md") ? await readDoc(project, id, "summary.md") : "";
   const questions = pendingQuestions(summary);
   const names = [questions.length ? "questions" : null, "chat", "docs", dev.repos.length ? "code" : null].filter(Boolean);
   const saved = selectedTab.get(id);
@@ -684,10 +801,16 @@ export async function renderTask(mid, right, project, id, state) {
     : t(name === "code" ? "codeSection" : name))));
   const progress = el("section", { class: "progress-panel", "aria-label": t("progress.title"), "aria-live": "polite" });
   const conflicts = el("div");
+  const error = el("div", { role: "alert" });
+  const boxes = { form: el("div"), review: el("div") };
+  pinned = null;
+  const decision = WAITS_FOR_PMO.includes(detail.task.status) ? await decisionCard(project, detail, dev, { analysis, verify }, error) : null;
+  const shownFlash = flash?.id === id ? el("p", { class: "card note" }, flash.text) : null;
+  flash = null;
   if (thisRender !== lastRender) {
     return; // a newer refresh of the page is already on its way
   }
-  renderRight(right, project, detail, dev, info.config.repos.map((r) => r.name), review, totals, activity, () => show("code"));
+  renderRight(right, project, detail, dev, info.config.repos.map((r) => r.name), totals, acProgress(analysis, verify), () => show("code"));
   // the tab is filled off the page and swapped in whole: an emptied column would drop the scroll position to the top
   try {
     await show(tab);
@@ -699,8 +822,11 @@ export async function renderTask(mid, right, project, id, state) {
   }
   const oldBody = mid.dataset.task === id ? mid.querySelector(":scope > .tab-body") : null;
   const bodyTop = oldBody ? oldBody.scrollTop : 0;
-  fill(mid, el("h2", {}, `${detail.task.id} · ${detail.task.title}`), progress, renderHandoff(project, detail.task), conflicts,
-    review, tabs, body);
+  // FR-123: unhandled decision and blocking cards first, then what the agents are doing, then the timeline
+  fill(mid, roomHead(project, detail, dev, activity, boxes, error), stepBar(detail, activity),
+    shownFlash, blockCard(project, detail, questions, activity, error), decision, feedbackCard(project, detail.task, error),
+    error, boxes.form, boxes.review, progress, renderHandoff(project, detail.task), conflicts, tabs, body,
+    actionBar(project, detail, dev, boxes, error));
   body.scrollTop = bodyTop; // the tab scrolls on its own now: a refresh keeps where the PMO was reading
   if (mid.dataset.task !== id) {
     mid.dataset.task = id;

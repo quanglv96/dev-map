@@ -49,8 +49,13 @@ public class TaskService {
     }
   }
 
-  /** reapproval: plan.md version when the ticket waits for "chốt lại · v<n>" (FR-87), null for the first approval. */
-  public record Detail(Task task, List<String> docs, List<Action> actions, Integer queuePosition, Integer reapproval) {
+  /**
+   * reapproval: plan.md version when the ticket waits for "chốt lại · v<n>" (FR-87), null for the first approval.
+   * FR-122 progress bar: rounds = times the ticket entered each status since the last reopen ("Triển khai ×2"); since = time of
+   * the last status change (how long the PMO has been waited on). blocking: FR-100 flags that need the PMO now.
+   */
+  public record Detail(Task task, List<String> docs, List<Action> actions, Integer queuePosition, Integer reapproval,
+      java.util.Map<String, Integer> rounds, String since, List<String> blocking) {
   }
 
   public record Created(Task task, int maskedCount) {
@@ -93,8 +98,24 @@ public class TaskService {
     boolean before = implementedBefore(s);
     int pos = repo.readQueue(dir(project)).indexOf(id);
     Integer re = from == TaskStatus.WAIT_APPROVAL && before ? repo.versionCount(s.folder(), "plan.md") : null;
-    return new Detail(s.task(), repo.docs(s.folder()), actions(from, before), pos < 0 ? null : pos + 1, re);
+    List<String> history = repo.readDoc(s.folder(), "history.md").orElse("").lines().toList();
+    java.util.Map<String, Integer> rounds = new java.util.LinkedHashMap<>();
+    String since = s.task().updated();
+    for (String line : history) {
+      if (line.contains(", mở lại lần ")) {
+        rounds.clear();
+      }
+      Matcher m = MOVE.matcher(line);
+      if (m.find()) {
+        rounds.merge(m.group(2), 1, Integer::sum);
+        since = m.group(1);
+      }
+    }
+    return new Detail(s.task(), repo.docs(s.folder()), actions(from, before), pos < 0 ? null : pos + 1, re, rounds, since,
+        s.task().flags().blocking());
   }
+
+  private static final Pattern MOVE = Pattern.compile("^- (\\S+ \\S+) · .*?Chuyển trạng thái \\w+ → (\\w+)");
 
   /**
    * FR-127: only the moves the PMO can make now. Gates: approve (READY the first time, IMPLEMENT after) or reject with feedback;

@@ -8,5 +8,9 @@ export default [
     files: ["src/main/resources/static/**/*.js"],
     languageOptions: { ecmaVersion: 2022, sourceType: "module", globals: globals.browser },
     rules: { eqeqeq: "error", "no-var": "error", "prefer-const": "error" }
+  },
+  {
+    files: ["src/test/js/**/*.js"],
+    languageOptions: { ecmaVersion: 2022, sourceType: "module", globals: globals.node }
   }
 ];
