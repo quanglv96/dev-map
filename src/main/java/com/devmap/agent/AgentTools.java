@@ -17,9 +17,11 @@ import com.devmap.rule.QualityGate;
 import com.devmap.rule.RuleService;
 import com.devmap.secret.SecretFiles;
 import com.devmap.secret.SecretMasker;
+import com.devmap.ticket.RiskLevel;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskDocs;
 import com.devmap.ticket.TaskService;
+import com.devmap.ticket.TaskService.Actor;
 import com.devmap.ticket.TaskStatus;
 import com.devmap.ticket.TicketGitService;
 import com.devmap.ticket.TicketGitService.RepoView;
@@ -40,6 +42,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.springframework.stereotype.Component;
@@ -65,7 +68,7 @@ class AgentTools {
   private static final Pattern DIFF_FILE = Pattern.compile("(?m)^diff --git a/(.+?) b/");
   private static final Map<Role, List<String>> DOCS = Map.of(
       Role.SA, List.of("analysis.md", "plan.md", "summary.md", "verify.md"),
-      Role.DEV, List.of("summary.md"));
+      Role.DEV, List.of("summary.md", "trace.md"));
   /** Statuses where SA may still rewrite the plan in any session; after approval only a sync session may (FR-77, FR-79). */
   private static final Set<TaskStatus> PLANNING = Set.of(TaskStatus.NEW, TaskStatus.ANALYSIS, TaskStatus.WAIT_APPROVAL);
   private static final Set<TaskStatus> SYNC_EDIT = Set.of(TaskStatus.IMPLEMENT, TaskStatus.VERIFY);
@@ -102,6 +105,16 @@ class AgentTools {
           + "thông thường), DEEP (tiền, thanh toán, phân quyền, nhiều service, đổi DB schema/contract API). DevMap không cho hạ dưới "
           + "luật cứng (DB, migration, OpenAPI/proto, từ 2 service → tối thiểu STANDARD; module nhạy cảm → DEEP).", Set.of(Role.SA),
           "level:string:LIGHT | STANDARD | DEEP", "reason:string:Lý do ngắn"),
+      tool("run_test_first", "AC-66 (mức STANDARD/DEEP): sau khi viết test cho mọi ca kiểm thử, ghi trace.md và commit CHỈ file test, "
+          + "chạy unit test: phải FAIL trước khi có code. DevMap lưu bằng chứng và gửi SA duyệt trace.md; chỉ sau khi SA duyệt mới sửa "
+          + "được file code.", Set.of(Role.DEV)),
+      tool("approve_trace", "SA duyệt bảng AC → ca kiểm thử → test trong trace.md (đủ mọi AC và ca biên của analysis.md). Thiếu thì "
+          + "không gọi, ghi đề xuất cho Dev.", Set.of(Role.SA), "note:string:Nhận xét ngắn"),
+      tool("run_mutation", "Mức DEEP: chạy mutation testing (lệnh room.mutation_command) trên code vừa sửa; điểm dưới ngưỡng thì DevMap "
+          + "trả ticket về Dev.", Set.of(Role.SA)),
+      tool("add_lesson", "FR-114: thêm một dòng vào lessons.md của dự án (bug sau deploy, lỗi code PMO không đồng ý): lỗi gì, vì sao "
+          + "lọt, lần sau kiểm gì. Bắt buộc trước khi kiểm chứng đạt nếu DevMap báo còn nợ bài học.", Set.of(Role.SA),
+          "text:string:Một câu cụ thể"),
       tool("set_depends_on", "Ghi các task phải xong trước task này (FR-108). Dev không triển khai cho tới khi chúng Done; DevMap tự gỡ "
           + "khi task kia Done. Mảng rỗng để bỏ phụ thuộc.", Set.of(Role.SA), "tasks:array:Mã task, ví dụ [\"FEAT-012\"]"),
       tool("write_proposal", "Ghi phát hiện/đề xuất có cấu trúc (FR-75); bên kia tự nhận qua sự kiện, PMO thấy thẻ trong room. Dev dùng "
@@ -188,6 +201,11 @@ class AgentTools {
       case "set_status" -> setStatus(s, text(args, "to"));
       case "set_risk" -> setRisk(s, text(args, "level"), args.path("reason").asText(""));
       case "set_depends_on" -> dependsOn(s, args.path("tasks"));
+      case "run_test_first" -> "Đã ghi bằng chứng test fail trước khi có code: " + dev.testFirst(s.project, s.taskId, s.role.actor)
+          + ". DevMap gửi SA duyệt trace.md; chờ SA duyệt rồi mới sửa file code.";
+      case "approve_trace" -> approveTrace(s, args.path("note").asText(""));
+      case "run_mutation" -> mutation(s);
+      case "add_lesson" -> "Đã thêm vào lessons.md: " + tasks.addLesson(s.project, s.taskId, text(args, "text"), s.role.actor);
       case "set_repos" -> setRepos(s, args.path("repos"), args.path("branch").asText(""));
       case "write_proposal" -> writeProposal(s, args);
       case "resolve_proposal" -> {
@@ -228,6 +246,10 @@ class AgentTools {
       String name = n.asText();
       if (!TaskDocs.ALL.contains(name) || name.equals("task.md")) {
         throw new IllegalArgumentException("Không đọc được " + name + " (yêu cầu gốc chỉ có ở dạng spec.json)");
+      }
+      if (s.mode == Mode.VERIFY && (name.equals("summary.md") || name.equals("trace.md"))) {
+        throw new IllegalArgumentException("Phiên kiểm chứng độc lập không đọc lời giải thích của Dev (" + name + "); chỉ yêu cầu, AC "
+            + "và diff (FR-113)");
       }
       sb.append("## ").append(name).append("\n\n").append(optDoc(s, name).isEmpty() ? "(chưa có)" : optDoc(s, name)).append("\n\n");
     }
@@ -479,6 +501,11 @@ class AgentTools {
     if (to.equals(TaskStatus.WAIT_APPROVAL.code()) && (optDoc(s, "analysis.md").isBlank() || optDoc(s, "plan.md").isBlank())) {
       throw new IllegalArgumentException("Cần analysis.md và plan.md trước khi gửi PMO chốt");
     }
+    if (to.equals(TaskStatus.WAIT_APPROVAL.code()) && t.riskLevel() != RiskLevel.LIGHT
+        && !String.valueOf(section(optDoc(s, "analysis.md"), "ca kiểm thử")).toLowerCase(java.util.Locale.ROOT).contains("biên")) {
+      throw new IllegalArgumentException("Mức " + t.riskLevel() + ": mục \"Ca kiểm thử\" của analysis.md cần ca biên của business rule "
+          + "(cột loại = biên) trước khi gửi (mục 9)");
+    }
     if (t.status() == TaskStatus.VERIFY) {
       requireVerified(s, t, to.equals(TaskStatus.WAIT_CONFIRM.code()));
     }
@@ -488,6 +515,90 @@ class AgentTools {
   }
 
   /** FR-102: SA proposes the level while the plan is still open; afterwards only the PMO changes it (group H). */
+  /** AC-66: every AC of analysis.md has a row in trace.md; the approved version is recorded. */
+  private String approveTrace(AgentSession s, String note) {
+    String trace = optDoc(s, "trace.md");
+    if (trace.isBlank()) {
+      throw new IllegalArgumentException("Chưa có trace.md");
+    }
+    List<String> missing = acIds(optDoc(s, "analysis.md")).stream().filter(ac -> !trace.contains(ac)).toList();
+    if (!missing.isEmpty()) {
+      throw new IllegalArgumentException("trace.md chưa có test cho " + missing + "; ghi đề xuất cho Dev, chưa duyệt");
+    }
+    tasks.check(s.project, s.taskId, "trace_approved", Integer.toHexString(trace.hashCode()) + (note.isBlank() ? "" : " · " + note),
+        s.role.actor);
+    return "Đã duyệt trace.md; Dev được viết code";
+  }
+
+  private static final Pattern AC_ID = Pattern.compile("\\bAC-\\d+\\b");
+
+  static List<String> acIds(String analysis) {
+    List<String> out = new ArrayList<>();
+    Matcher m = AC_ID.matcher(analysis);
+    while (m.find()) {
+      if (!out.contains(m.group())) {
+        out.add(m.group());
+      }
+    }
+    return out;
+  }
+
+  private static final Pattern SCORE = Pattern.compile("(?i)(?:killed \\d+ \\((\\d+(?:\\.\\d+)?)%\\)"
+      + "|mutation score[^0-9]*(\\d+(?:\\.\\d+)?))");
+
+  /** AC-68: mutation testing on the changed code (DEEP); a score under room.mutation_min_score sends the ticket back to Dev. */
+  private String mutation(AgentSession s) {
+    Task t = tasks.detail(s.project, s.taskId).task();
+    if (t.status() != TaskStatus.VERIFY) {
+      throw new IllegalArgumentException("Mutation testing chạy khi kiểm chứng");
+    }
+    var room = projects.get(s.project).config().room();
+    if (room.mutationCommand() == null || room.mutationCommand().isBlank()) {
+      tasks.flags(s.project, s.taskId, f -> f.skippedSteps().contains(MUTATION_MISSING) ? f
+          : f.withSkippedSteps(java.util.stream.Stream.concat(f.skippedSteps().stream(), java.util.stream.Stream.of(MUTATION_MISSING))
+              .toList()), Actor.DEVMAP, "Mục 9: chưa cấu hình mutation testing, ghi bỏ qua");
+      tasks.check(s.project, s.taskId, "mutation", "bỏ qua", Actor.DEVMAP);
+      return "Chưa cấu hình room.mutation_command: ghi bỏ qua vào verify.md (mục Bước đã bỏ qua)";
+    }
+    StringBuilder md = new StringBuilder("# Mutation testing – " + s.taskId + "\n\n");
+    double score = 100;
+    for (String repoName : t.repos()) {
+      RepoView w = worktree(s, repoName);
+      if (w == null) {
+        continue;
+      }
+      Path wt = Path.of(w.worktree());
+      QualityGate.Step st = rules.runCommand("mutation", room.mutationCommand(), wt, 30);
+      Matcher m = SCORE.matcher(st.output());
+      double v = -1;
+      while (m.find()) {
+        v = Double.parseDouble(m.group(1) != null ? m.group(1) : m.group(2));
+      }
+      if (!st.passed() || v < 0) {
+        throw new IllegalArgumentException(repoName + ": mutation testing không chạy được hoặc không đọc được điểm: "
+            + st.output().lines().reduce((a, b) -> b).orElse(""));
+      }
+      score = Math.min(score, v);
+      md.append("## ").append(repoName).append(" @").append(git.head(wt), 0, 8).append(" – `").append(st.command()).append("`: ")
+          .append(v).append("%\n\n```\n").append(st.output()).append("\n```\n");
+    }
+    String file = tasks.evidence(s.project, s.taskId, "mutation", md.toString());
+    String result = score + "% (" + file + ")";
+    tasks.check(s.project, s.taskId, "mutation", result, s.role.actor);
+    if (score < room.mutationMinScore()) {
+      String verify = optDoc(s, "verify.md");
+      tasks.writeDoc(s.project, s.taskId, "verify.md", verify + "\n\n## Mutation testing KHÔNG ĐẠT\n\nĐiểm " + score + "% < ngưỡng "
+          + room.mutationMinScore() + "% (" + file + "): test chưa bắt được thay đổi của code; Dev bổ sung assert/ca kiểm thử.\n",
+          Actor.DEVMAP);
+      s.written.add("verify.md");
+      tasks.transition(s.project, s.taskId, TaskStatus.IMPLEMENT.code(), s.role.actor);
+      return "Mutation " + result + " dưới ngưỡng " + room.mutationMinScore() + "%: đã trả ticket về Dev";
+    }
+    return "Mutation " + result + ", đạt ngưỡng " + room.mutationMinScore() + "%";
+  }
+
+  static final String MUTATION_MISSING = "mutation testing: chưa cấu hình room.mutation_command";
+
   private String setRisk(AgentSession s, String level, String reason) {
     TaskStatus st = tasks.detail(s.project, s.taskId).task().status();
     if (!PLANNING.contains(st)) {
@@ -512,6 +623,7 @@ class AgentTools {
       throw new IllegalArgumentException("verify.md chưa xét: " + missing
           + ". Lệch phạm vi hoặc chưa kiểm nơi gọi thì trả về Dev (implement)");
     }
+    requireEvidence(s, t, optDoc(s, "verify.md"));
     if (t.reopened() > 0) {
       List<String> bugs = tasks.detail(s.project, s.taskId).docs().stream().filter(d -> d.startsWith("bugs/")).toList();
       String last = bugs.isEmpty() ? null : bugs.get(bugs.size() - 1).replaceAll("^bugs/|\\.md$", "");
@@ -520,6 +632,76 @@ class AgentTools {
             + " vào AC trước (FR-11)");
       }
     }
+  }
+
+  private static final Pattern EVIDENCE = Pattern.compile("evidence/[\\w-]+\\.md");
+
+  /**
+   * FR-111 / FR-112 / AC-67: every AC of analysis.md has a row in verify.md that links an existing evidence file (a claim without
+   * evidence counts as not verified); the sections "Thay đổi ngoài AC" (empty) and "Chỗ gọi bị ảnh hưởng" exist. DEEP also needs
+   * mutation testing and the cross-service scenario; a lesson owed (FR-114) must be written first.
+   */
+  private void requireEvidence(AgentSession s, Task t, String verify) {
+    List<String> docs = tasks.detail(s.project, s.taskId).docs();
+    List<String> noProof = new ArrayList<>();
+    for (String ac : acIds(optDoc(s, "analysis.md"))) {
+      boolean proved = verify.lines().filter(l -> l.contains(ac)).anyMatch(l -> {
+        Matcher m = EVIDENCE.matcher(l);
+        while (m.find()) {
+          if (docs.contains(m.group())) {
+            return true;
+          }
+        }
+        return false;
+      });
+      if (!proved) {
+        noProof.add(ac);
+      }
+    }
+    if (!noProof.isEmpty()) {
+      throw new IllegalArgumentException("verify.md: " + noProof + " chưa có dòng dẫn tới bằng chứng (evidence/…md đã có); "
+          + "khẳng định không kèm bằng chứng là chưa kiểm (AC-67)");
+    }
+    String outside = section(verify, "thay đổi ngoài ac");
+    if (outside == null || section(verify, "chỗ gọi bị ảnh hưởng") == null) {
+      throw new IllegalArgumentException("verify.md cần mục \"Thay đổi ngoài AC\" và \"Chỗ gọi bị ảnh hưởng đã kiểm\" (FR-112)");
+    }
+    if (outside.lines().map(String::strip).filter(l -> !l.isEmpty())
+        .anyMatch(l -> !l.matches("(?iu)[-*]?\\s*\\(?(không có|không|none|trống)\\)?\\.?"))) {
+      throw new IllegalArgumentException("verify.md có thay đổi ngoài AC: trả về Dev (implement), không cho qua kiểm chứng");
+    }
+    if (t.riskLevel() == RiskLevel.DEEP) {
+      if (t.checks().get("mutation") == null) {
+        throw new IllegalArgumentException("Mức DEEP: chạy run_mutation trước khi kiểm chứng đạt");
+      }
+      if (section(verify, "kịch bản xuyên service") == null) {
+        throw new IllegalArgumentException("Mức DEEP: verify.md cần mục \"Kịch bản xuyên service\" theo plan.md");
+      }
+    }
+    if (t.checks().get("lesson_needed") != null) {
+      throw new IllegalArgumentException("Còn nợ bài học (" + t.checks().get("lesson_needed") + "): thêm test hồi quy và gọi add_lesson "
+          + "(FR-114)");
+    }
+  }
+
+  /** Body of the Markdown section whose heading contains name (case-insensitive), null when there is none. */
+  static String section(String doc, String name) {
+    StringBuilder out = null;
+    for (String line : doc.split("\n")) {
+      if (line.matches("^#{1,6}\\s+.*")) {
+        if (out != null) {
+          break;
+        }
+        if (line.toLowerCase(java.util.Locale.ROOT).contains(name)) {
+          out = new StringBuilder();
+        }
+        continue;
+      }
+      if (out != null) {
+        out.append(line).append('\n');
+      }
+    }
+    return out == null ? null : out.toString();
   }
 
   /** FR-73 / FR-75: Dev may always write proposals; before approval that is all it may write. */
@@ -678,6 +860,12 @@ class AgentTools {
       throw new IllegalArgumentException("Chỉ sửa code khi ticket đang triển khai (PMO đã chốt); trước đó Dev chỉ ghi đề xuất bằng "
           + "write_proposal (FR-73)");
     }
+    Task task = tasks.detail(s.project, s.taskId).task();
+    if (task.checks().containsKey("test_first_required") && !TicketGitService.isTestFile(safePath(path))
+        && (task.checks().get("test_first") == null || task.checks().get("trace_approved") == null)) {
+      throw new IllegalArgumentException("Mức " + task.riskLevel() + ": viết test trước (AC-66). Ghi trace.md, commit file test, "
+          + "run_test_first (test phải fail), chờ SA duyệt trace.md rồi mới sửa " + path);
+    }
     RepoView w = worktree(s, repo);
     if (w == null) {
       throw new NoSuchElementException(repo + ": chưa có worktree");
@@ -712,7 +900,8 @@ class AgentTools {
       case "write_file", "edit_file", "delete_file" -> "scope + chặn file bí mật (FR-32, FR-34)";
       case "commit" -> "git.commit_template, scope";
       case "run_quality_gate" -> "quality: tách lớp, phân tích tĩnh, unit test";
-      case "set_status", "set_repos", "set_risk", "set_depends_on" -> "bảng chuyển trạng thái CR-04 §7, cổng duyệt PMO, luật cứng FR-103";
+      case "set_status", "set_repos", "set_risk", "set_depends_on", "run_test_first", "approve_trace", "run_mutation",
+          "add_lesson" -> "bảng chuyển trạng thái CR-04 §7, cổng duyệt PMO, luật cứng FR-103";
       case "write_proposal", "resolve_proposal" -> "đề xuất có cấu trúc, che bí mật (FR-75)";
       default -> "lọc bí mật, ngữ cảnh 2–3 tầng, không nguyên file (FR-34/35)";
     };

@@ -37,6 +37,12 @@ public final class TriggerRules {
     VERIFY_FAILED("DEV", Context.TEXT, EnumSet.of(TaskStatus.IMPLEMENT), "Dev đang sửa theo kết quả kiểm chứng",
         "SA kiểm chứng KHÔNG ĐẠT (danh sách lỗi ở trên, từ verify.md). Sửa đúng các điểm đó, không sửa thêm; commit, chạy gate, "
             + "rồi set_status verify."),
+    TRACE_REVIEW("SA", Context.TEXT, EnumSet.of(TaskStatus.IMPLEMENT), "SA đang duyệt bảng AC → test của Dev",
+        "Dev đã viết test trước và chúng fail như mong đợi (bằng chứng ở trên). Đọc trace.md và analysis.md: mỗi AC và mỗi ca biên có "
+            + "test chưa, test có kiểm đúng điều AC nói không. Đủ thì approve_trace; thiếu thì write_proposal cho Dev nêu rõ thiếu gì."),
+    TRACE_APPROVED("DEV", Context.TEXT, EnumSet.of(TaskStatus.IMPLEMENT), "Dev đang viết code sau khi SA duyệt test",
+        "SA đã duyệt trace.md. Viết code cho tới khi các test đó pass, rồi tự kiểm theo mức rủi ro (gate, test bị ảnh hưởng, contract), "
+            + "commit, set_status verify."),
     PMO_CODE_CHANGE("SA", Context.TEXT, EnumSet.of(TaskStatus.IMPLEMENT, TaskStatus.VERIFY), "SA đang ghi nhận code PMO tự sửa",
         "PMO tự sửa code trong worktree (commit ở trên; DevMap đã ghi changes.md). Xem git_diff các commit đó, kiểm AC trong "
             + "analysis.md còn đúng không, ghi nhận vào summary.md. AC hay plan cần đổi thì cập nhật và ghi rõ vì sao."),

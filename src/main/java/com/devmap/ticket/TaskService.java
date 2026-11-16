@@ -5,6 +5,7 @@ import com.devmap.config.Project;
 import com.devmap.config.ProjectConfig;
 import com.devmap.config.ProjectService;
 import com.devmap.config.RepoConfig;
+import com.devmap.config.Yaml;
 import com.devmap.config.ServiceInfo;
 import com.devmap.git.GitService;
 import com.devmap.secret.SecretMasker;
@@ -244,6 +245,9 @@ public class TaskService {
     if (to == TaskStatus.IMPLEMENT) {
       updated = updated.withPushState(java.util.Map.of()); // a new commit: the next push round starts over
     }
+    if (from == TaskStatus.READY && to == TaskStatus.IMPLEMENT && updated.riskLevel() != RiskLevel.LIGHT) {
+      updated = updated.withCheck("test_first_required", "true"); // AC-66: tests first, SA approves the AC → test table
+    }
     return move(project, s, updated, actor, rule, null);
   }
 
@@ -376,6 +380,9 @@ public class TaskService {
     TaskStatus to = from == TaskStatus.WAIT_APPROVAL ? TaskStatus.ANALYSIS : route(text);
     Task updated = s.task().withStatus(to, now())
         .withFeedback(new Task.Feedback(now(), from, to, text, from == TaskStatus.WAIT_CONFIRM));
+    if (from == TaskStatus.WAIT_CONFIRM) {
+      updated = updated.withCheck("lesson_needed", "PMO không đồng ý: " + clip(text, 200)); // FR-114, also after "Đổi"
+    }
     if (from == TaskStatus.WAIT_CONFIRM && to == TaskStatus.ANALYSIS) {
       updated = updated.withFlags(updated.flags().withMidChange(true), now());
     }
@@ -500,7 +507,8 @@ public class TaskService {
     String before = at < 0 ? verify.stripTrailing() : verify.substring(0, at).stripTrailing();
     String after = at < 0 || next < 0 ? "" : rest.substring(next);
     StringBuilder sb = new StringBuilder(before).append("\n\n").append(head).append("\n\n");
-    steps.forEach(st -> sb.append("- ").append(st).append(": PMO bỏ qua vì môi trường test không chạy được (AC-58)\n"));
+    steps.forEach(st -> sb.append("- ").append(st).append(st.contains(":") ? "" : ": PMO bỏ qua vì môi trường test không chạy được (AC-58)")
+        .append('\n'));
     return sb.append(after).toString();
   }
 
@@ -545,6 +553,112 @@ public class TaskService {
   private static String clip(String text, int max) {
     String t = text == null ? "" : text.strip();
     return t.length() <= max ? t : t.substring(0, max) + "…";
+  }
+
+  // ---------------------------------------------------------------- self-verification by risk level (section 9, FR-111 → FR-115)
+
+  /** Published when a self-check is recorded; the orchestration hands the next step to the other agent (test-first → SA review). */
+  public record CheckRecorded(String project, String taskId, String key) {
+  }
+
+  private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
+
+  /** Records (or with value null removes) a self-check of the ticket; one line in history.md. */
+  public synchronized Task check(String project, String id, String key, String value, Actor actor) {
+    Stored s = stored(project, id);
+    Task updated = s.task().withCheck(key, value);
+    if (updated.checks().equals(s.task().checks())) {
+      return s.task();
+    }
+    repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
+    history(s, actor, null, "mục 9", value == null ? "Bỏ ghi nhận " + key : "Ghi nhận " + key + ": " + clip(value, 200));
+    changed(project, id);
+    events.publishEvent(new CheckRecorded(project, id, key));
+    return updated;
+  }
+
+  /**
+   * FR-111: one piece of evidence: what ran, the (masked) output, when, on which commit. Stored as evidence/&lt;time&gt;-&lt;name&gt;.md
+   * in the ticket folder; returns that relative path for verify.md to link.
+   */
+  public synchronized String evidence(String project, String id, String name, String content) {
+    Stored s = stored(project, id);
+    String file = "evidence/" + LocalDateTime.now().format(STAMP) + "-" + name.replaceAll("[^A-Za-z0-9_-]", "-") + ".md";
+    repo.writeDoc(s.folder(), file, masker.mask(content, project(project).config().secrets()).text());
+    history(s, Actor.DEVMAP, null, "FR-111", "Bằng chứng " + file);
+    return file;
+  }
+
+  /** FR-114: the project's lessons.md, part of every agent's cached system prompt. */
+  public String lessons(String project) {
+    Path f = dir(project).resolve("lessons.md");
+    try {
+      return Files.exists(f) ? Files.readString(f) : "";
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
+  }
+
+  /** FR-114: SA adds one line to lessons.md for a bug after deploy or a code fault the PMO refused; it settles lesson_needed. */
+  public synchronized String addLesson(String project, String id, String text, Actor actor) {
+    if (text == null || text.strip().length() < 10) {
+      throw new IllegalArgumentException("Bài học cần một câu cụ thể: lỗi gì, vì sao lọt, lần sau kiểm gì");
+    }
+    Stored s = stored(project, id);
+    String line = "- " + now().substring(0, 10) + " · " + id + " · " + masker.mask(text.strip().replaceAll("\\s+", " "),
+        project(project).config().secrets()).text() + "\n";
+    String old = lessons(project);
+    Yaml.writeText(dir(project).resolve("lessons.md"), (old.isBlank() ? "# Bài học của dự án\n\n" : old) + line);
+    check(project, id, "lesson_needed", null, actor);
+    check(project, id, "lesson", line.strip(), actor);
+    history(s, actor, null, "FR-114", "Thêm bài học vào lessons.md");
+    return line.strip();
+  }
+
+  /** FR-115: quality of a project in a month (yyyy-MM), counted from the history.md lines DevMap writes. */
+  public record Quality(String month, int tickets, int verified, int firstPass, int pmoRejected, int reopenedForBug,
+      double avgSelfFix, java.util.Map<String, Long> avgTokensByRisk) {
+  }
+
+  private static final Pattern TOKENS = Pattern.compile("token vào (\\d+) \\(cache đọc \\d+\\), ra (\\d+)");
+
+  public Quality quality(String project, String month) {
+    int tickets = 0;
+    int verified = 0;
+    int firstPass = 0;
+    int rejected = 0;
+    int bugs = 0;
+    int selfFix = 0;
+    java.util.Map<String, long[]> tokens = new java.util.TreeMap<>();
+    for (Stored s : repo.list(dir(project))) {
+      List<String> lines = repo.readDoc(s.folder(), "history.md").orElse("").lines()
+          .filter(l -> l.startsWith("- " + month)).toList();
+      if (lines.isEmpty()) {
+        continue;
+      }
+      tickets++;
+      String firstExit = lines.stream().filter(l -> l.contains("Chuyển trạng thái verify → ")).findFirst().orElse(null);
+      if (firstExit != null) {
+        verified++;
+        firstPass += firstExit.contains("verify → wait_confirm") ? 1 : 0;
+      }
+      rejected += (int) lines.stream().filter(l -> l.contains("PMO không đồng ý")).count();
+      bugs += (int) lines.stream().filter(l -> l.contains("Báo bug bugs/")).count();
+      selfFix += (int) lines.stream().filter(l -> l.contains("Tự kiểm thất bại lần")).count();
+      long sum = 0;
+      for (String l : lines) {
+        Matcher m = TOKENS.matcher(l);
+        if (m.find()) {
+          sum += Long.parseLong(m.group(1)) + Long.parseLong(m.group(2));
+        }
+      }
+      long[] acc = tokens.computeIfAbsent(s.task().riskLevel().name(), k -> new long[2]);
+      acc[0] += sum;
+      acc[1]++;
+    }
+    java.util.Map<String, Long> avg = new java.util.TreeMap<>();
+    tokens.forEach((k, v) -> avg.put(k, v[1] == 0 ? 0 : v[0] / v[1]));
+    return new Quality(month, tickets, verified, firstPass, rejected, bugs, tickets == 0 ? 0 : (double) selfFix / tickets, avg);
   }
 
   // ---------------------------------------------------------------- pause, resume, cancel, restore (group H)
@@ -752,6 +866,9 @@ public class TaskService {
     repo.writeDoc(s.folder(), entry, "# " + entry.substring(5, entry.length() - 3) + " – " + now + "\n\n" + desc.text() + "\n");
 
     Task updated = s.task().reopen(now);
+    if (bug) {
+      updated = updated.withCheck("lesson_needed", "bug sau deploy " + entry); // FR-114: regression test + a line in lessons.md
+    }
     repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
     RequestCleaner.Cleaned cleaned = cleaner.clean(desc.text());
     List<String> modules = cleaner.mentioned(desc.text(), moduleNames(cfg));

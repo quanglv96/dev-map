@@ -604,4 +604,30 @@ class TaskServiceTest {
     assertThat(twice.split("## Bước đã bỏ qua", -1)).hasSize(2);
     assertThat(twice).contains("- e2e:");
   }
+
+  /** FR-115: quality of a month counted from history.md: first-pass verification, PMO refusals, bugs, self-fix, tokens by risk. */
+  @Test
+  void qualityCountsFromHistory() throws Exception {
+    String a = tasks.create("shop", "FEAT", "Q-1", "một", "x").task().id();
+    String b = tasks.create("shop", "FEAT", "Q-2", "hai", "x").task().id();
+    Files.writeString(folder(a).resolve("history.md"), String.join("\n",
+        "- 2026-10-02 10:00 · DEV · Tự kiểm thất bại lần 1/3, Dev tự sửa",
+        "- 2026-10-02 11:00 · SA · Chuyển trạng thái verify → implement · bảng CR-04 §7",
+        "- 2026-10-02 12:00 · SA · Chuyển trạng thái verify → wait_confirm · bảng CR-04 §7",
+        "- 2026-10-02 13:00 · PMO · Chuyển trạng thái wait_confirm → implement · PMO không đồng ý, phân loại: lỗi code → Dev",
+        "- 2026-10-03 09:00 · DEV · Trả lời câu #3, token vào 1000 (cache đọc 800), ra 200",
+        "- 2026-11-01 09:00 · DEV · Trả lời câu #4, token vào 99999 (cache đọc 0), ra 1", ""));
+    Files.writeString(folder(b).resolve("history.md"), String.join("\n",
+        "- 2026-10-05 10:00 · SA · Chuyển trạng thái verify → wait_confirm · bảng CR-04 §7",
+        "- 2026-10-06 10:00 · PMO · Báo bug bugs/BUG-01.md, mở lại lần 1",
+        "- 2026-10-06 11:00 · SA · Trả lời câu #1, token vào 300 (cache đọc 0), ra 100", ""));
+    TaskService.Quality q = tasks.quality("shop", "2026-10");
+    assertThat(q.tickets()).isEqualTo(2);
+    assertThat(q.verified()).isEqualTo(2);
+    assertThat(q.firstPass()).isEqualTo(1);
+    assertThat(q.pmoRejected()).isEqualTo(1);
+    assertThat(q.reopenedForBug()).isEqualTo(1);
+    assertThat(q.avgSelfFix()).isEqualTo(0.5);
+    assertThat(q.avgTokensByRisk()).containsEntry("STANDARD", 800L); // (1200 + 400) / 2, November excluded
+  }
 }

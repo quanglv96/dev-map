@@ -68,12 +68,18 @@ public class ClaudeCodeProvider implements AgentProvider {
   }
 
   List<String> argv(Path workDir) {
+    return argv(workDir, null);
+  }
+
+  /** callModel: section 9, another model for DEEP verification (null = the configured one). */
+  List<String> argv(Path workDir, String callModel) {
     List<String> argv = new ArrayList<>(List.of(command, "-p", "--output-format", "stream-json", "--verbose",
         "--no-session-persistence", "--setting-sources", "project", "--strict-mcp-config",
         "--mcp-config", workDir.resolve("mcp.json").toString(), "--system-prompt-file", workDir.resolve("system.md").toString(),
         "--tools", "", "--allowed-tools", "mcp__devmap", "--permission-mode", "dontAsk"));
-    if (!model.isBlank()) {
-      argv.addAll(List.of("--model", model));
+    String use = callModel == null || callModel.isBlank() ? model : callModel;
+    if (!use.isBlank()) {
+      argv.addAll(List.of("--model", use));
     }
     return argv;
   }
@@ -88,7 +94,8 @@ public class ClaudeCodeProvider implements AgentProvider {
       cfg.putObject("mcpServers").set("devmap", server);
       Files.writeString(dir.resolve("mcp.json"), cfg.toString());
       Files.writeString(dir.resolve("system.md"), call.systemPrompt());
-      ProcessBuilder pb = new ProcessBuilder(argv(dir)).directory(dir.toFile()).redirectError(dir.resolve("stderr.txt").toFile());
+      ProcessBuilder pb = new ProcessBuilder(argv(dir,
+          call.model())).directory(dir.toFile()).redirectError(dir.resolve("stderr.txt").toFile());
       // run_quality_gate runs builds and tests for minutes: let the tool call live as long as the session
       pb.environment().put("MCP_TOOL_TIMEOUT", String.valueOf(TimeUnit.MINUTES.toMillis(timeoutMinutes)));
       Process p = pb.start();

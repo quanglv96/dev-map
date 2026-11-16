@@ -74,6 +74,10 @@ class ContextBuilder {
         .append(projects.references(project).keySet()).append(".\n\n# Coding convention (conventions.md)\n\n");
     String conv = conventions.view(project).content();
     sb.append(conv == null || conv.isBlank() ? "(chưa có; theo phong cách code xung quanh)" : conv);
+    String lessons = tasks.lessons(project); // FR-114: in the static, cached part of the prompt
+    if (!lessons.isBlank()) {
+      sb.append("\n\n# Bài học của dự án (lessons.md: lỗi đã lọt trước đây, kiểm lại khi làm task mới)\n\n").append(lessons);
+    }
     return masker.mask(sb.toString(), projects.get(project).config().secrets()).text();
   }
 
@@ -86,7 +90,9 @@ class ContextBuilder {
         .append("Ticket: ").append(t.type()).append(", trạng thái `").append(t.status().code()).append("`, repo ").append(t.repos())
         .append(dev.view(project, id).direct() ? ", code và commit thẳng trên nhánh nền (PMO chọn, không có branch ticket)"
             : ", branch `" + t.branch() + "`").append(", mở lại ").append(t.reopened()).append(" lần.\n");
-    List<String> docs = new ArrayList<>(List.of("spec.json", "summary.md", "analysis.md", "plan.md"));
+    // FR-113: independent verification gets the request, the AC and the diff, never Dev's own account (summary.md, trace.md)
+    List<String> docs = new ArrayList<>(mode == Mode.VERIFY && role == Role.SA ? List.of("spec.json", "analysis.md", "plan.md")
+        : List.of("spec.json", "summary.md", "analysis.md", "plan.md"));
     if (role == Role.DEV) {
       docs.addAll(List.of("verify.md", "changes.md"));
     } else if (mode == Mode.VERIFY) {

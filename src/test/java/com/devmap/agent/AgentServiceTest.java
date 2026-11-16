@@ -314,7 +314,8 @@ class AgentServiceTest {
     String id = ticket("NYX-3", "Thêm ghi chú khi tạo đơn ở order-service");
     fake.scripts.add(c -> {
       tool(c, "write_ticket_doc", Map.of("name", "analysis.md",
-          "content", "# Ghi chú\n\n- AC-1: Given đơn mới When tạo Then lưu ghi chú\n"));
+          "content", "# Ghi chú\n\n- AC-1: Given đơn mới When tạo Then lưu ghi chú\n\n## Ca kiểm thử\n"
+              + "| TC-1 | AC-1 | ghi chú rỗng → lưu rỗng | biên |\n"));
       tool(c, "write_ticket_doc", Map.of("name", "plan.md", "content", "# Plan\n\n- order-service: sửa OrderService.java, thêm test\n"));
       tool(c, "write_ticket_doc", Map.of("name", "summary.md", "content", "Chờ PMO chốt"));
       assertThat(tool(c, "set_repos", Map.of("repos", List.of("nope-service")))).startsWith("ERR");
@@ -325,6 +326,9 @@ class AgentServiceTest {
     agents.ask("shop", id, "", "Phân tích giúp", false);
     assertThat(tasks.detail("shop", id).task().repos()).containsExactly("order-service");
     tasks.transition("shop", id, "ready", Actor.PMO);
+    // AC-66 test-first has its own flow test (RoomFlowTest.testFirstThenSaApprovesTheTraceTable); here it is taken as done
+    tasks.check("shop", id, "test_first", tasks.evidence("shop", id, "test-first", "test fail trước"), Actor.DEV);
+    tasks.check("shop", id, "trace_approved", "ok", Actor.SA);
 
     String old = "public Order create(String customerId, BigDecimal amount) {";
     fake.scripts.add(c -> {
@@ -413,8 +417,8 @@ class AgentServiceTest {
       tasks.transition("shop", id, "analysis", Actor.SA);
       tasks.writeDoc("shop", id, "analysis.md", "- AC-1: Given log When dọn Then gọn\n", Actor.SA);
       tasks.writeDoc("shop", id, "plan.md", "- order-service: Maint" + n + ".java\n", Actor.SA);
-      tasks.transition("shop", id, "wait_approval", Actor.SA);
-      tasks.transition("shop", id, "ready", Actor.PMO);
+      tasks.setRisk("shop", id, "LIGHT", "dọn log", Actor.SA);
+      assertThat(tasks.transition("shop", id, "wait_approval", Actor.SA).status()).isEqualTo(TaskStatus.READY);
       ids.add(id);
     }
     tasks.reorderQueue("shop", List.of(ids.get(1), ids.get(0))); // the PMO puts the second one first
@@ -433,7 +437,7 @@ class AgentServiceTest {
         return "ok";
       });
       fake.scripts.add(c -> { // SA verification, started by DevMap
-        tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", "Maint" + n + ".java theo plan. Kết luận: ĐẠT"));
+        tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", verifyDoc(c, "Maint" + n + ".java theo plan.")));
         assertThat(tool(c, "set_status", Map.of("to", "wait_confirm"))).contains("wait_confirm");
         return "ok";
       });
@@ -472,8 +476,8 @@ class AgentServiceTest {
     tasks.transition("shop", id, "analysis", Actor.SA);
     tasks.writeDoc("shop", id, "summary.md", "# Tóm tắt\n\n## Câu hỏi chờ PMO\r\n- (không còn)\r\n", Actor.SA);
     tasks.writeDoc("shop", id, "plan.md", "- order-service: Cleanup.java\n", Actor.SA);
-    tasks.transition("shop", id, "wait_approval", Actor.SA);
-    tasks.transition("shop", id, "ready", Actor.PMO);
+    tasks.setRisk("shop", id, "LIGHT", "dọn code", Actor.SA);
+    assertThat(tasks.transition("shop", id, "wait_approval", Actor.SA).status()).isEqualTo(TaskStatus.READY);
     assertThat(agents.activity("shop").questions()).doesNotContainKey(id);
     SampleRepos.commit(repos.resolve("order-service"), "test", Map.of("NEWS.md", "new on test\n")); // after SA's analysis
 
@@ -491,7 +495,7 @@ class AgentServiceTest {
     });
     fake.scripts.add(c -> { // SA verification, started by DevMap
       assertThat(agents.activity("shop").working()).containsEntry(id, "VERIFY");
-      tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", "Cleanup.java theo plan. Kết luận: ĐẠT"));
+      tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", verifyDoc(c, "Cleanup.java theo plan.")));
       tool(c, "set_status", Map.of("to", "wait_confirm"));
       return "ok";
     });
@@ -502,13 +506,22 @@ class AgentServiceTest {
     assertThat(agents.activity("shop").working()).isEmpty();
   }
 
+  /** A verify.md DevMap accepts (AC-67): every AC links the newest evidence file, the FR-112 sections are there. */
+  String verifyDoc(AgentProvider.Call c, String text) {
+    String id = c.prompt().replaceAll("(?s).*?· ([A-Z]+-\\d+) ·.*", "$1");
+    String ev = tasks.detail("shop", id).docs().stream().filter(d -> d.startsWith("evidence/")).reduce((a, b) -> b).orElse("evidence/x.md");
+    return text + "\n\n| AC | test | kết quả | bằng chứng |\n| AC-1 | gate | đạt | " + ev + " |\n\n## Thay đổi ngoài AC\n\nKhông có\n\n"
+        + "## Chỗ gọi bị ảnh hưởng đã kiểm\n\nKhông có\n\nKết luận: ĐẠT\n";
+  }
+
   /** FR-45, AC-12, FR-11, AC-03: Done drops the session context; a reopened ticket is answered from documents and must fix analysis. */
   @Test
   void doneDropsSessionContextAndReopenRebuildsFromDocs() throws Exception {
     String id = ticket("NYX-4", "Hoàn tiền một phần ở payment-service");
     tasks.setRepos("shop", id, List.of(), Actor.PMO); // documents only: no worktree in this flow
     fake.scripts.add(c -> {
-      tool(c, "write_ticket_doc", Map.of("name", "analysis.md", "content", "- AC-1: hoàn tối đa số đã trả\n"));
+      tool(c, "write_ticket_doc", Map.of("name", "analysis.md", "content", "- AC-1: hoàn tối đa số đã trả\n\n## Ca kiểm thử\n"
+          + "| TC-1 | AC-1 | hoàn đúng bằng số đã trả | biên |\n"));
       tool(c, "write_ticket_doc", Map.of("name", "plan.md", "content", "- payment-service: PaymentService.java\n"));
       tool(c, "write_ticket_doc", Map.of("name", "summary.md", "content", "Logic: hoàn tối đa số đã trả."));
       tool(c, "set_status", Map.of("to", "wait_approval"));
@@ -535,8 +548,13 @@ class AgentServiceTest {
     for (String s : List.of("ready", "implement", "verify")) {
       tasks.transition("shop", id, s, s.equals("ready") ? Actor.PMO : Actor.DEV);
     }
+    String proof = tasks.evidence("shop", id, "manual", "Kịch bản kiểm thử tay: hoàn lần 2 bị từ chối");
     fake.scripts.add(c -> {
-      tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", "Kết luận: ĐẠT"));
+      tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", "| AC-1 | tay | đạt | " + proof + " |\n| AC-2 | tay | đạt | "
+          + proof + " |\n\n## Thay đổi ngoài AC\n\nKhông có\n\n## Chỗ gọi bị ảnh hưởng đã kiểm\n\nKhông có\n\nKết luận: ĐẠT"));
+      assertThat(tool(c, "set_status", Map.of("to", "wait_confirm"))).startsWith("ERR").contains("bài học");
+      assertThat(tool(c, "add_lesson", Map.of("text",
+          "Hoàn tiền phải idempotent theo mã đơn; test hồi quy hoàn lần 2"))).contains("lessons.md");
       assertThat(tool(c, "set_status", Map.of("to", "wait_confirm"))).startsWith("ERR").contains("BUG-01");
       tool(c, "write_ticket_doc", Map.of("name", "analysis.md",
           "content", "- AC-1: hoàn tối đa số đã trả\n- AC-2 (BUG-01): không hoàn trùng\n"));

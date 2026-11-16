@@ -185,6 +185,21 @@ public class TaskController {
     return Map.of("diff", tasks.diff(project, id, name, from, to));
   }
 
+  /** FR-114: the project's lessons.md. */
+  @GetMapping("/projects/{project}/lessons")
+  public Map<String, String> lessons(@PathVariable String project) {
+    return Map.of("content", tasks.lessons(project));
+  }
+
+  /** FR-115: quality of the project in a month (yyyy-MM). */
+  @GetMapping("/projects/{project}/quality")
+  public TaskService.Quality quality(@PathVariable String project, @RequestParam String month) {
+    if (!month.matches("\\d{4}-\\d{2}")) {
+      throw new IllegalArgumentException("month phải dạng yyyy-MM");
+    }
+    return tasks.quality(project, month);
+  }
+
   @GetMapping("/projects/{project}/queue")
   public List<Task> queue(@PathVariable String project) {
     return tasks.queue(project);

@@ -81,6 +81,7 @@ class RoomFlowTest {
       ## Ca kiểm thử
       | mã | AC | Given/When/Then | loại |
       | TC-1 | AC-1 | đơn 100k huỷ → hoàn 100k | đúng |
+      | TC-9 | AC-2 | đơn 0đ huỷ → không hoàn | biên |
       """;
   static final String PLAN = """
       # Plan
@@ -163,6 +164,9 @@ class RoomFlowTest {
       }
       if (sync != null && e instanceof ProposalService.Created pc) {
         sync.onProposal(pc);
+      }
+      if (sync != null && e instanceof TaskService.CheckRecorded cr) {
+        sync.onCheck(cr);
       }
     };
     tasks = new TaskService(projects, taskRepo, masker, new RequestCleaner(), publish, git);
@@ -404,7 +408,7 @@ class RoomFlowTest {
     // hourly cap: 2 automatic sessions per hour, the third event waits and the ticket pauses for the PMO
     String other = tasks.create("shop", "MAINT", "R-36B", "trần", "x").task().id();
     put(other, "implement");
-    config(new RoomConfig(null, null, null, 2, null, null, null, null, null, null, null, null));
+    config(new RoomConfig(null, null, null, 2, null, null, null, null, null, null, null, null, null, null, null));
     int before = fake.calls.size();
     for (int i = 0; i < 3; i++) {
       sync.enqueue("shop", other, Kind.PMO_CODE_CHANGE, Map.of("text", "commit " + i), null, 0);
@@ -737,7 +741,8 @@ class RoomFlowTest {
     put(other, "done");
     fake.scripts.add(c -> {
       assertThat(c.prompt()).contains("BUG_AFTER_DEPLOY", "REOPEN_BUG", "Hoàn tiền lần 2 bị trùng");
-      tool(c, "write_ticket_doc", Map.of("name", "analysis.md", "content", "- AC-1 …\n- AC-2: BUG-01 không hoàn hai lần\n"));
+      tool(c, "write_ticket_doc", Map.of("name", "analysis.md", "content", "- AC-1 …\n- AC-2: BUG-01 không hoàn hai lần\n\n"
+          + "## Ca kiểm thử\n| TC-1 | AC-2 | hoàn lần 2 → từ chối | biên |\n"));
       tool(c, "write_ticket_doc", Map.of("name", "plan.md", "content", "- sửa idempotency\n"));
       tool(c, "set_status", Map.of("to", "wait_approval"));
       return "ok";
@@ -1036,7 +1041,7 @@ class RoomFlowTest {
     fake.scripts.add(c -> "Dev chạy lại gate");
     agents.skipStep("shop", id, "unit_test");
     assertThat(flags(id).envUnavailable()).isNull();
-    assertThat(flags(id).skippedSteps()).containsExactly("unit_test");
+    assertThat(flags(id).skippedSteps()).contains("unit_test");
     dev.gate("shop", id, Actor.DEV);
     assertThat(dev.view("shop", id).repos().get(0).gatePassed()).isTrue();
     assertThat(tasks.readDoc("shop", id, "tests.md").content()).contains("PMO bỏ qua", "unit_test");
@@ -1139,5 +1144,184 @@ class RoomFlowTest {
         .containsEntry("order-service", "PUSHED");
     String log = history(id);
     assertThat(log.split("order-service: PMO xác nhận push", -1)).hasSize(2); // pushed once, not again on the retry
+  }
+
+  // ---------------------------------------------------------------- CR-04 step 3: self-verification by risk level (AC-66 → AC-69)
+
+  /** IMPLEMENT with test-first taken as done and a committed, gated change: ready for SA verification. */
+  String verifying(String code) throws Exception {
+    String id = implementing(code);
+    tasks.check("shop", id, "test_first", tasks.evidence("shop", id, "test-first", "fail trước"), Actor.DEV);
+    tasks.check("shop", id, "trace_approved", "ok", Actor.SA);
+    devWrote(id, Map.of(CODE + "Refund.java", "package com.shop.order.service;\n\nclass Refund {\n}\n"), true);
+    dev.gate("shop", id, Actor.DEV);
+    tasks.transition("shop", id, "verify", Actor.DEV);
+    return id;
+  }
+
+  String gateEvidence(String id) {
+    return tasks.detail("shop", id).docs().stream().filter(d -> d.endsWith("-gate.md")).reduce((a, b) -> b).orElseThrow();
+  }
+
+  static String verifyMd(String ev, String outside, String extra) {
+    return "# Kiểm chứng\n\nRefund.java, RefundService theo plan.\n\n| AC | test | kết quả | dòng code | bằng chứng |\n"
+        + "| AC-1 | RefundTest#full | đạt | Refund.java:3 | " + ev + " |\n| AC-2 | RefundTest#unpaid | đạt | Refund.java:3 | "
+            + ev + " |\n\n"
+        + "## Thay đổi ngoài AC\n\n" + outside + "\n\n## Chỗ gọi bị ảnh hưởng đã kiểm\n\nKhông có\n\n" + extra + "Kết luận: ĐẠT\n";
+  }
+
+  /** AC-66: STANDARD: no code before the tests; the tests fail first; SA approves the AC → test table, then Dev codes. */
+  @Test
+  void testFirstThenSaApprovesTheTraceTable() throws Exception {
+    String id = implementing("R-66");
+    assertThat(tasks.detail("shop", id).task().checks()).containsKey("test_first_required");
+    String test = "src/test/java/com/shop/order/service/RefundTest.java";
+    fake.scripts.add(c -> { // Dev
+      assertThat(tool(c, "write_file", Map.of("repo", "order-service", "path", CODE + "Refund.java", "content", "class Refund {}\n")))
+          .startsWith("ERR").contains("viết test trước");
+      assertThat(tool(c, "write_file", Map.of("repo", "order-service", "path", test, "content",
+          "package com.shop.order.service;\n\nclass RefundTest {\n}\n"))).contains("Đã ghi");
+      tool(c, "write_ticket_doc", Map.of("name", "trace.md", "content",
+          "| AC | ca | test |\n| AC-1 | TC-1 | order-service:RefundTest#full |\n"
+          + "| AC-2 | TC-9 | order-service:RefundTest#unpaid |\n"));
+      tool(c, "commit", Map.of("repo", "order-service", "message", "Add refund tests"));
+      unitTest("java -version");
+      assertThat(tool(c, "run_test_first", Map.of())).startsWith("ERR").contains("phải FAIL");
+      unitTest("echo FAILED RefundTest.full expected 100 but was 0 && exit 1");
+      assertThat(tool(c, "run_test_first", Map.of())).contains("Đã ghi bằng chứng test fail"); // SA reviews the table right away
+      assertThat(tool(c, "write_file", Map.of("repo", "order-service", "path", CODE + "Refund.java", "content",
+          "package com.shop.order.service;\n\nclass Refund {\n}\n"))).contains("Đã ghi");
+      return "Đã viết test và code";
+    });
+    fake.scripts.add(c -> { // SA, started by the test-first evidence
+      assertThat(c.prompt()).contains("TRACE_REVIEW", "FAILED RefundTest.full");
+      assertThat(tool(c, "approve_trace", Map.of("note", "đủ AC-1, AC-2 và ca biên TC-9"))).contains("Đã duyệt");
+      return "Đã duyệt trace.md";
+    });
+    fake.scripts.add(c -> { // Dev, started by SA's approval
+      assertThat(c.prompt()).contains("TRACE_APPROVED");
+      return "ok";
+    });
+    agents.ask("shop", id, "dev", "Làm đi", false);
+
+    assertThat(fake.calls).hasSize(3);
+    Task t = tasks.detail("shop", id).task();
+    assertThat(t.checks().get("test_first")).startsWith("evidence/").endsWith("-test-first.md");
+    assertThat(t.checks()).containsKey("trace_approved");
+    assertThat(tasks.readDoc("shop", id, t.checks().get("test_first")).content()).contains("FAIL", "RefundTest.full");
+    assertThat(AgentTools.acIds(ANALYSIS)).containsExactly("AC-1", "AC-2");
+  }
+
+  /** AC-67 / FR-112 / FR-113: verify.md without evidence for an AC, or with changes outside the AC, does not pass VERIFY. */
+  @Test
+  void verifyNeedsEvidenceForEveryAc() throws Exception {
+    String id = verifying("R-67");
+    tasks.writeDoc("shop", id, "summary.md", "LOI-GIAI-THICH-CUA-DEV: em nghĩ là đúng hết", Actor.DEV);
+    String ev = gateEvidence(id);
+    fake.scripts.add(c -> { // SA verification: independent, no Dev reasoning
+      assertThat(c.prompt()).doesNotContain("LOI-GIAI-THICH-CUA-DEV").contains("AC-1");
+      assertThat(tool(c, "get_ticket_docs", Map.of("names", List.of("summary.md")))).startsWith("ERR").contains("FR-113");
+      tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", verifyMd(ev, "Không có", "").replace(
+          "| AC-2 | RefundTest#unpaid | đạt | Refund.java:3 | " + ev + " |",
+              "| AC-2 | RefundTest#unpaid | đạt | Refund.java:3 | đã chạy |")));
+      assertThat(tool(c, "set_status", Map.of("to", "wait_confirm"))).startsWith("ERR").contains("[AC-2]", "bằng chứng");
+      tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", verifyMd(ev, "- README.md đổi format", "")));
+      assertThat(tool(c, "set_status", Map.of("to", "wait_confirm"))).startsWith("ERR").contains("thay đổi ngoài AC");
+      tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", verifyMd(ev, "Không có", "")));
+      assertThat(tool(c, "set_status", Map.of("to", "wait_confirm"))).contains("wait_confirm");
+      return "ok";
+    });
+    agents.verify("shop", id);
+    assertThat(status(id)).isEqualTo(TaskStatus.WAIT_CONFIRM);
+    assertThat(tasks.readDoc("shop", id, "verify.md").content()).contains("## Bước đã bỏ qua", "smoke test");
+  }
+
+  /** AC-68: DEEP runs mutation testing; a weak score sends the ticket back to Dev; DEEP verification may use another model. */
+  @Test
+  void deepMutationBelowThresholdGoesBackToDev() throws Exception {
+    config(RoomConfig.DEFAULT.withDeep("echo Mutation score: 40.0", 60, "claude-opus-5-5"));
+    String id = verifying("R-68");
+    tasks.setRisk("shop", id, "DEEP", null, Actor.PMO);
+    fake.scripts.add(c -> { // SA verification
+      assertThat(c.model()).isEqualTo("claude-opus-5-5");
+      assertThat(tool(c, "run_mutation", Map.of())).contains("dưới ngưỡng 60%", "trả ticket về Dev");
+      return "Test yếu";
+    });
+    fake.scripts.add(c -> { // Dev, with the verify.md list
+      assertThat(c.prompt()).contains("VERIFY_FAILED", "Mutation testing KHÔNG ĐẠT");
+      return "Đã thêm assert";
+    });
+    agents.verify("shop", id);
+    assertThat(status(id)).isEqualTo(TaskStatus.IMPLEMENT);
+    assertThat(tasks.detail("shop", id).task().checks().get("mutation")).startsWith("40.0%");
+
+    config(RoomConfig.DEFAULT.withDeep("echo Mutation score: 85", 60, ""));
+    dev.gate("shop", id, Actor.DEV); // Dev's session pulled the base branch: the gate runs again on the commit to verify
+    tasks.transition("shop", id, "verify", Actor.DEV);
+    String ev = gateEvidence(id);
+    fake.scripts.add(c -> {
+      assertThat(c.model()).isNull();
+      assertThat(tool(c, "run_mutation", Map.of())).contains("đạt ngưỡng");
+      tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", verifyMd(ev, "Không có", "")));
+      assertThat(tool(c, "set_status", Map.of("to", "wait_confirm"))).startsWith("ERR").contains("Kịch bản xuyên service");
+      tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", verifyMd(ev, "Không có",
+          "## Kịch bản xuyên service\n\norder → payment refund: đạt (" + ev + ")\n\n")));
+      assertThat(tool(c, "set_status", Map.of("to", "wait_confirm"))).contains("wait_confirm");
+      return "ok";
+    });
+    agents.verify("shop", id);
+    assertThat(status(id)).isEqualTo(TaskStatus.WAIT_CONFIRM);
+  }
+
+  /** AC-69 / FR-114: a bug after deploy owes a lesson; SA writes it to lessons.md and the next tickets get it in the cached prompt. */
+  @Test
+  void bugAfterDeployOwesALessonThatLaterTasksSee() throws Exception {
+    String old = tasks.create("shop", "FEAT", "R-69", "Hoàn tiền cũ", "x").task().id();
+    put(old, "done");
+    fake.scripts.add(c -> "SA phân tích bug"); // BUG_AFTER_DEPLOY
+    sync.reportAfterDeploy("shop", old, "bug", "Hoàn tiền lần 2 bị trùng");
+    assertThat(tasks.detail("shop", old).task().checks().get("lesson_needed")).contains("bugs/BUG-01.md");
+    fake.scripts.add(c -> {
+      assertThat(tool(c, "add_lesson", Map.of("text", "ngắn"))).startsWith("ERR");
+      assertThat(tool(c, "add_lesson", Map.of("text", "Hoàn tiền phải idempotent theo mã đơn; luôn có test hoàn lần 2")))
+          .contains("lessons.md");
+      return "ok";
+    });
+    agents.ask("shop", old, "sa", "Ghi bài học", false);
+    Task t = tasks.detail("shop", old).task();
+    assertThat(t.checks()).doesNotContainKey("lesson_needed");
+    assertThat(t.checks().get("lesson")).contains("R-69", "idempotent");
+    assertThat(tasks.lessons("shop")).contains("R-69", "luôn có test hoàn lần 2");
+
+    String next = tasks.create("shop", "FEAT", "R-69B", "Hoàn phí", "Hoàn phí ở order-service").task().id();
+    fake.scripts.add(c -> {
+      assertThat(c.systemPrompt()).contains("Bài học của dự án", "idempotent theo mã đơn"); // static part: prompt cache
+      return "ok";
+    });
+    agents.ask("shop", next, "sa", "Phân tích", false);
+
+    String code = waitingForPush("R-69C"); // a code fault the PMO refuses also owes a lesson
+    fake.scripts.add(c -> "Dev sửa");
+    agents.reject("shop", code, "Bấm hoàn tiền lỗi 500");
+    assertThat(tasks.detail("shop", code).task().checks().get("lesson_needed")).contains("PMO không đồng ý");
+  }
+
+  /** Section 9 contract check: a STANDARD ticket that removes a line of openapi.yaml gets contract evidence naming it. */
+  @Test
+  void contractDiffIsEvidence() throws Exception {
+    String id = tasks.create("shop", "FEAT", "R-CT", "Đổi API", "Đổi API ở payment-service").task().id();
+    tasks.setRepos("shop", id, List.of("payment-service"), Actor.PMO);
+    tasks.transition("shop", id, "analysis", Actor.SA);
+    tasks.writeDoc("shop", id, "plan.md", "- openapi.yaml", Actor.SA);
+    tasks.transition("shop", id, "wait_approval", Actor.SA);
+    tasks.transition("shop", id, "ready", Actor.PMO);
+    dev.start("shop", id, Actor.DEV);
+    Path spec = repos.resolve("payment-service/src/main/resources/openapi.yaml");
+    List<String> lines = Files.readAllLines(spec);
+    Files.write(spec, lines.subList(0, lines.size() - 1));
+    dev.commit("shop", id, "payment-service", "Drop a field", Actor.DEV);
+    dev.gate("shop", id, Actor.DEV);
+    assertThat(tasks.readDoc("shop", id, "tests.md").content()).contains("Contract OpenAPI/proto", "openapi.yaml", "dòng bị xoá");
+    assertThat(tasks.detail("shop", id).docs()).anySatisfy(d -> assertThat(d).endsWith("-contract.md"));
   }
 }

@@ -152,6 +152,11 @@ public class RuleService {
   }
 
   /** Runs the quality gate of every service of a repo, in its folder under root (a ticket worktree or the repo itself). */
+  /** One shell command in a repo folder, as a gate step (mutation testing, section 9). */
+  public QualityGate.Step runCommand(String name, String command, Path dir, int timeoutMinutes) {
+    return QualityGate.command(name, command, dir, timeoutMinutes);
+  }
+
   public List<QualityGate.Result> runGate(String project, String repoName, Path root) {
     return runGate(project, repoName, root, null);
   }

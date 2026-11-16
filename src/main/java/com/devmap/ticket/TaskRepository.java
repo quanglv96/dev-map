@@ -30,7 +30,7 @@ public class TaskRepository {
   private static final Pattern STATUS_LINE = Pattern.compile("(?m)^status: \"?([a-z_]+)\"?\\s*$");
   private static final Pattern RISK_LINE = Pattern.compile("(?m)^risk_level: ");
   private static final Pattern LEGACY_REOPENED = Pattern.compile("(?m)^status: \"?reopened\"?\\s*$");
-  private static final Pattern BUG_DOC = Pattern.compile("bugs/[A-Z]+-\\d{2,}\\.md");
+  private static final Pattern BUG_DOC = Pattern.compile("bugs/[A-Z]+-\\d{2,}\\.md|evidence/[\\w-]+\\.md");
 
   record Queue(List<String> order) {
     Queue {
@@ -138,12 +138,14 @@ public class TaskRepository {
         out.add(name);
       }
     }
-    Path bugs = folder.resolve("bugs");
-    if (Files.isDirectory(bugs)) {
-      try (Stream<Path> files = Files.list(bugs)) {
-        files.map(f -> "bugs/" + f.getFileName()).filter(n -> BUG_DOC.matcher(n).matches()).sorted().forEach(out::add);
-      } catch (IOException e) {
-        throw new UncheckedIOException(e);
+    for (String sub : List.of("bugs", "evidence")) {
+      Path dir = folder.resolve(sub);
+      if (Files.isDirectory(dir)) {
+        try (Stream<Path> files = Files.list(dir)) {
+          files.map(f -> sub + "/" + f.getFileName()).filter(n -> BUG_DOC.matcher(n).matches()).sorted().forEach(out::add);
+        } catch (IOException e) {
+          throw new UncheckedIOException(e);
+        }
       }
     }
     return out;

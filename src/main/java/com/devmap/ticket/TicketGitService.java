@@ -381,7 +381,18 @@ public class TicketGitService {
       }
     }
     repo.writeDevState(s.folder(), dev);
+    if (s.task().riskLevel() != RiskLevel.LIGHT) {
+      md.append(contract(project, s, current));
+      if (!s.task().flags().skippedSteps().contains(SMOKE_MISSING) && all.stream().flatMap(r -> r.steps().stream())
+          .noneMatch(st -> st.name().contains("integration"))) {
+        tasks.flags(project, id, f -> f.withSkippedSteps(java.util.stream.Stream.concat(f.skippedSteps().stream(),
+            java.util.stream.Stream.of(SMOKE_MISSING)).toList()), Actor.DEVMAP, "Mục 9: chưa có lệnh smoke/integration test, ghi bỏ qua");
+      }
+    }
     tasks.writeDoc(project, id, "tests.md", md.toString(), Actor.DEVMAP);
+    StringBuilder heads = new StringBuilder();
+    current.forEach(w -> heads.append(w.repo()).append('@').append(git.head(Path.of(w.worktree()))).append(' '));
+    tasks.evidence(project, id, "gate", "Commit: " + heads.toString().strip() + "\n\n" + md);
     boolean passed = dev.repos().stream().filter(w -> names.contains(w.repo())).allMatch(w -> w.gateHead() != null);
     tasks.history(s, actor, null, "quality: tách lớp, phân tích tĩnh, unit test", "Chạy quality gate: " + (passed ? "đạt" : "không đạt"));
     tasks.changed(project, id);
@@ -390,6 +401,85 @@ public class TicketGitService {
       events.publishEvent(new GateFailed(project, id));
     }
     return all;
+  }
+
+  /** Section 9 smoke test: no integration/smoke command configured for a STANDARD/DEEP ticket → listed as skipped in verify.md. */
+  static final String SMOKE_MISSING = "smoke test: chưa cấu hình lệnh integration/smoke test trong Quy tắc";
+
+  private static final java.util.regex.Pattern CONTRACT_FILE = java.util.regex.Pattern.compile(
+      "(?i)(openapi|swagger)[^/]*\\.(ya?ml|json)$|\\.proto$");
+
+  /**
+   * Section 9 "So contract OpenAPI/proto trước–sau": the diff of every contract file the ticket changed; removed lines may break
+   * callers and are listed. ponytail: textual diff, not a semantic OpenAPI comparison.
+   */
+  private String contract(String project, Stored s, List<RepoWork> current) {
+    StringBuilder out = new StringBuilder("\n## Contract OpenAPI/proto\n\n");
+    boolean any = false;
+    for (RepoWork w : current) {
+      Path wt = Path.of(w.worktree());
+      for (String f : git.changedFiles(wt, w.baseCommit(), git.tip(wt, w.branch()))) {
+        if (!CONTRACT_FILE.matcher(f).find()) {
+          continue;
+        }
+        any = true;
+        String diff = git.run(wt, "diff", w.baseCommit() + ".." + git.tip(wt, w.branch()), "--", f).output();
+        long removed = diff.lines().filter(l -> l.startsWith("-") && !l.startsWith("---")).count();
+        out.append("- ").append(w.repo()).append(':').append(f).append(removed > 0 ? " — **" + removed
+            + " dòng bị xoá/sửa, kiểm nơi gọi**" : " — chỉ thêm").append('\n');
+        tasks.evidence(project, s.task().id(), "contract", "Contract " + w.repo() + ":" + f + "\n\n```diff\n" + diff + "\n```\n");
+      }
+    }
+    return any ? out.toString() : out.append("Không đổi file contract.\n").toString();
+  }
+
+  /**
+   * AC-66 test-first: Dev wrote the tests of the AC → test table (trace.md) and committed only test files; the unit tests must fail
+   * now, before any code. The run is the evidence; the orchestration then asks SA to approve the table.
+   */
+  public synchronized String testFirst(String project, String id, Actor actor) {
+    Stored s = tasks.stored(project, id);
+    if (s.task().status() != TaskStatus.IMPLEMENT) {
+      throw new IllegalArgumentException("Test trước chỉ chạy khi đang triển khai");
+    }
+    if (repo.readDoc(s.folder(), "trace.md").map(String::isBlank).orElse(true)) {
+      throw new IllegalArgumentException("Ghi trace.md (bảng AC → ca kiểm thử → test) trước khi chạy test trước");
+    }
+    List<RepoWork> current = tasks.devState(project, s).repos().stream().filter(w -> s.task().repos().contains(w.repo())).toList();
+    StringBuilder md = new StringBuilder("# Test viết trước – " + id + "\n\n");
+    boolean failed = false;
+    for (RepoWork w : current) {
+      requireCheckedOut(w);
+      Path wt = Path.of(w.worktree());
+      if (!git.uncommitted(wt).isEmpty()) {
+        throw new IllegalArgumentException(w.repo() + ": commit test trước khi chạy");
+      }
+      List<String> code = git.changedFiles(wt, w.baseCommit(), git.head(wt)).stream().filter(f -> !isTestFile(f)).toList();
+      if (!code.isEmpty()) {
+        throw new IllegalArgumentException(w.repo() + ": đã có thay đổi ngoài test " + code + "; test phải viết trước code (AC-66)");
+      }
+      for (QualityGate.Result r : rules.runGate(project, w.repo(), wt)) {
+        for (QualityGate.Step st : r.steps()) {
+          if (st.name().equals("unit_test")) {
+            failed |= !st.passed();
+            md.append("## ").append(w.repo()).append(" @").append(git.head(wt), 0, 8).append(" – `").append(st.command()).append("`: ")
+                .append(st.passed() ? "ĐẠT" : "FAIL (" + st.exitCode() + ")").append("\n\n```\n").append(st.output()).append("\n```\n");
+          }
+        }
+      }
+    }
+    if (!failed) {
+      throw new IllegalArgumentException("Test mới phải FAIL trước khi có code (chưa thấy unit test nào fail): test chưa kiểm đúng AC");
+    }
+    String file = tasks.evidence(project, id, "test-first", md.toString());
+    tasks.check(project, id, "test_first", file, actor);
+    return file;
+  }
+
+  /** Test sources by path convention (Java/Kotlin, JS/TS, Python, Go, C#). */
+  public static boolean isTestFile(String path) {
+    return path.matches("(?i)(.*/)?(src/test/|test/|tests/|__tests__/).*|.*Tests?\\.(java|kt|cs)$|.*\\.(spec|test)\\.[cm]?[jt]sx?$"
+        + "|(.*/)?test_[^/]+\\.py$|.*_test\\.(go|py)$");
   }
 
   // ponytail: known messages of a missing Docker/DB/network; a per-step "environment" marker in rules.yml if this misses

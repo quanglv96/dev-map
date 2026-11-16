@@ -13,7 +13,12 @@ public interface AgentProvider {
    * systemPrompt: static rules (cached by the provider, AIR-11). prompt: the dynamic context of this question. workDir: an empty
    * per-session folder, deleted afterwards. mcpUrl/sessionToken: where the DevMap tools live and the token naming this session.
    */
-  record Call(String systemPrompt, String prompt, Path workDir, String mcpUrl, String sessionToken) {
+  /** model: null or blank = the provider's configured model (section 9: DEEP verification may use another one). */
+  record Call(String systemPrompt, String prompt, Path workDir, String mcpUrl, String sessionToken, String model) {
+
+    public Call(String systemPrompt, String prompt, Path workDir, String mcpUrl, String sessionToken) {
+      this(systemPrompt, prompt, workDir, mcpUrl, sessionToken, null);
+    }
   }
 
   /** kind: text (agent message), tool (agent called a tool), error, quota (JSON of the account's rate limit window). */

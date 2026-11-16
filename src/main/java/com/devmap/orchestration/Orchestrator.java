@@ -464,6 +464,19 @@ public class Orchestrator {
         + "\n\n- " + views.get(0) + "\n- " + views.get(1) + "\n\nPMO quyết ở thẻ đề xuất."));
   }
 
+  /** AC-66: test-first evidence goes to SA for the AC → test review; SA's approval lets Dev write the code. */
+  @EventListener
+  public void onCheck(TaskService.CheckRecorded c) {
+    if (c.key().equals("test_first")) {
+      String file = tasks.detail(c.project(), c.taskId()).task().checks().get("test_first");
+      enqueue(c.project(), c.taskId(), Kind.TRACE_REVIEW, Map.of("text", "Bằng chứng test fail trước: " + file + "\n\n"
+          + tasks.readDoc(c.project(), c.taskId(), file).content(), "source", "DEV"), null, 0);
+    } else if (c.key().equals("trace_approved")) {
+      enqueue(c.project(), c.taskId(), Kind.TRACE_APPROVED, Map.of("text", "SA duyệt trace.md: "
+          + tasks.detail(c.project(), c.taskId()).task().checks().get("trace_approved"), "source", "SA"), null, 0);
+    }
+  }
+
   /** FR-80 / AC-38: the document goes back to version n; Dev is told when it is implementing. */
   public TaskService.Doc undo(String project, String id, String doc, int from, int to) {
     TaskService.Doc d = tasks.restore(project, id, doc, from, Actor.PMO);

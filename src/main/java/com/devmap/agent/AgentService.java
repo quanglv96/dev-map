@@ -446,6 +446,12 @@ public class AgentService {
 
   private final Map<String, Integer> retries = new java.util.concurrent.ConcurrentHashMap<>();
 
+  /** Section 9: a DEEP ticket's verification runs on room.verify_model when the project set one (null = the usual model). */
+  private String verifyModel(String project, String id, Mode mode) {
+    String m = projects.get(project).config().room().verifyModel();
+    return mode == Mode.VERIFY && !m.isBlank() && tasks.detail(project, id).task().riskLevel() == RiskLevel.DEEP ? m : null;
+  }
+
   private static String key(String project, String id, Role role) {
     return project + "/" + id + "/" + role.name();
   }
@@ -625,7 +631,7 @@ public class AgentService {
     try {
       Files.createDirectories(s.workDir);
       result = s.stop != null ? new AgentProvider.Result(false, "DevMap đã dừng phiên trước khi bắt đầu: " + s.stop, Usage.ZERO)
-          : provider.run(new AgentProvider.Call(ctx.system(), ctx.prompt(), s.workDir, mcpUrl(), s.token),
+          : provider.run(new AgentProvider.Call(ctx.system(), ctx.prompt(), s.workDir, mcpUrl(), s.token, verifyModel(project, id, mode)),
           e -> {
             if (e.kind().equals("quota")) {
               quota(e.text());
