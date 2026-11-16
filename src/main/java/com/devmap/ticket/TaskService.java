@@ -515,8 +515,8 @@ public class TaskService {
 
   /**
    * FR-85 / AC-41 / CR-04 §12: rewrites task.md files that still carry an old status code or no risk_level, once, with a log line.
-   * The old file is kept as task.md.bak; a ticket without a level gets STANDARD, raised by the hard rule (FR-103). The body and
-   * every other document stay byte for byte.
+   * The old file is kept as task.md.bak; a ticket without a level gets STANDARD, raised by the hard rule (FR-103); a ticket past the
+   * solution gate gets approval_round 1. The body and every other document stay byte for byte.
    */
   public int migrate() {
     int n = 0;
@@ -526,16 +526,27 @@ public class TaskService {
       }
       for (Stored s : repo.list(Path.of(p.dataDir()))) {
         synchronized (this) {
+          Task t = s.task();
+          boolean approved = t.flags().approvedPlan() != null;
           if (!repo.needsMigration(s.folder())) {
+            if (t.approvalRound() == 0 && approved) { // migrated by the first CR-04 build, which left approval_round at 0
+              repo.writeTask(s.folder(), t.withApprovalRound(1), repo.readTaskBody(s.folder()));
+              history(s, Actor.DEVMAP, "Migration luồng CR-04: đã được PMO chốt (plan.md v" + t.flags().approvedPlan()
+                  + "), approval_round = 1");
+              n++;
+            }
             continue;
           }
           repo.backupTask(s.folder());
-          Task t = s.task();
           RiskLevel.Floor f = floor(p.name(), s);
           RiskLevel level = t.riskLevel().max(f.level());
-          repo.writeTask(s.folder(), t.withRisk(level, t.updated()), repo.readTaskBody(s.folder()));
+          // every pre-CR-04 ticket past the gate went through the PMO's approval (no LIGHT skip existed)
+          TaskStatus at = t.status() == TaskStatus.PAUSED && t.previousStatus() != null ? t.previousStatus() : t.status();
+          int round = Math.max(t.approvalRound(), approved || at.isApproved() || at == TaskStatus.DONE ? 1 : 0);
+          repo.writeTask(s.folder(), t.withRisk(level, t.updated()).withApprovalRound(round), repo.readTaskBody(s.folder()));
           history(s, Actor.DEVMAP, "Migration luồng CR-04: trạng thái " + t.status().code() + ", mức rủi ro " + level
               + (f.level() == level && level != RiskLevel.STANDARD ? " (luật cứng: " + f.reason() + ")" : "")
+              + (round > 0 ? ", đã được PMO chốt" : "")
               + (t.reopened() > 0 ? ", mở lại " + t.reopened() + " lần" : "") + "; bản cũ ở task.md.bak");
           n++;
         }

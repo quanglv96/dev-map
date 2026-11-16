@@ -561,6 +561,16 @@ class TaskServiceTest {
     assertThat(tasks.readDoc("shop", a, "analysis.md").content()).isEqualTo("- AC-1: giữ nguyên");
     assertThat(Files.readString(folder(a).resolve("history.md"))).contains("Migration luồng CR-04", "task.md.bak");
     assertThat(tasks.migrate()).isZero();
+    assertThat(tasks.detail("shop", b).task().approvalRound()).isEqualTo(1); // in_dev: the PMO had approved it
+    assertThat(tasks.detail("shop", c).task().approvalRound()).isZero();      // still waiting for the gate
+
+    // a ticket migrated by the first CR-04 build with approval_round 0 although the PMO had approved plan.md v3
+    TaskRepository r = new TaskRepository();
+    r.writeTask(folder(c), r.readTask(folder(c)).withFlags(Task.Flags.NONE.withApprovedPlan(3), "x").withApprovalRound(0),
+        r.readTaskBody(folder(c)));
+    assertThat(tasks.migrate()).isEqualTo(1);
+    assertThat(tasks.detail("shop", c).task().approvalRound()).isEqualTo(1);
+    assertThat(tasks.migrate()).isZero();
     assertThat(TaskStatus.parse("sa_verify")).isEqualTo(TaskStatus.VERIFY);
     assertThat(TaskStatus.parse("awaiting_push")).isEqualTo(TaskStatus.WAIT_CONFIRM);
   }
