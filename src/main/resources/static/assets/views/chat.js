@@ -5,7 +5,6 @@ import { t } from "../i18n.js";
 import { api, diffView, el, fill, markdown, showError } from "../lib.js";
 
 let current = null;
-let progress = null;
 
 const base = (project, id) => `/api/projects/${encodeURIComponent(project)}/tasks/${encodeURIComponent(id)}`;
 
@@ -49,7 +48,9 @@ function agentView(project, id, m) {
       m.context.length ? el("small", { class: "muted" }, t("contextFiles", { files: m.context.join(", ") })) : null,
       m.steps.length ? el("details", { class: "steps", open: m.state === "running" },
         el("summary", {}, t("steps", { n: m.steps.length })), m.steps.map(stepView)) : null,
-      m.state === "running" ? el("p", { class: "muted" }, t("agentRunning")) : null,
+      m.state === "running" ? el("div", { class: `progress ${m.mode === "verify" ? "verify" : m.from.toLowerCase()}` },
+        el("div", { class: "bar" }), el("div", { class: "small muted now" }, m.steps.length ? stepLabel(m.steps.at(-1)).slice(0, 200)
+          : t("agentRunning"))) : null,
       m.text ? markdown(m.text) : null,
       el("div", { class: "row" }, usageLine(m.usage),
         el("button", { type: "button", class: "link small", onclick: async () => {
@@ -213,53 +214,12 @@ function drawBar(running) {
     paused ? el("div", { class: "small warn" }, t("room.pausedNote")) : null);
 }
 
-/** Fixed panel under the ticket title, one slot per agent (SA, Dev), always the same height: idle slots stay as placeholders. */
-function drawProgress(view) {
-  const running = view.messages.filter((x) => x.from !== "PMO" && !x.card && x.state === "running");
-  fill(progress.box, ["SA", "DEV"].map((who) => {
-    const mine = running.filter((m) => m.from === who);
-    const m = mine.at(-1);
-    if (!m) {
-      return el("div", { class: "progress idle" },
-        el("div", { class: "row small" }, avatar(who), el("span", { class: "muted" }, t("progress.idle", { role: AVATAR[who] }))),
-        el("div", { class: "bar" }), el("div", { class: "small muted now" }, " "));
-    }
-    const role = m.mode === "verify" ? "VERIFY" : who;
-    const last = m.steps.at(-1);
-    const more = mine.length > 1 ? ` · +${mine.length - 1}` : "";
-    return el("div", { class: `progress ${role.toLowerCase()}` },
-      el("div", { class: "row small" }, avatar(who, true), el("strong", {}, t(`work.${role}`)),
-        el("span", { class: "muted grow" }, ` · ${sessionLabel(m)} · ${t("steps", { n: m.steps.length })} · ${m.at}${more}`)),
-      el("div", { class: "bar" }),
-      el("div", { class: "small muted now" }, last ? stepLabel(last).slice(0, 200) : " "));
-  }));
-}
-
-export async function renderProgress(box, project, id) {
-  const carry = showing(progress, { project, taskId: id }) && progress.box !== box ? [...progress.box.childNodes] : null;
-  progress = { box, project, id };
-  if (carry) {
-    box.replaceChildren(...carry); // keep the old slots until the fetch answers
-  } else {
-    drawProgress({ messages: [] }); // idle slots at once: the panel never changes height
-  }
-  drawProgress(await api(`${base(project, id)}/chat`));
-}
-
 const showing = (x, change) => x && x.project === change.project && x.id === change.taskId;
 
-/** SSE "agent" event: one fetch redraws the open room and the progress banner of that ticket. */
+/** SSE "agent" event: one fetch redraws the open room of that ticket (running agents show their progress there). */
 export async function onAgentEvent(change) {
-  const room = showing(current, change) && document.body.contains(current.list);
-  const bar = showing(progress, change) && document.body.contains(progress.box);
-  if (!room && !bar) {
-    return;
-  }
-  if (room) {
+  if (showing(current, change) && document.body.contains(current.list)) {
     await draw();
-  }
-  if (bar) {
-    drawProgress(await api(`${base(change.project, change.taskId)}/chat`));
   }
 }
 
@@ -308,8 +268,8 @@ async function sendRoom(body) {
   await draw();
 }
 
-/** totals: element in the right column for the token sums (FR-40). */
-export async function renderChat(box, project, detail, totals) {
+/** totals: element in the right column for the token sums (FR-40); actions: the ticket's action bar, next to the role pick. */
+export async function renderChat(box, project, detail, totals, actions = null) {
   const id = detail.task.id;
   const list = el("div", { class: "chat" });
   const bar = el("div", { class: "room-bar" });
@@ -322,7 +282,7 @@ export async function renderChat(box, project, detail, totals) {
     el("option", { value: "dev" }, "@Dev"));
   const scan = el("input", { type: "checkbox" });
   const form = el("form", { class: "chat-form" }, ask, input,
-    el("div", { class: "row" }, role,
+    el("div", { class: "row" }, role, actions,
       el("label", { class: "check small grow" }, scan, " ", t("fullScanOnce")),
       el("button", { type: "submit", class: "primary" }, t("send"))),
     status);

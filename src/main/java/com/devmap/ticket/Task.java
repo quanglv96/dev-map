@@ -236,6 +236,11 @@ public record Task(
         repos, branch, v, reopened, created, now, handoff, flags, feedback);
   }
 
+  Task withTitle(String t, String now) {
+    return new Task(id, type, t, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
+        repos, branch, version, reopened, created, now, handoff, flags, feedback);
+  }
+
   Task withBranch(String b, String now) {
     return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
         repos, b, version, reopened, created, now, handoff, flags, feedback);

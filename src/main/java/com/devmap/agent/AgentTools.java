@@ -130,7 +130,8 @@ class AgentTools {
           "affects:string:TECHNICAL_ONLY | AC | BUSINESS_RULE | SCOPE", "note:string:Lý do / đã đổi gì (ngắn)"),
       tool("set_repos", "Ghi danh sách repo/service bị ảnh hưởng vào ticket (hiện cho PMO, Dev mở worktree ở các repo này). "
           + "Chỉ khi đang phân tích, trước khi PMO chốt.", Set.of(Role.SA), "repos:array:Tên repo thuộc dự án",
-          "branch?:string:Tên branch tiếng Anh ngắn gọn, 2-4 từ (ví dụ cancel-order-refund); DevMap thêm tiền tố loại và mã ticket"),
+          "branch?:string:Tên branch tiếng Anh ngắn gọn, 2-4 từ (ví dụ cancel-order-refund); DevMap thêm tiền tố loại và mã ticket",
+          "title?:string:Tiêu đề ticket tiếng Anh, đầy đủ ý, theo tính năng được sửa (ví dụ Refund payment when an order is cancelled)"),
       tool("verify_facts", "Dữ kiện kiểm chứng DevMap tính từ git diff và graph: file lệch phạm vi, chữ ký/API bị đổi và nơi gọi.",
           Set.of(Role.SA)),
       tool("git_diff", "Diff của branch ticket so với nhánh nền ở một repo (cả phần chưa commit); có commit thì là nội dung đúng "
@@ -206,7 +207,7 @@ class AgentTools {
       case "approve_trace" -> approveTrace(s, args.path("note").asText(""));
       case "run_mutation" -> mutation(s);
       case "add_lesson" -> "Đã thêm vào lessons.md: " + tasks.addLesson(s.project, s.taskId, text(args, "text"), s.role.actor);
-      case "set_repos" -> setRepos(s, args.path("repos"), args.path("branch").asText(""));
+      case "set_repos" -> setRepos(s, args.path("repos"), args.path("branch").asText(""), args.path("title").asText(""));
       case "write_proposal" -> writeProposal(s, args);
       case "resolve_proposal" -> {
         Proposal p = proposals.resolve(s.project, s.taskId, text(args, "id"), text(args, "status"), text(args, "affects"),
@@ -478,7 +479,7 @@ class AgentTools {
   }
 
   /** FR-14: the SA's impacted services land on the ticket; once the PMO approved, only the PMO changes them. */
-  private String setRepos(AgentSession s, JsonNode repos, String branch) {
+  private String setRepos(AgentSession s, JsonNode repos, String branch, String title) {
     TaskStatus st = tasks.detail(s.project, s.taskId).task().status();
     if (st != TaskStatus.ANALYSIS && st != TaskStatus.WAIT_APPROVAL && !(s.mode == Mode.SYNC && SYNC_EDIT.contains(st))) {
       throw new IllegalArgumentException("Chỉ ghi repo khi đang phân tích; ticket ở " + st.code() + ", PMO tự đổi nếu cần");
@@ -489,6 +490,9 @@ class AgentTools {
     List<String> names = new ArrayList<>();
     repos.forEach(r -> names.add(r.asText()));
     String out = "Repo của ticket: " + tasks.setRepos(s.project, s.taskId, names, s.role.actor).repos();
+    if (!title.isBlank()) {
+      out += "; title: " + tasks.setTitle(s.project, s.taskId, title, s.role.actor).title();
+    }
     return branch.isBlank() ? out : out + "; branch: " + tasks.setBranch(s.project, s.taskId, branch, s.role.actor).branch();
   }
 

@@ -2,7 +2,7 @@
 import { t } from "../i18n.js";
 import { STATUSES, WAITS_FOR_PMO, api, diffView, el, fill, markdown, showError } from "../lib.js";
 import { acProgress, actionButtons, displayKey, steps, tone } from "../flow.js";
-import { askAgent, placeChat, renderChat, renderProgress } from "./chat.js";
+import { askAgent, placeChat, renderChat } from "./chat.js";
 import { renderConflicts, syncStatus } from "../sync.js";
 
 const EDITABLE = ["analysis.md", "plan.md", "summary.md"];
@@ -781,12 +781,15 @@ export async function renderTask(mid, right, project, id, state) {
   const show = (name) => {
     selectedTab.set(id, name);
     tabs.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+    if (name !== "chat") {
+      actionSlot.append(actions); // the chat tab puts the action bar next to the role pick of its form
+    }
     if (name === "questions") {
       renderQuestions(body, project, detail, questions, () => show("chat"));
     } else if (name === "code") {
       renderCode(body, project, detail, dev);
     } else if (name === "chat") {
-      return renderChat(body, project, detail, totals);
+      return renderChat(body, project, detail, totals, actions);
     } else {
       return renderDocs(body, project, detail, null, notice);
     }
@@ -796,7 +799,6 @@ export async function renderTask(mid, right, project, id, state) {
     type: "button", class: `tab${name === "questions" ? " tab-questions" : ""}`, "data-tab": name, onclick: () => show(name)
   }, name === "questions" ? [t("questions"), " ", el("span", { class: "count" }, String(questions.length))]
     : t(name === "code" ? "codeSection" : name))));
-  const progress = el("section", { class: "progress-panel", "aria-label": t("progress.title"), "aria-live": "polite" });
   const conflicts = el("div");
   const error = el("div", { role: "alert" });
   const boxes = { form: el("div"), review: el("div") };
@@ -807,6 +809,8 @@ export async function renderTask(mid, right, project, id, state) {
   if (thisRender !== lastRender) {
     return; // a newer refresh of the page is already on its way
   }
+  const actions = actionBar(project, detail, dev, boxes, error);
+  const actionSlot = el("div", { class: "action-slot" });
   renderRight(right, project, detail, dev, info.config.repos.map((r) => r.name), totals, acProgress(analysis, verify), () => show("code"));
   // the tab is filled off the page and swapped in whole: an emptied column would drop the scroll position to the top
   try {
@@ -822,14 +826,12 @@ export async function renderTask(mid, right, project, id, state) {
   // FR-123: unhandled decision and blocking cards first, then what the agents are doing, then the timeline
   fill(mid, roomHead(project, detail, dev, activity, boxes, error), stepBar(detail, activity),
     shownFlash, blockCard(project, detail, questions, activity, error), decision, feedbackCard(project, detail.task, error),
-    error, boxes.form, boxes.review, progress, renderHandoff(project, detail.task), conflicts, tabs, body,
-    actionBar(project, detail, dev, boxes, error));
+    error, boxes.form, boxes.review, renderHandoff(project, detail.task), conflicts, tabs, body, actionSlot);
   body.scrollTop = bodyTop; // the tab scrolls on its own now: a refresh keeps where the PMO was reading
   if (mid.dataset.task !== id) {
     mid.dataset.task = id;
     mid.scrollTop = 0;
   }
   renderConflicts(conflicts, project, id, rerender);
-  renderProgress(progress, project, id).catch(() => { /* the chat tab still shows the steps */ });
   placeChat();
 }

@@ -974,6 +974,20 @@ public class TaskService {
     return updated;
   }
 
+  /** SA names the ticket in full English after the feature it changes; replaces the first words of the request. Not truncated. */
+  public synchronized Task setTitle(String project, String id, String english, Actor actor) {
+    Stored s = stored(project, id);
+    String title = masker.mask(english.strip().replaceAll("\\s+", " "), project(project).config().secrets()).text();
+    if (title.isBlank() || title.equals(s.task().title())) {
+      return s.task();
+    }
+    Task updated = s.task().withTitle(title, now());
+    repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
+    history(s, actor, "Tiêu đề ticket: " + title);
+    changed(project, id);
+    return updated;
+  }
+
   /** AIR-13 / FR-31: SA verifies only code whose current commit passed the quality gate, with nothing left uncommitted. */
   private void requireGatePassed(String project, Stored s) {
     DevState dev = devState(project, s);
@@ -1101,10 +1115,9 @@ public class TaskService {
     events.publishEvent(new TaskChanged(project, id));
   }
 
-  /** First sentence, at most 80 chars: the title when the PMO leaves it blank. */
+  /** First sentence, whole: the title when the PMO leaves it blank, until the SA names it in English (set_repos title). */
   private static String firstWords(String text) {
-    String line = text.strip().split("(?<=[.!?;])\\s+|\\n", 2)[0].replaceAll("[.;]$", "");
-    return line.length() <= 80 ? line : line.substring(0, 80).replaceAll("\\s+\\S*$", "") + "…";
+    return text.strip().split("(?<=[.!?;])\\s+|\\n", 2)[0].replaceAll("[.;]$", "");
   }
 
   private static String now() {
