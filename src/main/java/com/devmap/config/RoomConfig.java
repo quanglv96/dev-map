@@ -21,7 +21,8 @@ public record RoomConfig(
     List<Integer> agentRetrySeconds,
     String mutationCommand,
     Integer mutationMinScore,
-    String verifyModel) {
+    String verifyModel,
+    Boolean pushTests) {
 
   /** FR-72 (2): business, analysis, root cause → SA. */
   public static final List<String> SA_WORDS = List.of("nghiệp vụ", "quy tắc", "business", "rule", "phân tích", "nguyên nhân",
@@ -54,46 +55,55 @@ public record RoomConfig(
     mutationCommand = mutationCommand == null ? "" : mutationCommand;
     mutationMinScore = mutationMinScore == null || mutationMinScore < 0 ? 60 : mutationMinScore;
     verifyModel = verifyModel == null ? "" : verifyModel;
+    pushTests = pushTests == null || pushTests;
   }
 
   /** Section 9, DEEP: mutation testing command run in each repo and its minimum score; another model for SA verification. */
   public RoomConfig withDeep(String mutation, int minScore, String model) {
     return new RoomConfig(devCanProposeBeforeApproval, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, safeStopSeconds,
-        saKeywords, devKeywords, bugKeywords, changeKeywords, sensitiveModules, maxSelfFix, agentRetrySeconds, mutation, minScore, model);
+        saKeywords, devKeywords, bugKeywords, changeKeywords, sensitiveModules, maxSelfFix, agentRetrySeconds, mutation, minScore, model,
+        pushTests);
   }
 
   public static final RoomConfig DEFAULT = new RoomConfig(null, null, null, null, null, null, null, null, null, null, null, null,
-      null, null, null);
+      null, null, null, null);
 
   public RoomConfig withSkipReapproval(boolean v) {
     return new RoomConfig(devCanProposeBeforeApproval, v, maxRounds, maxAutoSessionsPerHour, safeStopSeconds, saKeywords,
         devKeywords, bugKeywords, changeKeywords, sensitiveModules, maxSelfFix, agentRetrySeconds,
-        mutationCommand, mutationMinScore, verifyModel);
+        mutationCommand, mutationMinScore, verifyModel, pushTests);
   }
 
   public RoomConfig withSafeStopSeconds(int s) {
     return new RoomConfig(devCanProposeBeforeApproval, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, s,
         saKeywords, devKeywords, bugKeywords, changeKeywords, sensitiveModules, maxSelfFix, agentRetrySeconds,
-        mutationCommand, mutationMinScore, verifyModel);
+        mutationCommand, mutationMinScore, verifyModel, pushTests);
   }
 
   /** FR-103: modules whose ticket is at least DEEP (for example payment, auth). */
   public RoomConfig withSensitiveModules(List<String> modules) {
     return new RoomConfig(devCanProposeBeforeApproval, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, safeStopSeconds,
         saKeywords, devKeywords, bugKeywords, changeKeywords, modules, maxSelfFix,
-        agentRetrySeconds, mutationCommand, mutationMinScore, verifyModel);
+        agentRetrySeconds, mutationCommand, mutationMinScore, verifyModel, pushTests);
   }
 
   /** FR-107 limit and AC-57 retry delays (tests use 0 to retry at once). */
   public RoomConfig withSelfFix(int max, List<Integer> retrySeconds) {
     return new RoomConfig(devCanProposeBeforeApproval, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, safeStopSeconds,
         saKeywords, devKeywords, bugKeywords, changeKeywords, sensitiveModules, max, retrySeconds,
-        mutationCommand, mutationMinScore, verifyModel);
+        mutationCommand, mutationMinScore, verifyModel, pushTests);
+  }
+
+  /** false: test files the ticket changed stay local; the pushed commit has the verified code with tests as on the base branch. */
+  public RoomConfig withPushTests(boolean v) {
+    return new RoomConfig(devCanProposeBeforeApproval, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, safeStopSeconds,
+        saKeywords, devKeywords, bugKeywords, changeKeywords, sensitiveModules, maxSelfFix, agentRetrySeconds,
+        mutationCommand, mutationMinScore, verifyModel, v);
   }
 
   public RoomConfig withDevCanPropose(boolean v) {
     return new RoomConfig(v, skipReapprovalForPmoChanges, maxRounds, maxAutoSessionsPerHour, safeStopSeconds, saKeywords,
         devKeywords, bugKeywords, changeKeywords, sensitiveModules, maxSelfFix, agentRetrySeconds,
-        mutationCommand, mutationMinScore, verifyModel);
+        mutationCommand, mutationMinScore, verifyModel, pushTests);
   }
 }

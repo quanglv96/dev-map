@@ -122,10 +122,16 @@ public class GitService {
    * machine's credentials and hooks). Never used with --force; push refspecs are built by {@link #push} only.
    */
   public Out run(Path dir, String... args) {
+    return run(Map.of(), dir, args);
+  }
+
+  private Out run(Map<String, String> env, Path dir, String... args) {
     List<String> argv = new ArrayList<>(List.of("git", "-C", dir.toString()));
     argv.addAll(List.of(args));
     try {
-      Process p = new ProcessBuilder(argv).redirectErrorStream(true).start();
+      ProcessBuilder pb = new ProcessBuilder(argv).redirectErrorStream(true);
+      pb.environment().putAll(env);
+      Process p = pb.start();
       byte[] out = p.getInputStream().readAllBytes();
       if (!p.waitFor(10, TimeUnit.MINUTES)) {
         p.destroyForcibly();
@@ -141,7 +147,11 @@ public class GitService {
   }
 
   private String must(Path dir, String... args) {
-    Out o = run(dir, args);
+    return must(Map.of(), dir, args);
+  }
+
+  private String must(Map<String, String> env, Path dir, String... args) {
+    Out o = run(env, dir, args);
     if (!o.ok()) {
       throw new IllegalStateException("git " + String.join(" ", args) + " lỗi ở " + dir + ": " + o.output());
     }
@@ -235,6 +245,47 @@ public class GitService {
   public void commitAll(Path dir, String message) {
     must(dir, "add", "-A");
     must(dir, "commit", "-q", "-m", message);
+  }
+
+  /**
+   * A commit with the tree of head except that every path drop matches is as in keep (added ones gone), on the given parents.
+   * Built in a temporary index: the checkout, the real index and the branches stay as they are. Returns the new commit.
+   */
+  public String commitWithout(Path dir, String head, String keep, List<String> parents, Predicate<String> drop, String message) {
+    String changed = must(dir, "-c", "core.quotepath=off", "diff", "--no-renames", "--name-only", keep, head);
+    List<String> dropped = changed.isEmpty() ? List.of() : List.of(changed.split("\n")).stream().filter(drop).toList();
+    Path index = null;
+    Path paths = null;
+    try {
+      index = Files.createTempFile("devmap-index", "");
+      Files.delete(index); // git refuses an empty index file
+      paths = Files.createTempFile("devmap-paths", "");
+      Files.writeString(paths, String.join("\0", dropped), StandardCharsets.UTF_8);
+      Map<String, String> env = Map.of("GIT_INDEX_FILE", index.toString(), "GIT_LITERAL_PATHSPECS", "1");
+      must(env, dir, "read-tree", head);
+      if (!dropped.isEmpty()) {
+        must(env, dir, "reset", "-q", keep, "--pathspec-from-file=" + paths, "--pathspec-file-nul");
+      }
+      List<String> args = new ArrayList<>(List.of("commit-tree", must(env, dir, "write-tree").strip()));
+      parents.forEach(p -> args.addAll(List.of("-p", p)));
+      args.addAll(List.of("-m", message));
+      return must(dir, args.toArray(String[]::new)).strip();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    } finally {
+      deleteQuietly(index);
+      deleteQuietly(paths);
+    }
+  }
+
+  private static void deleteQuietly(Path p) {
+    try {
+      if (p != null) {
+        Files.deleteIfExists(p);
+      }
+    } catch (IOException e) {
+      // temp file, the OS cleans it up
+    }
   }
 
   /** FR-30: pushes exactly one verified commit to the ticket branch. No '+' in the refspec and no --force: never a force-push. */

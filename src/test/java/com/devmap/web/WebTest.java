@@ -220,6 +220,16 @@ class WebTest {
         .andExpect(jsonPath("$[?(@.action =~ /GET.*/)]").isEmpty());
     mvc.perform(get("/api/projects/webshop/audit").param("ticket", "FEAT-001").header(TokenFilter.HEADER, h))
         .andExpect(jsonPath("$[?(@.ticket != 'FEAT-001')]").isEmpty());
+
+    // "Cấu hình dự án" toggle: room.push_tests travels with the config the form sends back
+    com.fasterxml.jackson.databind.node.ObjectNode cfg = (com.fasterxml.jackson.databind.node.ObjectNode)
+        new com.fasterxml.jackson.databind.ObjectMapper().readTree(mvc.perform(get("/api/projects/webshop").header(TokenFilter.HEADER, h))
+            .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8)).get("config");
+    assertThat(cfg.at("/room/pushTests").asBoolean()).isTrue();
+    ((com.fasterxml.jackson.databind.node.ObjectNode) cfg.get("room")).put("pushTests", false);
+    mvc.perform(put("/api/projects/webshop/config").header(TokenFilter.HEADER, h)
+            .contentType(MediaType.APPLICATION_JSON).content(cfg.toString()))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.config.room.pushTests").value(false));
     // tab title and icon of the project page
     mvc.perform(get("/api/projects/webshop/agents").header(TokenFilter.HEADER, h))
         .andExpect(jsonPath("$.running").isEmpty()).andExpect(jsonPath("$.queueRunning").value(false));

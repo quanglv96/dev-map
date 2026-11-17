@@ -102,9 +102,10 @@ function proposalCard(project, id, c, proposals, error) {
   if (!p) {
     return null;
   }
+  const note = el("textarea", { rows: 2, placeholder: t("room.noteHint") });
   const decide = (status) => async () => {
     try {
-      await api(`${base(project, id)}/room/proposals/${encodeURIComponent(p.id)}`, { method: "POST", body: { status, note: "" } });
+      await api(`${base(project, id)}/room/proposals/${encodeURIComponent(p.id)}`, { method: "POST", body: { status, note: note.value.trim() } });
       await draw();
     } catch (err) {
       showError(error, err);
@@ -118,23 +119,30 @@ function proposalCard(project, id, c, proposals, error) {
     p.note ? el("div", { class: "muted" }, p.note) : null,
     p.views.length ? [el("strong", {}, t("room.views")), el("ul", {}, p.views.map((v) => el("li", {}, v)))] : null,
     p.refs.length ? el("div", { class: "muted small" }, p.refs.join(", ")) : null,
-    p.status === "NEEDS_PMO" ? el("div", { class: "row" },
+    p.status === "NEEDS_PMO" ? [el("label", {}, t("room.note"), note), el("div", { class: "row" },
       el("button", { type: "button", class: "primary", onclick: decide("APPLIED") }, t("room.apply")),
-      el("button", { type: "button", class: "secondary", onclick: decide("REJECTED") }, t("room.reject"))) : null);
+      el("button", { type: "button", class: "secondary", onclick: decide("REJECTED") }, t("room.reject")))] : null);
 }
 
+/** Priority pick; the optional note goes to the room as a PMO message right after, so the agent acts on it too. */
 function choiceCard(project, id, c, error) {
-  return el("div", { class: "row" }, c.options.map((o) => {
+  const note = el("textarea", { rows: 2, placeholder: t("room.noteHint") });
+  const buttons = c.options.map((o) => {
     const [kind, value] = o.split(":");
     return kind === "priority" ? el("button", { type: "button", class: "secondary", onclick: async () => {
       try {
         await api(`${base(project, id)}/room/priority`, { method: "POST", body: { first: value } });
+        const text = note.value.trim();
+        if (text) {
+          drawAsk(text, await api(`${base(project, id)}/room/send`, { method: "POST", body: { text } }));
+        }
         await draw();
       } catch (err) {
         showError(error, err);
       }
     } }, t("room.priority", { id: value })) : null;
-  }));
+  }).filter(Boolean);
+  return buttons.length ? [el("label", {}, t("room.note"), note), el("div", { class: "row" }, buttons)] : null;
 }
 
 function cardView(project, id, m, proposals) {

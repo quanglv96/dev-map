@@ -562,9 +562,11 @@ public class TicketGitService {
     DevState dev = tasks.devState(project, s);
     java.util.Map<String, String> state = new java.util.LinkedHashMap<>();
     List<String> errors = new ArrayList<>();
+    boolean pushTests = tasks.project(project).config().room().pushTests();
     for (RepoWork w : dev.repos()) {
       Path wt = Path.of(w.worktree());
       String head = git.tip(wt, w.branch());
+      String note = "";
       if (head.equals(w.baseCommit()) || head.equals(w.pushedHead())) {
         continue; // nothing to push, or already pushed
       }
@@ -581,7 +583,12 @@ public class TicketGitService {
         if (!git.hasOrigin(wt)) {
           throw new IllegalStateException("repo không có remote origin");
         }
-        git.push(wt, head, w.branch());
+        String pushed = pushTests ? head : withoutTests(project, s, w, wt, head);
+        git.push(wt, pushed, w.branch());
+        if (!pushTests) {
+          git.run(wt, "update-ref", PUSHED_REF + w.branch(), pushed);
+          note = " (không kèm test, commit " + pushed.substring(0, 8) + ")";
+        }
       } catch (RuntimeException e) {
         String why = String.valueOf(e.getMessage());
         boolean rejected = REJECTED.matcher(why).find();
@@ -594,7 +601,7 @@ public class TicketGitService {
       dev = dev.with(w.withPushed(head));
       repo.writeDevState(s.folder(), dev);
       tasks.history(s, actor, w.repo(), "git.protected_branches, PMO xác nhận push",
-          w.repo() + ": PMO xác nhận push " + head.substring(0, 8) + " → origin/" + w.branch());
+          w.repo() + ": PMO xác nhận push " + head.substring(0, 8) + " → origin/" + w.branch() + note);
     }
     dev.repos().stream().filter(w -> w.pushedHead() != null && w.pushedHead().equals(w.gateHead()) && !state.containsKey(w.repo()))
         .forEach(w -> state.put(w.repo(), "PUSHED"));
@@ -606,6 +613,30 @@ public class TicketGitService {
     }
     tasks.transition(project, id, TaskStatus.DONE.code(), actor);
     return view(project, id);
+  }
+
+  /** Local ref of the last test-free commit pushed to a ticket branch: the parent of the next one, so pushes stay fast-forward. */
+  private static final String PUSHED_REF = "refs/devmap/pushed/";
+
+  /**
+   * room.push_tests false: the verified code of head with every test file as on the base branch, on top of the previous test-free
+   * push (and of the base again when it moved), so no commit with the ticket's tests reaches the remote.
+   */
+  // ponytail: the previous push lives in a local ref; another machine (FR-55 handoff) without it gets a rejected push, fetch it then
+  private String withoutTests(String project, Stored s, RepoWork w, Path wt, String head) {
+    GitService.Out mb = git.run(wt, "merge-base", head, "refs/heads/" + w.baseBranch());
+    String base = mb.ok() ? mb.output().strip() : w.baseCommit();
+    GitService.Out prev = git.run(wt, "rev-parse", "--verify", "--quiet", PUSHED_REF + w.branch());
+    List<String> parents = new ArrayList<>();
+    if (prev.ok()) {
+      parents.add(prev.output().strip());
+    }
+    if (!prev.ok() || !git.run(wt, "merge-base", "--is-ancestor", base, parents.get(0)).ok()) {
+      parents.add(base);
+    }
+    String message = rules.commitMessage(project, s.task().id(), s.task().title()) + "\n\n"
+        + String.join("\n", git.log(wt, base, head));
+    return git.commitWithout(wt, head, base, parents, TicketGitService::isTestFile, message);
   }
 
   private static final java.util.regex.Pattern REJECTED = java.util.regex.Pattern.compile("(?i)(\\[rejected\\]|non-fast-forward"

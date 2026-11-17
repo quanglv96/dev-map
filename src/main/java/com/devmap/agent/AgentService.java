@@ -543,9 +543,16 @@ public class AgentService {
     try {
       if (ok) {
         retries.remove(key);
+        quotaWaits.remove(key);
         if (tasks.detail(project, id).task().flags().agentError() != null) {
           tasks.clearFlag(project, id, "agent_error", Actor.DEVMAP);
         }
+        return;
+      }
+      String last = chat(project, id).messages().stream().filter(m -> m.id() == no).map(ChatMessage::text).findFirst().orElse("");
+      long wait = quotaWait(last, quota.values(), java.time.Instant.now().getEpochSecond());
+      if (wait >= 0) {
+        resumeAfterQuota(project, id, role, mode, question, fullScan, no, wait);
         return;
       }
       List<Integer> delays = projects.get(project).config().room().agentRetrySeconds();
@@ -571,13 +578,72 @@ public class AgentService {
         return;
       }
       retries.remove(key);
-      String last = chat(project, id).messages().stream().filter(m -> m.id() == no).map(ChatMessage::text).findFirst().orElse("");
       String why = (role == Role.DEV ? "Dev" : "SA") + " lỗi sau " + delays.size() + " lần tự thử lại: " + clip(last, 300);
       tasks.block(project, id, "agent_error", why);
       card(project, id, ChatMessage.Card.notice("important", why + "\n\nChọn \"Thử lại\" hoặc \"Tạm dừng task\"."));
     } catch (RuntimeException e) {
       // ticket gone or unreadable: nothing to retry
     }
+  }
+
+  /** Waits on the account's usage window: a session that fails on it again before the reset just schedules again. */
+  private final Map<String, String> quotaWaits = new ConcurrentHashMap<>();
+  static final long QUOTA_MARGIN_SECONDS = 60;
+  static final long QUOTA_FALLBACK_SECONDS = 1800;
+  private static final Pattern QUOTA_TEXT = Pattern.compile(
+      "(?i)usage limit|limit reached|hit your limit|rate[ _]?limit|out of (extra )?usage|\\b429\\b");
+  private static final Pattern QUOTA_EPOCH = Pattern.compile("\\|(\\d{10})\\b");
+
+  /**
+   * Seconds to wait before the agent can run again when the session failed because the account ran out of tokens, -1 when it
+   * failed for another reason. Reset time: the epoch Claude Code puts after "|" in the message, else the latest rejected
+   * rate-limit window, else QUOTA_FALLBACK_SECONDS; plus a margin so the window has really reset.
+   */
+  static long quotaWait(String text, java.util.Collection<Quota> windows, long nowEpoch) {
+    Long reset = windows.stream().filter(q -> "rejected".equals(q.status()) && q.resetsAt() != null && q.resetsAt() > nowEpoch)
+        .map(Quota::resetsAt).max(Long::compare).orElse(null);
+    if (text == null || !QUOTA_TEXT.matcher(text).find()) {
+      if (reset == null) {
+        return -1;
+      }
+    }
+    Matcher m = text == null ? null : QUOTA_EPOCH.matcher(text);
+    if (m != null && m.find()) {
+      reset = Long.parseLong(m.group(1));
+    }
+    return reset == null ? QUOTA_FALLBACK_SECONDS : Math.max(0, reset - nowEpoch) + QUOTA_MARGIN_SECONDS;
+  }
+
+  /**
+   * Out of tokens: no retry budget spent and no blocking flag; the same session starts again by itself once the usage window has
+   * reset. A newer wait, a session that works in between (PMO "Thử lại") or a closed/paused ticket cancels this one.
+   */
+  // ponytail: the wait lives in memory; after a DevMap restart the PMO presses "Thử lại" (persist it in the ticket if that hurts)
+  private void resumeAfterQuota(String project, String id, Role role, Mode mode, String question, boolean fullScan, int no,
+      long seconds) {
+    String key = key(project, id, role);
+    String token = UUID.randomUUID().toString();
+    quotaWaits.put(key, token);
+    retries.remove(key);
+    String at = LocalDateTime.now().plusSeconds(seconds).format(TIME);
+    String who = role == Role.DEV ? "Dev" : "SA";
+    tasks.note(project, id, Actor.DEVMAP, who + " hết token (#" + no + "), hẹn tự tiếp tục lúc " + at);
+    card(project, id, ChatMessage.Card.notice("info", who + " hết token của tài khoản agent. DevMap hẹn tự tiếp tục lúc " + at
+        + " khi hạn mức được làm mới; không cần làm gì thêm."));
+    java.util.concurrent.CompletableFuture.delayedExecutor(seconds, java.util.concurrent.TimeUnit.SECONDS).execute(() -> {
+      if (!quotaWaits.remove(key, token)) {
+        return;
+      }
+      try {
+        TaskStatus st = tasks.detail(project, id).task().status();
+        if (!st.isClosed() && st != TaskStatus.PAUSED && (st.isRunning() || mode == Mode.ASK)) {
+          tasks.note(project, id, Actor.DEVMAP, "Hạn mức token đã làm mới, " + who + " tự tiếp tục");
+          submit(project, id, role, mode, question, fullScan, null, false);
+        }
+      } catch (RuntimeException e) {
+        tasks.note(project, id, Actor.DEVMAP, "Không tự tiếp tục được sau khi hết token: " + e.getMessage());
+      }
+    });
   }
 
   /**

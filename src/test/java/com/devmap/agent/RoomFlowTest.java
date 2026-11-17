@@ -124,13 +124,14 @@ class RoomFlowTest {
     final List<Call> calls = new ArrayList<>();
     final Deque<Function<Call, String>> scripts = new ArrayDeque<>();
     int failures;
+    String failure = "API Error: 529 overloaded";
 
     @Override
     public Result run(Call call, java.util.function.Consumer<Event> sink) {
       calls.add(call);
       if (failures > 0) {
         failures--;
-        return new Result(false, "API Error: 529 overloaded", Usage.ZERO);
+        return new Result(false, failure, Usage.ZERO);
       }
       return new Result(true, scripts.isEmpty() ? "ok" : scripts.poll().apply(call), new Usage(100, 20, 300, 50, 0.01));
     }
@@ -408,7 +409,7 @@ class RoomFlowTest {
     // hourly cap: 2 automatic sessions per hour, the third event waits and the ticket pauses for the PMO
     String other = tasks.create("shop", "MAINT", "R-36B", "trần", "x").task().id();
     put(other, "implement");
-    config(new RoomConfig(null, null, null, 2, null, null, null, null, null, null, null, null, null, null, null));
+    config(new RoomConfig(null, null, null, 2, null, null, null, null, null, null, null, null, null, null, null, null));
     int before = fake.calls.size();
     for (int i = 0; i < 3; i++) {
       sync.enqueue("shop", other, Kind.PMO_CODE_CHANGE, Map.of("text", "commit " + i), null, 0);
@@ -1025,6 +1026,33 @@ class RoomFlowTest {
     agents.clearFlag("shop", id, "agent_error"); // "Thử lại": the session works now
     assertThat(fake.calls).hasSize(7);
     assertThat(flags(id).agentError()).isNull();
+  }
+
+  /** Out of tokens: no retry spent, no blocking flag; DevMap schedules the same session for when the usage window resets. */
+  @Test
+  void outOfTokensSchedulesResumeInsteadOfBlocking() {
+    config(RoomConfig.DEFAULT.withSelfFix(3, List.of(0, 0)));
+    String id = implementing("R-QUOTA");
+    fake.failures = 1;
+    fake.failure = "Claude AI usage limit reached|" + (java.time.Instant.now().getEpochSecond() + 3600);
+    agents.ask("shop", id, "dev", "Làm tiếp", false);
+    assertThat(fake.calls).hasSize(1); // not retried at once like other errors
+    assertThat(flags(id).agentError()).isNull();
+    assertThat(cards(id)).anySatisfy(c -> assertThat(c.text()).contains("hết token", "hẹn tự tiếp tục lúc"));
+  }
+
+  @Test
+  void quotaWaitReadsResetTime() {
+    long now = 1_000_000_000L;
+    assertThat(AgentService.quotaWait("API Error: 529 overloaded", List.of(), now)).isEqualTo(-1);
+    assertThat(AgentService.quotaWait("Claude AI usage limit reached|1000003600", List.of(), now))
+        .isEqualTo(3600 + AgentService.QUOTA_MARGIN_SECONDS);
+    assertThat(AgentService.quotaWait("You've hit your limit · resets 3pm", List.of(), now))
+        .isEqualTo(AgentService.QUOTA_FALLBACK_SECONDS);
+    var rejected = new AgentService.Quota("five_hour", "rejected", now + 600, 1.0, "x");
+    assertThat(AgentService.quotaWait("Agent dừng (mã 1)", List.of(rejected), now)).isEqualTo(600 + AgentService.QUOTA_MARGIN_SECONDS);
+    var stale = new AgentService.Quota("five_hour", "rejected", now - 600, 1.0, "x");
+    assertThat(AgentService.quotaWait("Agent dừng (mã 1)", List.of(stale), now)).isEqualTo(-1);
   }
 
   /** AC-58: the test environment is down → env_unavailable, no self-fix count; "Bỏ qua bước này" lands in verify.md. */

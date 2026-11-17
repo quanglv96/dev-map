@@ -258,16 +258,20 @@ export function pendingQuestions(md) {
 function renderQuestions(box, project, detail, questions, onSent) {
   const status = el("div");
   const answers = questions.map(() => el("textarea", { rows: 2, placeholder: t("yourAnswer") }));
+  const extra = el("textarea", { rows: 3, placeholder: t("extraAnswerHint") });
   fill(box, el("p", { class: "muted small" }, t("questionsHint")),
     el("ol", { class: "questions" }, questions.map((q, i) => el("li", { class: "card question" }, markdown(q), answers[i]))),
+    el("label", {}, t("extraAnswer"), extra),
     el("div", { class: "row" }, el("button", { type: "button", class: "primary", onclick: async () => {
       const filled = questions.map((q, i) => [q, answers[i].value.trim()]).filter(([, a]) => a);
-      if (!filled.length) {
+      const more = extra.value.trim();
+      if (!filled.length && !more) {
         showError(status, new Error(t("noAnswers")));
         return;
       }
       try {
-        const text = filled.map(([q, a], i) => `${i + 1}. ${q}\n   → ${a}`).join("\n");
+        const text = [filled.map(([q, a], i) => `${i + 1}. ${q}\n   → ${a}`).join("\n"),
+          more ? `${t("extraAnswerIntro")}\n${more}` : ""].filter(Boolean).join("\n\n");
         await askAgent(project, detail.task.id, `${t("answersIntro")}\n\n${text}`);
         onSent();
       } catch (err) {

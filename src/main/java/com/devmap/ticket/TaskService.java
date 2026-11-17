@@ -69,6 +69,7 @@ public class TaskService {
 
   private static final Pattern CODE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,39}");
   private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+  private static final String REQUEST_HEAD = "## Yêu cầu gốc của PMO\n\n";
 
   private final ProjectService projects;
   private final TaskRepository repo;
@@ -162,7 +163,7 @@ public class TaskService {
     String id = ticketId(dir, cfg, type, code == null ? "" : code.strip());
 
     RequestCleaner.Cleaned cleaned = cleaner.clean(req.text());
-    String name = head.text().isBlank() ? firstWords(cleaned.summary().isBlank() ? req.text() : cleaned.summary()) : head.text();
+    String name = head.text().isBlank() ? fallbackTitle(req.text()) : head.text();
     String slug = RequestCleaner.slug(name);
     List<String> modules = cleaner.mentioned(name + "\n" + req.text(), moduleNames(cfg));
     String now = now();
@@ -170,7 +171,7 @@ public class TaskService {
         cfg.branchPatterns().get(type).replace("{code}", id).replace("{slug}", slug), now);
 
     Path folder = dir.resolve("tasks").resolve(id + "-" + slug);
-    repo.writeTask(folder, task, "# " + name + "\n\n## Yêu cầu gốc của PMO\n\n" + req.text() + "\n");
+    repo.writeTask(folder, task, "# " + name + "\n\n" + REQUEST_HEAD + req.text() + "\n");
     repo.writeSpec(folder, new Spec(id, project, type, modules,
         cleaned.summary().isBlank() ? name : cleaned.summary(), cleaned.constraints(), "task.md"));
     int masked = req.count() + head.count();
@@ -974,11 +975,14 @@ public class TaskService {
     return updated;
   }
 
-  /** SA names the ticket in full English after the feature it changes; replaces the first words of the request. Not truncated. */
+  /**
+   * SA names the ticket in full English after the feature it changes, only when the PMO left the title blank (the title is still the
+   * first sentence of the request). A title the PMO typed stays.
+   */
   public synchronized Task setTitle(String project, String id, String english, Actor actor) {
     Stored s = stored(project, id);
     String title = masker.mask(english.strip().replaceAll("\\s+", " "), project(project).config().secrets()).text();
-    if (title.isBlank() || title.equals(s.task().title())) {
+    if (title.isBlank() || !s.task().title().equals(fallbackTitle(originalRequest(repo.readTaskBody(s.folder()))))) {
       return s.task();
     }
     Task updated = s.task().withTitle(title, now());
@@ -1115,9 +1119,22 @@ public class TaskService {
     events.publishEvent(new TaskChanged(project, id));
   }
 
-  /** First sentence, whole: the title when the PMO leaves it blank, until the SA names it in English (set_repos title). */
-  private static String firstWords(String text) {
+  /** First sentence of the cleaned request, whole: the title when the PMO leaves it blank, until the SA names it (set_repos title). */
+  private String fallbackTitle(String request) {
+    String summary = cleaner.clean(request).summary();
+    String text = summary.isBlank() ? request : summary;
     return text.strip().split("(?<=[.!?;])\\s+|\\n", 2)[0].replaceAll("[.;]$", "");
+  }
+
+  /** The PMO's request as written into task.md at creation, up to the next section. */
+  private static String originalRequest(String body) {
+    int at = body.indexOf(REQUEST_HEAD);
+    if (at < 0) {
+      return "";
+    }
+    String rest = body.substring(at + REQUEST_HEAD.length());
+    int next = rest.indexOf("\n## ");
+    return (next < 0 ? rest : rest.substring(0, next)).strip();
   }
 
   private static String now() {

@@ -99,6 +99,18 @@ class TaskServiceTest {
     assertThat(log).contains("\"actor\":\"PMO\"", "\"ticket\":\"NYX-231\"", "Tạo ticket FEAT").doesNotContain("ghp_abcdefghij");
   }
 
+  /** SA's English title replaces only the first-sentence fallback; a title the PMO typed stays. */
+  @Test
+  void saTitleOnlyWhenPmoLeftItBlank() {
+    String blank = tasks.create("shop", "FEAT", "T-1", "", "Hoàn tiền khi huỷ đơn đã thanh toán qua cổng payment rồi gửi thông báo "
+        + "cho khách hàng qua email và tin nhắn. Thêm chi tiết.").task().id();
+    assertThat(tasks.detail("shop", blank).task().title()).doesNotEndWith("…").contains("tin nhắn");
+    assertThat(tasks.setTitle("shop", blank, "Refund paid orders on cancel", Actor.SA).title()).isEqualTo("Refund paid orders on cancel");
+
+    String typed = tasks.create("shop", "FEAT", "T-2", "Hoàn tiền huỷ đơn", "Hoàn tiền khi huỷ đơn.").task().id();
+    assertThat(tasks.setTitle("shop", typed, "Refund paid orders on cancel", Actor.SA).title()).isEqualTo("Hoàn tiền huỷ đơn");
+  }
+
   @Test
   void ticketCodes() {
     assertThat(tasks.create("shop", "BUG", null, "a", "x").task().id()).isEqualTo("BUG-001");

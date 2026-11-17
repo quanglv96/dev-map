@@ -111,6 +111,9 @@ export function renderConfig(target, project, onSaved) {
         el("textarea", { name: "secretPatterns", rows: 3, value: c.secrets.patterns.join("\n") })),
       el("label", {}, el("span", {}, t("secretAllow")),
         el("textarea", { name: "secretAllow", rows: 3, value: c.secrets.allow.join("\n") }))),
+    el("label", { class: "check" }, el("input", { name: "pushTests", type: "checkbox", checked: c.room.pushTests }),
+      el("span", {}, t("pushTests"))),
+    el("small", { class: "muted" }, t("pushTestsHint")),
     status,
     el("button", { type: "submit", class: "primary" }, t("save")));
 
@@ -125,7 +128,8 @@ export function renderConfig(target, project, onSaved) {
       branchPatterns: Object.fromEntries(Object.keys(c.branchPatterns).map((type) => [type, data.get(`branch-${type}`).trim()])),
       environments: data.get("environments").split(",").map((s) => s.trim()).filter(Boolean),
       repos: [...repos.querySelectorAll("fieldset.repo")].map(readRepo),
-      secrets: { patterns: lines(data.get("secretPatterns")), allow: lines(data.get("secretAllow")) }
+      secrets: { patterns: lines(data.get("secretPatterns")), allow: lines(data.get("secretAllow")) },
+      room: { ...c.room, pushTests: data.get("pushTests") === "on" }
     };
     try {
       const saved = await api(`/api/projects/${encodeURIComponent(project.name)}/config`, { method: "PUT", body: config });

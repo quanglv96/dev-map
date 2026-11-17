@@ -52,10 +52,12 @@ Trình duyệt tự mở và đăng nhập sẵn (token đổi mỗi lần chạ
    - Sửa DB schema, dependency hay thư mục cấm: hiện thẻ duyệt, chỉ PMO duyệt được.
    - PMO có thể tự sửa/commit trong worktree (đường dẫn ở cột phải); phiên Dev sau được báo.
 5. **Kiểm chứng** tự chạy: SA đối chiếu AC với diff, ghi `verify.md`. Lệch phạm vi hoặc chữ ký bị đổi mà nơi gọi chưa kiểm → trả về Dev, Dev tự nhận danh sách lỗi. Đạt → "Chờ PMO xác nhận push".
-6. **Xác nhận push**: DevMap push đúng commit đã qua gate và kiểm chứng lên nhánh của ticket (không bao giờ vào nhánh bảo vệ). Ticket sang Done; ngữ cảnh phiên bị xoá, tài liệu giữ lại.
+6. **Xác nhận push**: DevMap push đúng commit đã qua gate và kiểm chứng lên nhánh của ticket (không bao giờ vào nhánh bảo vệ). Ticket sang Done; ngữ cảnh phiên bị xoá, tài liệu giữ lại. Không muốn đưa class test lên remote: bỏ chọn **Push cả class test lên remote** ở Cấu hình dự án (`room.push_tests: false` trong `config.yml`); trên máy vẫn commit và chạy test như cũ, lúc push DevMap đẩy một commit cùng code nhưng file test giữ như ở nhánh nền.
 7. **Báo bug / Bổ sung logic** sau deploy: mở lại cùng mã (về Phân tích, cờ "Mở lại" +1), SA tự cập nhật logic đúng vào analysis.md trước khi giao Dev; tiến trình hiện ở tab Room.
 
 Sau khi chốt, ticket vào khung "Hàng đợi Dev" ở cột trái: xếp thứ tự (↑↓) rồi bấm **Dev triển khai**; Dev làm lần lượt, ticket sau bắt đầu khi ticket trước đã qua SA kiểm chứng. Bấm **Tạm dừng triển khai** (ở khung này hoặc trên trang ticket) thì phiên đang chạy vẫn làm xong và ticket kế tiếp chưa bắt đầu. Ticket nào lỗi hoặc bị trả về thì hàng đợi dừng. Muốn làm riêng một ticket: bấm ▶ ở dòng của ticket hoặc **Dev triển khai** trên trang ticket.
+
+**Agent hết token** (tài khoản Claude chạm hạn mức 5 giờ/7 ngày): DevMap không tính là lỗi, không gắn cờ chặn. Room hiện thẻ "hẹn tự tiếp tục lúc HH:mm" (giờ làm mới hạn mức Claude Code báo, cộng 1 phút; không rõ giờ thì thử lại sau 30 phút) và đến giờ đó phiên tự chạy tiếp. Tạm dừng/huỷ ticket, hoặc một phiên khác của cùng vai chạy xong trước giờ hẹn, thì lịch hẹn bỏ. Lịch hẹn nằm trong bộ nhớ: tắt `devmap serve` trước giờ hẹn thì khi mở lại nhắn lại agent trong room.
 
 Tick "Quét toàn bộ dự án cho câu này" khi graph thiếu quan hệ: quét đúng một lần cho câu hỏi đó (có hộp báo số file trước khi chạy).
 

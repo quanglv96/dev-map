@@ -37,6 +37,7 @@ class TicketGitServiceTest {
   TaskService tasks;
   RuleService rules;
   TicketGitService dev;
+  ProjectService projects;
 
   @BeforeEach
   void setUp() throws Exception {
@@ -50,7 +51,7 @@ class TicketGitServiceTest {
       git.run(r, "remote", "add", "origin", bare.toString());
       git.run(r, "fetch", "-q", "origin");
     }
-    ProjectService projects = new ProjectService(new WorkspaceRepository(tmp.resolve("home")), new ProjectRepository(),
+    projects = new ProjectService(new WorkspaceRepository(tmp.resolve("home")), new ProjectRepository(),
         new ServiceDetector(), git);
     projects.create("shop", tmp.resolve("data"), "#ff8800", List.of(
         new RepoInput(repos.resolve("order-service").toString(), "test"),
@@ -148,6 +149,47 @@ class TicketGitServiceTest {
     assertThat(git.run(tmp.resolve("origin/payment-service.git"), "branch", "--list", "feature/*").output()).isEmpty();
     assertThat(tasks.detail("shop", id).task().status()).isEqualTo(TaskStatus.DONE);
     assertThat(tasks.readDoc("shop", id, "history.md").content()).contains("PMO xác nhận push");
+  }
+
+  /**
+   * room.push_tests false: the remote gets the verified code without the ticket's test files, in commits that never held them;
+   * the local branch keeps the tests, and a second round pushes fast-forward on top of the first.
+   */
+  @Test
+  void pushWithoutTestsKeepsTestFilesLocal() throws Exception {
+    projects.update("shop", projects.get("shop").config().withRoom(com.devmap.config.RoomConfig.DEFAULT.withPushTests(false)));
+    String id = readyTicket();
+    Path order = Path.of(dev.start("shop", id, Actor.DEV).repos().stream().filter(r -> r.repo().equals("order-service")).findFirst()
+        .orElseThrow().worktree());
+    String base = git.head(order);
+    String code = "src/main/java/com/shop/order/service/RefundService.java";
+    String test = "src/test/java/com/shop/order/service/RefundServiceTest.java";
+    Files.writeString(order.resolve(code), "package com.shop.order.service;\n\npublic class RefundService {\n}\n");
+    Files.createDirectories(order.resolve(test).getParent());
+    Files.writeString(order.resolve(test), "package com.shop.order.service;\n\nclass RefundServiceTest {\n}\n");
+    dev.commit("shop", id, "order-service", "add refund", Actor.DEV);
+    assertThat(dev.gate("shop", id, Actor.DEV)).allMatch(QualityGate.Result::passed);
+    tasks.transition("shop", id, "verify", Actor.DEV);
+    tasks.transition("shop", id, "wait_confirm", Actor.SA);
+    dev.confirmPush("shop", id, Actor.PMO);
+
+    Path origin = tmp.resolve("origin/order-service.git");
+    String branch = "refs/heads/feature/NYX-7-hoan-tien";
+    String pushed = git.run(origin, "rev-parse", branch).output();
+    assertThat(pushed).isNotEqualTo(git.head(order));
+    assertThat(git.show(origin, pushed, code)).contains("class RefundService");
+    assertThat(git.show(origin, pushed, test)).isNull();
+    assertThat(git.run(origin, "rev-list", base + ".." + pushed).output().lines()).hasSize(1);
+    assertThat(order.resolve(test)).exists();
+    assertThat(git.show(order, git.head(order), test)).isNotNull();
+    assertThat(tasks.readDoc("shop", id, "history.md").content()).contains("không kèm test");
+    assertThat(tasks.detail("shop", id).task().status()).isEqualTo(TaskStatus.DONE);
+
+    // next push builds on the previous test-free commit, so the remote fast-forwards
+    String second = git.commitWithout(order, git.head(order), base,
+        List.of(git.run(order, "rev-parse", "refs/devmap/pushed/feature/NYX-7-hoan-tien").output().strip()),
+        TicketGitService::isTestFile, "again");
+    assertThat(git.run(order, "merge-base", "--is-ancestor", pushed, second).ok()).isTrue();
   }
 
   /** FR-30: a ticket branch matching a protected pattern can neither be worked on nor pushed; there is no force flag. */
