@@ -679,11 +679,19 @@ public class AgentService {
     }
   }
 
+  /**
+   * Events after which the agent does the whole job, not a small sync: Dev writes the ticket's code once SA approved the tests, SA
+   * reviews the tests against every AC. They get the full ticket documents and graph like a PMO question; the change-only context
+   * (FR-78) left Dev coding without analysis.md / plan.md.
+   */
+  private static final Set<String> FULL_CONTEXT = Set.of("TRACE_APPROVED", "TRACE_REVIEW");
+
   private boolean run(String project, String id, Role role, Mode mode, String question, boolean fullScan, int no, Trigger trigger) {
     List<String> notes = prepare(project, id, role, fullScan);
     notes.forEach(n -> step(project, id, no, new Step("note", n)));
-    ContextBuilder.Context ctx = trigger != null ? context.buildSync(project, id, role, trigger, notes, no)
-        : context.build(project, id, role, mode, question, notes, no);
+    ContextBuilder.Context ctx = trigger == null ? context.build(project, id, role, mode, question, notes, no)
+        : FULL_CONTEXT.contains(trigger.kind()) ? context.build(project, id, role, mode, null, notes, no, trigger)
+        : context.buildSync(project, id, role, trigger, notes, no);
     Path dir = sessions.resolve(project).resolve(id);
     AgentSession s = new AgentSession(UUID.randomUUID().toString(), project, id, role, mode, no, dir.resolve(String.valueOf(no)),
         dir.resolve(no + ".log"), trigger == null ? null : trigger.eventId());

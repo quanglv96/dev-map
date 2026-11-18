@@ -78,7 +78,8 @@ class AgentTools {
 
   private final List<Tool> tools = List.of(
       tool("get_spec", "spec.json của ticket: yêu cầu PMO đã làm sạch (không có nguyên văn).", Set.of(Role.SA, Role.DEV)),
-      tool("get_ticket_docs", "Đọc tài liệu của ticket: analysis.md, plan.md, summary.md, changes.md, tests.md, verify.md, history.md.",
+      tool("get_ticket_docs", "Đọc tài liệu của ticket: analysis.md, plan.md, summary.md, changes.md, tests.md, verify.md, history.md, "
+          + "bugs/…md, evidence/…md (tên file bằng chứng có trong verify_facts).",
           Set.of(Role.SA, Role.DEV), "names:array:Tên tài liệu"),
       tool("search_graph", "Tìm node trong dependency graph theo tên và trả lân cận tối đa 3 tầng (chỉ chữ ký).", Set.of(Role.SA, Role.DEV),
           "query:string:Tên class/method/API/service/topic/table", "depth?:integer:1-3, mặc định 1",
@@ -214,7 +215,7 @@ class AgentTools {
             text(args, "affects"), args.path("note").asText(null), null, s.role.actor);
         yield "Đề xuất " + p.id() + " → " + p.status() + " (" + p.affects() + ")";
       }
-      case "verify_facts" -> facts(s).markdown();
+      case "verify_facts" -> facts(s).markdown() + evidenceList(s);
       case "git_diff" -> narrowDiff(
           args.hasNonNull("commit") ? show(s, text(args, "repo"), text(args, "commit")) : diff(s, text(args, "repo")),
           args.hasNonNull("file") ? safePath(text(args, "file")) : null);
@@ -245,7 +246,9 @@ class AgentTools {
     StringBuilder sb = new StringBuilder();
     for (JsonNode n : names) {
       String name = n.asText();
-      if (!TaskDocs.ALL.contains(name) || name.equals("task.md")) {
+      boolean attached = (name.startsWith("bugs/") || name.startsWith("evidence/"))
+          && tasks.detail(s.project, s.taskId).docs().contains(name);
+      if (!attached && (!TaskDocs.ALL.contains(name) || name.equals("task.md"))) {
         throw new IllegalArgumentException("Không đọc được " + name + " (yêu cầu gốc chỉ có ở dạng spec.json)");
       }
       if (s.mode == Mode.VERIFY && (name.equals("summary.md") || name.equals("trace.md"))) {
@@ -638,6 +641,18 @@ class AgentTools {
     }
   }
 
+  /** FR-111: the evidence files DevMap saved for this ticket, newest first, so verify.md links real names instead of guessing. */
+  private String evidenceList(AgentSession s) {
+    List<String> files = tasks.detail(s.project, s.taskId).docs().stream().filter(d -> d.startsWith("evidence/"))
+        .sorted(java.util.Comparator.reverseOrder()).toList();
+    StringBuilder sb = new StringBuilder("\n### Bằng chứng có sẵn (mới nhất trước; link đúng tên này trong verify.md)\n");
+    if (files.isEmpty()) {
+      sb.append("- (chưa có; Dev cần chạy run_quality_gate)\n");
+    }
+    files.forEach(f -> sb.append("- ").append(f).append('\n'));
+    return sb.toString();
+  }
+
   private static final Pattern EVIDENCE = Pattern.compile("evidence/[\\w-]+\\.md");
 
   /**
@@ -664,7 +679,7 @@ class AgentTools {
     }
     if (!noProof.isEmpty()) {
       throw new IllegalArgumentException("verify.md: " + noProof + " chưa có dòng dẫn tới bằng chứng (evidence/…md đã có); "
-          + "khẳng định không kèm bằng chứng là chưa kiểm (AC-67)");
+          + "khẳng định không kèm bằng chứng là chưa kiểm (AC-67)." + evidenceList(s));
     }
     String outside = section(verify, "thay đổi ngoài ac");
     if (outside == null || section(verify, "chỗ gọi bị ảnh hưởng") == null) {

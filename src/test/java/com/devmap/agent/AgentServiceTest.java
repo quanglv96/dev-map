@@ -352,6 +352,11 @@ class AgentServiceTest {
       String facts = tool(c, "verify_facts", Map.of());
       assertThat(facts).contains("order-service:src/main/java/com/shop/order/Extra.java", "OrderService.create",
           "order-service:OrderController.create");
+      // FR-111: SA sees the real evidence names and can read them, no guessing or asking the PMO
+      String gate = tasks.detail("shop", id).docs().stream().filter(d -> d.endsWith("-gate.md")).findFirst().orElseThrow();
+      assertThat(facts).contains("Bằng chứng có sẵn", gate);
+      assertThat(tool(c, "get_ticket_docs", Map.of("names", List.of(gate)))).contains("Commit: order-service@");
+      assertThat(tool(c, "get_ticket_docs", Map.of("names", List.of("evidence/x-gate.md")))).startsWith("ERR");
       assertThat(tool(c, "git_diff", Map.of("repo", "order-service"))).contains("String note");
       String head = dev.view("shop", id).repos().stream().filter(r -> r.repo().equals("order-service")).findFirst()
           .orElseThrow().head();

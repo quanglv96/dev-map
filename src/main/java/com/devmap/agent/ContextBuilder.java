@@ -83,6 +83,12 @@ class ContextBuilder {
 
   /** notes: what DevMap did before the session (pull, full scan, PMO's own edits). */
   Context build(String project, String id, Role role, Mode mode, String question, List<String> notes, int sessionNo) {
+    return build(project, id, role, mode, question, notes, sessionNo, null);
+  }
+
+  /** trigger: an event whose agent does the whole job (AgentService.FULL_CONTEXT) gets this full context plus the event. */
+  Context build(String project, String id, Role role, Mode mode, String question, List<String> notes, int sessionNo,
+      AgentService.Trigger trigger) {
     Task t = tasks.detail(project, id).task();
     List<String> files = new ArrayList<>();
     StringBuilder sb = new StringBuilder("# Phiên mới · ").append(role).append(" · ").append(id).append(" · câu hỏi #").append(sessionNo)
@@ -97,6 +103,8 @@ class ContextBuilder {
       docs.addAll(List.of("verify.md", "changes.md"));
     } else if (mode == Mode.VERIFY) {
       docs.add("changes.md");
+    } else if (trigger != null) {
+      docs.add("trace.md"); // TRACE_REVIEW: the AC → test table SA approves
     }
     for (String name : docs) {
       String content = doc(project, id, name);
@@ -116,6 +124,10 @@ class ContextBuilder {
       notes.forEach(n -> sb.append("- ").append(n).append('\n'));
     }
     sb.append("\n## Nhiệm vụ\n\n").append(task(role, mode, t)).append('\n');
+    if (trigger != null) {
+      sb.append("\n## Sự kiện ").append(trigger.kind()).append("\n\n").append(trigger.change() == null ? "" : trigger.change())
+          .append("\n\n").append(trigger.task()).append('\n');
+    }
     if (question != null && !question.isBlank()) {
       RequestCleaner.Cleaned c = cleaner.clean(question);
       sb.append("\n## Câu hỏi của PMO (đã làm sạch cục bộ)\n\n").append(c.summary().isBlank() ? question : c.summary()).append('\n');

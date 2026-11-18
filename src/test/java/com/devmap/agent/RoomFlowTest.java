@@ -1222,12 +1222,13 @@ class RoomFlowTest {
       return "Đã viết test và code";
     });
     fake.scripts.add(c -> { // SA, started by the test-first evidence
-      assertThat(c.prompt()).contains("TRACE_REVIEW", "FAILED RefundTest.full");
+      assertThat(c.prompt()).contains("TRACE_REVIEW", "FAILED RefundTest.full", "## analysis.md", "## trace.md", "RefundTest#unpaid");
       assertThat(tool(c, "approve_trace", Map.of("note", "đủ AC-1, AC-2 và ca biên TC-9"))).contains("Đã duyệt");
       return "Đã duyệt trace.md";
     });
     fake.scripts.add(c -> { // Dev, started by SA's approval
-      assertThat(c.prompt()).contains("TRACE_APPROVED");
+      // the whole implementation happens here: full documents, not the change-only sync context
+      assertThat(c.prompt()).contains("TRACE_APPROVED", "## analysis.md", "## plan.md").doesNotContain("Phiên tự kích hoạt");
       return "ok";
     });
     agents.ask("shop", id, "dev", "Làm đi", false);
