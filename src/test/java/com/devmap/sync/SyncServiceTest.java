@@ -219,6 +219,30 @@ class SyncServiceTest {
     assertThat(b.sync.syncNow("shop").state()).isEqualTo(State.SYNCED);
   }
 
+  /**
+   * A rebase that died leaving only .git/rebase-merge/autostash (no head-name): rebase --abort fails on it, so every sync failed
+   * after 50 steps and the autostash (what DevMap wrote while syncing) never came back. The next rebase cleans it and restores it.
+   */
+  @Test
+  void brokenRebaseStateIsCleanedAndAutostashRestored() throws Exception {
+    Machine a = machineA();
+    String id = ticket(a);
+    a.sync.syncNow("shop");
+    Path root = a.data.resolve("shop");
+    Path task = folder(a).resolve("task.md");
+    String written = Files.readString(task) + "\nghi trong lúc sync\n";
+    Files.writeString(task, written);
+    String stash = git.run(root, "stash", "create").output().strip();
+    git.run(root, "checkout", "--", ".");
+    Files.createDirectories(root.resolve(".git/rebase-merge"));
+    Files.writeString(root.resolve(".git/rebase-merge/autostash"), stash + "\n");
+
+    new DataRepo(git).rebase(root, "machineA");
+
+    assertThat(root.resolve(".git/rebase-merge")).doesNotExist();
+    assertThat(Files.readString(task)).as(id).isEqualTo(written);
+  }
+
   /** Each machine picks its own folder: cloning a project known here under another path points it at the clone. */
   @Test
   void cloneIntoAnotherFolderRepointsAKnownProject() throws Exception {

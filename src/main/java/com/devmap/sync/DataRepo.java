@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -220,12 +221,15 @@ public class DataRepo {
    * origin's version. Returns the conflict files written.
    */
   public List<String> rebase(Path root, String machine) {
+    if (rebasing(root)) {
+      abort(root); // left over from a run that died mid-rebase
+    }
     String upstream = "origin/" + branch(root);
     Out o = git.run(root, "-c", "core.editor=true", "rebase", "--autostash", upstream);
     List<String> created = new ArrayList<>();
     for (int step = 0; !o.ok() && rebasing(root); step++) {
       if (step == MAX_REBASE_STEPS) {
-        git.run(root, "rebase", "--abort");
+        abort(root);
         throw new IllegalStateException("Không rebase được dữ liệu sau " + MAX_REBASE_STEPS + " bước, đã huỷ (không mất gì): "
             + o.output());
       }
@@ -238,13 +242,56 @@ public class DataRepo {
       }
     }
     if (!o.ok() && rebasing(root)) {
-      git.run(root, "rebase", "--abort");
+      abort(root);
       throw new IllegalStateException("Rebase dữ liệu lỗi, đã huỷ: " + o.output());
     }
     if (!o.ok()) {
       throw new IllegalStateException("Rebase dữ liệu lỗi: " + o.output());
     }
     return created;
+  }
+
+  /**
+   * {@code rebase --abort}; when git's own state is broken (e.g. only {@code autostash} left, no {@code head-name}) abort fails, the
+   * folder blocks every later sync and the autostash (what DevMap wrote while the sync ran) never comes back. Then the folder is
+   * removed and the autostash applied again when that is sure to be clean; otherwise it is kept in the stash list and reported.
+   */
+  private void abort(Path root) {
+    git.run(root, "rebase", "--abort");
+    String kept = null;
+    for (String name : List.of("rebase-merge", "rebase-apply")) {
+      Path dir = root.resolve(".git").resolve(name);
+      if (!Files.exists(dir)) {
+        continue;
+      }
+      try {
+        Path file = dir.resolve("autostash");
+        String stash = Files.exists(file) ? Files.readString(file).strip() : null;
+        try (Stream<Path> walk = Files.walk(dir)) {
+          for (Path p : walk.sorted(Comparator.reverseOrder()).toList()) {
+            Files.delete(p);
+          }
+        }
+        if (stash != null && !restoreStash(root, stash)) {
+          git.run(root, "stash", "store", "-m", "autostash DevMap chưa áp lại được", stash);
+          kept = stash;
+        }
+      } catch (IOException e) {
+        throw new UncheckedIOException("Không dọn được trạng thái rebase hỏng " + dir + ": " + e.getMessage(), e);
+      }
+    }
+    if (kept != null) {
+      throw new IllegalStateException("Rebase dữ liệu bị hỏng, đã dọn; thay đổi chưa commit lúc đó nằm ở git stash " + kept
+          + " (chưa áp lại được vì thư mục đã đổi tiếp)");
+    }
+  }
+
+  /** Applies only on the commit it was taken from and a clean tree, so it can never leave conflict markers in a JSON file. */
+  private boolean restoreStash(Path root, String stash) {
+    Out head = git.run(root, "rev-parse", "HEAD");
+    Out base = git.run(root, "rev-parse", stash + "^1");
+    return head.ok() && base.ok() && head.output().strip().equals(base.output().strip())
+        && git.run(root, "diff", "--quiet", "HEAD").ok() && git.run(root, "stash", "apply", stash).ok();
   }
 
   private boolean rebasing(Path root) {

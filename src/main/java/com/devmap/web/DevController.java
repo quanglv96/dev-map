@@ -27,7 +27,8 @@ public class DevController {
   public record CommitRequest(String repo, String message) {
   }
 
-  public record ApproveRequest(String repo, List<String> files) {
+  /** agent: approved on the room card, the agent goes on; false when the PMO commits right after (Code tab, waive gate). */
+  public record ApproveRequest(String repo, List<String> files, boolean agent) {
   }
 
   public record DirectRequest(boolean direct) {
@@ -82,7 +83,12 @@ public class DevController {
 
   @PostMapping("/dev/approve")
   public TicketGitService.ScopeCheck approve(@PathVariable String project, @PathVariable String id, @RequestBody ApproveRequest req) {
-    return dev.approve(project, id, req.repo(), req.files() == null ? List.of() : req.files(), Actor.PMO);
+    List<String> files = req.files() == null ? List.of() : req.files();
+    TicketGitService.ScopeCheck check = dev.approve(project, id, req.repo(), files, Actor.PMO);
+    if (req.agent()) {
+      agents.continueAfterApproval(project, id, req.repo(), files);
+    }
+    return check;
   }
 
   @PostMapping("/dev/commit")

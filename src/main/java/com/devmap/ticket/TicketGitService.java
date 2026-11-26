@@ -428,49 +428,6 @@ public class TicketGitService {
     return any ? out.toString() : out.append("Không đổi file contract.\n").toString();
   }
 
-  /**
-   * AC-66 test-first: Dev wrote the tests of the AC → test table (trace.md) and committed only test files; the unit tests must fail
-   * now, before any code. The run is the evidence; the orchestration then asks SA to approve the table.
-   */
-  public synchronized String testFirst(String project, String id, Actor actor) {
-    Stored s = tasks.stored(project, id);
-    if (s.task().status() != TaskStatus.IMPLEMENT) {
-      throw new IllegalArgumentException("Test trước chỉ chạy khi đang triển khai");
-    }
-    if (repo.readDoc(s.folder(), "trace.md").map(String::isBlank).orElse(true)) {
-      throw new IllegalArgumentException("Ghi trace.md (bảng AC → ca kiểm thử → test) trước khi chạy test trước");
-    }
-    List<RepoWork> current = tasks.devState(project, s).repos().stream().filter(w -> s.task().repos().contains(w.repo())).toList();
-    StringBuilder md = new StringBuilder("# Test viết trước – " + id + "\n\n");
-    boolean failed = false;
-    for (RepoWork w : current) {
-      requireCheckedOut(w);
-      Path wt = Path.of(w.worktree());
-      if (!git.uncommitted(wt).isEmpty()) {
-        throw new IllegalArgumentException(w.repo() + ": commit test trước khi chạy");
-      }
-      List<String> code = git.changedFiles(wt, w.baseCommit(), git.head(wt)).stream().filter(f -> !isTestFile(f)).toList();
-      if (!code.isEmpty()) {
-        throw new IllegalArgumentException(w.repo() + ": đã có thay đổi ngoài test " + code + "; test phải viết trước code (AC-66)");
-      }
-      for (QualityGate.Result r : rules.runGate(project, w.repo(), wt)) {
-        for (QualityGate.Step st : r.steps()) {
-          if (st.name().equals("unit_test")) {
-            failed |= !st.passed();
-            md.append("## ").append(w.repo()).append(" @").append(git.head(wt), 0, 8).append(" – `").append(st.command()).append("`: ")
-                .append(st.passed() ? "ĐẠT" : "FAIL (" + st.exitCode() + ")").append("\n\n```\n").append(st.output()).append("\n```\n");
-          }
-        }
-      }
-    }
-    if (!failed) {
-      throw new IllegalArgumentException("Test mới phải FAIL trước khi có code (chưa thấy unit test nào fail): test chưa kiểm đúng AC");
-    }
-    String file = tasks.evidence(project, id, "test-first", md.toString());
-    tasks.check(project, id, "test_first", file, actor);
-    return file;
-  }
-
   /** Test sources by path convention (Java/Kotlin, JS/TS, Python, Go, C#). */
   public static boolean isTestFile(String path) {
     return path.matches("(?i)(.*/)?(src/test/|test/|tests/|__tests__/).*|.*Tests?\\.(java|kt|cs)$|.*\\.(spec|test)\\.[cm]?[jt]sx?$"

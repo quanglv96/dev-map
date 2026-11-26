@@ -40,6 +40,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
@@ -658,6 +659,14 @@ public class AgentService {
     return t;
   }
 
+  /** FR-32: the PMO approved scope files on the card; the agent of the current step goes on (commit, gate) unless one already runs. */
+  public void continueAfterApproval(String project, String id, String repo, List<String> files) {
+    if (!busy(project, id)) {
+      restart(project, id, tasks.detail(project, id).task(), "PMO đã duyệt " + repo + ": " + files
+          + " trên thẻ duyệt của DevMap. Commit, chạy quality gate rồi làm tiếp từ commit hiện có.", RETRY_SA);
+    }
+  }
+
   /** AC-58 "Bỏ qua bước này": the step no longer counts, verify.md lists it, Dev runs the gate again. */
   public Task skipStep(String project, String id, String step) {
     Task t = tasks.skipStep(project, id, step, Actor.PMO);
@@ -679,18 +688,10 @@ public class AgentService {
     }
   }
 
-  /**
-   * Events after which the agent does the whole job, not a small sync: Dev writes the ticket's code once SA approved the tests, SA
-   * reviews the tests against every AC. They get the full ticket documents and graph like a PMO question; the change-only context
-   * (FR-78) left Dev coding without analysis.md / plan.md.
-   */
-  private static final Set<String> FULL_CONTEXT = Set.of("TRACE_APPROVED", "TRACE_REVIEW");
-
   private boolean run(String project, String id, Role role, Mode mode, String question, boolean fullScan, int no, Trigger trigger) {
     List<String> notes = prepare(project, id, role, fullScan);
     notes.forEach(n -> step(project, id, no, new Step("note", n)));
     ContextBuilder.Context ctx = trigger == null ? context.build(project, id, role, mode, question, notes, no)
-        : FULL_CONTEXT.contains(trigger.kind()) ? context.build(project, id, role, mode, null, notes, no, trigger)
         : context.buildSync(project, id, role, trigger, notes, no);
     Path dir = sessions.resolve(project).resolve(id);
     AgentSession s = new AgentSession(UUID.randomUUID().toString(), project, id, role, mode, no, dir.resolve(String.valueOf(no)),
@@ -1016,6 +1017,65 @@ public class AgentService {
       }
     }
     return n;
+  }
+
+  /**
+   * The PMO answered: the answered items leave "Câu hỏi chờ PMO" (the whole section once empty) and the answer lands under
+   * "PMO đã trả lời", so the ticket leaves "Cần bạn" without waiting for the agent to tidy summary.md. answered: the question texts
+   * as pendingQuestions() reads them; null = every open question (a free answer in the room).
+   */
+  public static String answerQuestions(String summary, List<String> answered, String text, String now) {
+    List<String> lines = new ArrayList<>(List.of(summary.split("\n", -1)));
+    int start = 0;
+    while (start < lines.size() && !QUESTIONS.matcher(lines.get(start)).find()) {
+      start++;
+    }
+    if (start == lines.size()) {
+      return summary;
+    }
+    int end = start + 1;
+    while (end < lines.size() && !lines.get(end).matches("#{1,6}\\s.*")) {
+      end++;
+    }
+    List<List<String>> blocks = new ArrayList<>();
+    List<String> texts = new ArrayList<>(); // question of the block, null for other lines
+    int last = -1;
+    for (String line : lines.subList(start + 1, end)) {
+      Matcher item = ITEM.matcher(line);
+      boolean isItem = item.find();
+      boolean question = isItem && !NONE.matcher(item.group(1)).matches();
+      if (!isItem && !line.isBlank() && last >= 0) {
+        blocks.get(last).add(line);
+        texts.set(last, texts.get(last) + " " + line.strip());
+        continue;
+      }
+      blocks.add(new ArrayList<>(List.of(line)));
+      texts.add(question ? item.group(1).strip() : null);
+      last = question ? blocks.size() - 1 : last;
+    }
+    List<String> removed = new ArrayList<>();
+    List<String> body = new ArrayList<>();
+    boolean left = false;
+    for (int i = 0; i < blocks.size(); i++) {
+      String q = texts.get(i);
+      if (q != null && (answered == null || answered.contains(q))) {
+        removed.add(q);
+      } else {
+        body.addAll(blocks.get(i));
+        left |= q != null;
+      }
+    }
+    if (removed.isEmpty()) {
+      return summary;
+    }
+    List<String> section = lines.subList(start, end);
+    List<String> keep = left ? java.util.stream.Stream.concat(java.util.stream.Stream.of(lines.get(start)), body.stream()).toList()
+        : List.of();
+    section.clear();
+    section.addAll(keep);
+    String asked = removed.stream().filter(q -> !text.contains(q)).map(q -> "- " + q + "\n").collect(Collectors.joining());
+    return String.join("\n", lines).stripTrailing() + "\n\n## PMO đã trả lời (" + now + ")\n\n" + asked
+        + (asked.isEmpty() ? "" : "\n") + text.strip() + "\n";
   }
 
   private int openQuestions(String project, String id) {

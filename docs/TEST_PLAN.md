@@ -364,7 +364,7 @@ Bước 1: máy trạng thái, mức rủi ro, bất biến, migration. Agent gi
 | `RoomFlowTest.baseMovedAtApprovalVerifiesAgain` | AC-60 |
 | `RoomFlowTest.partialPushKeepsWaitingAndRetriesOnlyTheRest` | AC-61 |
 | `TaskServiceTest.blockingFlagsAndDependsOn` | FR-108: lý do + thời điểm, che bí mật, chỉ PMO/DevMap gỡ, `depends_on` tự gỡ |
-| `RoomFlowTest.testFirstThenSaApprovesTheTraceTable` | AC-66: Dev bị từ chối sửa code trước test; test pass thì `run_test_first` từ chối; test fail → SA `TRACE_REVIEW` → `approve_trace` → Dev `TRACE_APPROVED` |
+| `RoomFlowTest.devWritesCodeAndTestsTogether` | D-88: ticket STANDARD, Dev viết code ngay (không bị chặn chờ test trước), `run_test_first` không còn |
 | `RoomFlowTest.verifyNeedsEvidenceForEveryAc` | AC-67, FR-112, FR-113 (phiên kiểm chứng không thấy summary.md) |
 | `RoomFlowTest.deepMutationBelowThresholdGoesBackToDev` | AC-68, model riêng cho kiểm chứng DEEP, mục "Kịch bản xuyên service" |
 | `RoomFlowTest.bugAfterDeployOwesALessonThatLaterTasksSee`, `AgentServiceTest.doneDropsSessionContextAndReopenRebuildsFromDocs` | AC-69, FR-114 |
@@ -385,7 +385,7 @@ Bước 1: máy trạng thái, mức rủi ro, bất biến, migration. Agent gi
 - [x] Folder dữ liệu cũ (trước CR-04): khởi động DevMap, mỗi ticket có `task.md.bak`, `risk_level`, dòng "Migration luồng CR-04" (16/11/2026, `D:/san-23325/data-devmap`, 15 ticket; FEAT-006 và các ticket Done được sửa thêm `approval_round: 1`).
 - [ ] Tắt Docker rồi để Dev chạy gate có test Testcontainers: cờ "Môi trường test không chạy", bấm "Bỏ qua bước này", verify.md có mục "Bước đã bỏ qua".
 - [ ] Ngắt mạng lúc agent đang chạy: hai lần tự thử lại (1 và 5 phút) rồi mới có thẻ "Agent lỗi".
-- [ ] Ticket STANDARD thật: Dev viết test trước, `run_test_first` fail, SA duyệt trace.md, Dev mới sửa code; verify.md mỗi AC có link evidence/.
+- [ ] Ticket STANDARD/DEEP thật: Dev viết code + test trong một phiên, gate pass rồi `set_status verify`; verify.md mỗi AC có link evidence/.
 - [x] Giao diện trên dữ liệu thử 8 ticket (Chrome headless, 2026-11-16): nhóm Cần bạn (3) trên cùng theo thời gian chờ, thẻ chốt/duyệt ghim, push một phần hiện ✓/✗ và "Thử lại repo lỗi", "Triển khai ×2", Done chỉ có "Báo bug · Bổ sung logic", dải mất kết nối.
 - [ ] Thông báo 10.8 trên Windows thật: toast có âm báo khi có thẻ chốt/duyệt/chặn mới; không có toast khi đang mở đúng room đó; không có toast khi agent tự thử lại.
 - [ ] AC-72 với PMO thật: từ trang chủ tới chốt một giải pháp ≤ 3 cú bấm, tới đồng ý push ≤ 3 cú bấm.

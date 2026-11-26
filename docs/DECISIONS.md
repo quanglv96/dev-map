@@ -608,3 +608,10 @@ Thay 8 trạng thái của D-13 bằng `new`, `analysis`, `wait_approval`, `read
 - Âm báo: dùng âm mặc định của toast Windows (`TrayIcon.MessageType.INFO`); trang không phát âm riêng. Chuyển trạng thái thường, cập nhật tài liệu, xong bước: chỉ trong trang (bỏ thông báo trình duyệt "Agent đã chạy xong" và "Phiên agent bị lỗi").
 - "Không bật popup nếu PMO đang xem đúng room đó": giữ cơ chế tab báo ticket đang xem (FR-65) cho khay; thông báo trình duyệt (khi không có khay) chỉ bật khi trang không có focus. Các nhóm tắt tiếng trong thẻ cài đặt giữ 5 loại cũ, nhãn đổi theo ánh xạ mới.
 
+
+## D-88 Bỏ test-first (PMO đổi, khác FR-111 / AC-66 của CR-04)
+- PMO yêu cầu Dev giao code hoàn chỉnh, test pass, không dừng ở bước chỉ viết test. Bước "viết test → commit riêng test → `run_test_first` phải fail → SA `approve_trace` → mới được sửa code" bị bỏ.
+- Đã gỡ: cờ `test_first_required` khi vào triển khai, chặn sửa file code trong `AgentTools.editable`, công cụ `run_test_first` / `approve_trace`, `TicketGitService.testFirst`, sự kiện `CheckRecorded` và luồng `TRACE_REVIEW` / `TRACE_APPROVED`. Hai giá trị enum này còn giữ để `events.json` cũ đọc được, không bao giờ được đưa vào hàng đợi nữa.
+- Vẫn giữ: test bắt buộc cho mọi ca kiểm thử, gate chạy unit test, SA kiểm chứng có bằng chứng (AC-67), mutation mức DEEP.
+- Test không lên remote: dùng `room.push_tests: false` (Cấu hình dự án). Trên máy vẫn commit và chạy test; lúc push DevMap đẩy commit chỉ có code, file test giữ như nhánh nền.
+- Ticket cũ đã có cờ `test_first_required` trong checks: cờ còn đó nhưng không còn chặn gì.

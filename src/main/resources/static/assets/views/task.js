@@ -272,7 +272,7 @@ function renderQuestions(box, project, detail, questions, onSent) {
       try {
         const text = [filled.map(([q, a], i) => `${i + 1}. ${q}\n   → ${a}`).join("\n"),
           more ? `${t("extraAnswerIntro")}\n${more}` : ""].filter(Boolean).join("\n\n");
-        await askAgent(project, detail.task.id, `${t("answersIntro")}\n\n${text}`);
+        await askAgent(project, detail.task.id, `${t("answersIntro")}\n\n${text}`, "", false, filled.map(([q]) => q));
         onSent();
       } catch (err) {
         showError(status, err);
@@ -534,6 +534,34 @@ async function decisionCard(project, detail, dev, docs, error) {
       evidence ? link(`▸ ${t("card.viewEvidence")}`, openDoc(id, evidence)) : null,
       link(`▸ ${t("card.viewVerify")}`, openDoc(id, "verify.md"))),
     buttons(pushed.some(([, st]) => st === "FAILED") ? t("push.retry") : t("act.done"), t("act.implement.wait_confirm")), slot);
+}
+
+/** FR-32: uncommitted forbidden/schema/dependency files wait for the PMO; the card shows on its own, Dev commits after approval. */
+async function scopeCard(project, id, dev, error) {
+  const dirty = dev.repos.filter((r) => r.uncommitted.length);
+  const scopes = await Promise.all(dirty.map((r) => api(`${base(project, id)}/dev/scope?repo=${encodeURIComponent(r.repo)}`).catch(() => null)));
+  const needs = scopes.filter((s) => s?.needApproval.length);
+  if (!needs.length) {
+    return null;
+  }
+  const kind = (s, f) => s.scope.forbidden.includes(f) ? t("forbidden") : s.scope.schema.includes(f) ? t("dbSchema") : t("dependency");
+  const approveBtn = el("button", { type: "button", class: "primary", onclick: async () => {
+    approveBtn.disabled = true;
+    try {
+      for (const [i, s] of needs.entries()) { // the last approval starts the agent: every repo is approved by then
+        await api(`${base(project, id)}/dev/approve`, { method: "POST", body: { repo: s.repo, files: s.needApproval, agent: i === needs.length - 1 } });
+      }
+      rerender();
+    } catch (err) {
+      approveBtn.disabled = false;
+      showError(error, err);
+    }
+  } }, t("approve"));
+  return el("section", { class: "card decision wait", "aria-label": t("needApproval") },
+    el("h3", {}, t("needApproval")),
+    el("ul", {}, needs.flatMap((s) => s.needApproval.map((f) => el("li", {}, el("code", {}, `${s.repo}/${f}`), ` – ${kind(s, f)}`)))),
+    el("p", { class: "muted small" }, t("scopeApproveHint")),
+    el("div", { class: "row" }, link(`▸ ${t("card.viewDiff")}`, openTab(id, "code")), approveBtn));
 }
 
 /** FR-108 blocking card (red): every flag with its reason and the one way out; questions of the agent go to the Questions tab. */
@@ -808,6 +836,7 @@ export async function renderTask(mid, right, project, id, state) {
   const boxes = { form: el("div"), review: el("div") };
   pinned = null;
   const decision = WAITS_FOR_PMO.includes(detail.task.status) ? await decisionCard(project, detail, dev, { analysis, verify }, error) : null;
+  const scope = await scopeCard(project, id, dev, error);
   const shownFlash = flash?.id === id ? el("p", { class: "card note" }, flash.text) : null;
   flash = null;
   if (thisRender !== lastRender) {
@@ -829,7 +858,7 @@ export async function renderTask(mid, right, project, id, state) {
   const bodyTop = oldBody ? oldBody.scrollTop : 0;
   // FR-123: unhandled decision and blocking cards first, then what the agents are doing, then the timeline
   fill(mid, roomHead(project, detail, dev, activity, boxes, error), stepBar(detail, activity),
-    shownFlash, blockCard(project, detail, questions, activity, error), decision, feedbackCard(project, detail.task, error),
+    shownFlash, blockCard(project, detail, questions, activity, error), decision, scope, feedbackCard(project, detail.task, error),
     error, boxes.form, boxes.review, renderHandoff(project, detail.task), conflicts, tabs, body, actionSlot);
   body.scrollTop = bodyTop; // the tab scrolls on its own now: a refresh keeps where the PMO was reading
   if (mid.dataset.task !== id) {

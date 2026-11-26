@@ -1,5 +1,6 @@
 package com.devmap.proposal;
 
+import com.devmap.agent.AgentService;
 import com.devmap.config.ProjectService;
 import com.devmap.secret.SecretMasker;
 import com.devmap.secret.SecretsConfig;
@@ -116,6 +117,32 @@ public class ProposalService {
     tasks.note(project, id, actor, "Đề xuất " + proposalId + " → " + st + " (" + a + ")" + (note == null ? "" : ": " + clip(note, 160)));
     recount(project, id);
     return next;
+  }
+
+  /**
+   * The PMO wrote on the ticket (room or Questions tab) while the agent's questions waited: QUESTION proposals count as answered and
+   * their flag clears once nothing else waits for the PMO; the answered items of summary.md "Câu hỏi chờ PMO" move under "PMO đã trả
+   * lời" (answered: the questions filled in on the Questions tab, null = all). Called before the agent session starts.
+   */
+  public synchronized void pmoAnswered(String project, String id, String text, List<String> answered) {
+    if (text == null || text.isBlank()) {
+      return;
+    }
+    try {
+      String old = tasks.readDoc(project, id, "summary.md").content();
+      String next = AgentService.answerQuestions(old, answered, text, now());
+      if (!next.equals(old)) {
+        tasks.writeDoc(project, id, "summary.md", next, Actor.DEVMAP); // writeDoc masks
+      }
+    } catch (NoSuchElementException e) {
+      // no summary.md yet: no questions there
+    }
+    List<Proposal> asked = list(project, id).stream().filter(p -> p.type().equals("QUESTION") && p.status().equals("NEEDS_PMO")).toList();
+    asked.forEach(p -> resolve(project, id, p.id(), "APPLIED", null, null, "PMO trả lời: " + clip(text, 300), null, Actor.PMO));
+    String flag = tasks.detail(project, id).task().flags().needsPmo();
+    if (flag != null && flag.startsWith("Câu hỏi chờ PMO") && list(project, id).stream().noneMatch(x -> x.status().equals("NEEDS_PMO"))) {
+      tasks.flags(project, id, f -> f.withNeedsPmo(null), Actor.PMO, null);
+    }
   }
 
   private void recount(String project, String id) {

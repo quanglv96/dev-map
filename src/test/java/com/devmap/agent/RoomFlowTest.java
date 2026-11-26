@@ -166,9 +166,6 @@ class RoomFlowTest {
       if (sync != null && e instanceof ProposalService.Created pc) {
         sync.onProposal(pc);
       }
-      if (sync != null && e instanceof TaskService.CheckRecorded cr) {
-        sync.onCheck(cr);
-      }
     };
     tasks = new TaskService(projects, taskRepo, masker, new RequestCleaner(), publish, git);
     RuleService rules = new RuleService(projects, new RuleRepository(), new QualityGate());
@@ -277,6 +274,40 @@ class RoomFlowTest {
     List<ChatMessage> chat = agents.chat("shop", id).messages();
     assertThat(chat).extracting(ChatMessage::from).containsExactly("PMO", "DEV");
     assertThat(chat.get(0).text()).isEqualTo("@Dev chạy lại test"); // shown once, as typed
+  }
+
+  /** FR-100: the agent's question puts the ticket in "Cần bạn"; the PMO's answer in the room takes it out again. */
+  @Test
+  void pmoAnswerClearsTheQuestionFlag() {
+    String id = implementing("R-Q1");
+    proposals.create("shop", id, new ProposalService.Input("DEV", "QUESTION", "Hoàn tiền có tính phí không?", null, null, null,
+        List.of(), null));
+    assertThat(flags(id).needsPmo()).startsWith("Câu hỏi chờ PMO");
+    fake.scripts.add(c -> "Đã rõ");
+    room.send("shop", id, "@Dev không tính phí", "", null);
+    assertThat(flags(id).needsPmo()).isNull();
+    assertThat(proposals.list("shop", id)).noneMatch(p -> p.status().equals("NEEDS_PMO"));
+  }
+
+  /** The questions SA wrote in summary.md leave "Cần bạn" as the PMO answers them: tab answers only theirs, the room answers all. */
+  @Test
+  void pmoAnswerMovesSummaryQuestionsOut() {
+    String id = implementing("R-Q2");
+    tasks.writeDoc("shop", id, "summary.md", "# Tóm tắt\n\n## Câu hỏi chờ PMO\n\n1. Hoàn tiền có tính phí\n   không?\n"
+        + "2. Giới hạn số lần hoàn?\n\n## Việc đã làm\n\n- phân tích\n", Actor.SA);
+    assertThat(agents.activity("shop").questions()).containsEntry(id, 2);
+
+    proposals.pmoAnswered("shop", id, "1. Hoàn tiền có tính phí không?\n   → không", List.of("Hoàn tiền có tính phí không?"));
+    String summary = tasks.readDoc("shop", id, "summary.md").content();
+    assertThat(summary).contains("## Câu hỏi chờ PMO\n\n2. Giới hạn số lần hoàn?\n\n## Việc đã làm", "## PMO đã trả lời", "→ không");
+    assertThat(summary.substring(0, summary.indexOf("## PMO đã trả lời"))).doesNotContain("Hoàn tiền có tính phí");
+    assertThat(agents.activity("shop").questions()).containsEntry(id, 1);
+
+    fake.scripts.add(c -> "Đã rõ");
+    room.send("shop", id, "@Dev tối đa 3 lần", "", null);
+    summary = tasks.readDoc("shop", id, "summary.md").content();
+    assertThat(summary).doesNotContain("Câu hỏi chờ PMO").contains("- Giới hạn số lần hoàn?\n\n@Dev tối đa 3 lần");
+    assertThat(agents.activity("shop").questions()).doesNotContainKey(id);
   }
 
   /** AC-33 + AC-35: Dev's technical finding → SA updates plan.md v2 by itself → Dev gets only the changed step. */
@@ -1004,6 +1035,18 @@ class RoomFlowTest {
     assertThat(tasks.detail("shop", id).task().selfFixAttempts()).isZero(); // resets once past VERIFY
   }
 
+  /** FR-32: approving scope files on the room card starts Dev to commit and go on; no second session while one runs. */
+  @Test
+  void approvalCardStartsDev() {
+    String id = implementing("R-32");
+    fake.scripts.add(c -> {
+      assertThat(c.prompt()).contains("PMO đã duyệt order-service", "V1__init.sql", "Commit, chạy quality gate");
+      return "Dev commit tiếp";
+    });
+    agents.continueAfterApproval("shop", id, "order-service", List.of("V1__init.sql"));
+    assertThat(fake.calls).hasSize(1);
+  }
+
   /** AC-57 / FR-110: an agent error is retried twice (delays 0 here, 1 and 5 minutes by default); only then the blocking card. */
   @Test
   void agentErrorRetriesTwiceThenBlocks() {
@@ -1176,11 +1219,9 @@ class RoomFlowTest {
 
   // ---------------------------------------------------------------- CR-04 step 3: self-verification by risk level (AC-66 → AC-69)
 
-  /** IMPLEMENT with test-first taken as done and a committed, gated change: ready for SA verification. */
+  /** IMPLEMENT with a committed, gated change: ready for SA verification. */
   String verifying(String code) throws Exception {
     String id = implementing(code);
-    tasks.check("shop", id, "test_first", tasks.evidence("shop", id, "test-first", "fail trước"), Actor.DEV);
-    tasks.check("shop", id, "trace_approved", "ok", Actor.SA);
     devWrote(id, Map.of(CODE + "Refund.java", "package com.shop.order.service;\n\nclass Refund {\n}\n"), true);
     dev.gate("shop", id, Actor.DEV);
     tasks.transition("shop", id, "verify", Actor.DEV);
@@ -1198,46 +1239,18 @@ class RoomFlowTest {
         + "## Thay đổi ngoài AC\n\n" + outside + "\n\n## Chỗ gọi bị ảnh hưởng đã kiểm\n\nKhông có\n\n" + extra + "Kết luận: ĐẠT\n";
   }
 
-  /** AC-66: STANDARD: no code before the tests; the tests fail first; SA approves the AC → test table, then Dev codes. */
+  /** D-88: STANDARD ticket, Dev writes code and tests in one session; no test-first gate, no SA trace review in between. */
   @Test
-  void testFirstThenSaApprovesTheTraceTable() throws Exception {
+  void devWritesCodeAndTestsTogether() throws Exception {
     String id = implementing("R-66");
-    assertThat(tasks.detail("shop", id).task().checks()).containsKey("test_first_required");
-    String test = "src/test/java/com/shop/order/service/RefundTest.java";
-    fake.scripts.add(c -> { // Dev
-      assertThat(tool(c, "write_file", Map.of("repo", "order-service", "path", CODE + "Refund.java", "content", "class Refund {}\n")))
-          .startsWith("ERR").contains("viết test trước");
-      assertThat(tool(c, "write_file", Map.of("repo", "order-service", "path", test, "content",
-          "package com.shop.order.service;\n\nclass RefundTest {\n}\n"))).contains("Đã ghi");
-      tool(c, "write_ticket_doc", Map.of("name", "trace.md", "content",
-          "| AC | ca | test |\n| AC-1 | TC-1 | order-service:RefundTest#full |\n"
-          + "| AC-2 | TC-9 | order-service:RefundTest#unpaid |\n"));
-      tool(c, "commit", Map.of("repo", "order-service", "message", "Add refund tests"));
-      unitTest("java -version");
-      assertThat(tool(c, "run_test_first", Map.of())).startsWith("ERR").contains("phải FAIL");
-      unitTest("echo FAILED RefundTest.full expected 100 but was 0 && exit 1");
-      assertThat(tool(c, "run_test_first", Map.of())).contains("Đã ghi bằng chứng test fail"); // SA reviews the table right away
+    fake.scripts.add(c -> {
       assertThat(tool(c, "write_file", Map.of("repo", "order-service", "path", CODE + "Refund.java", "content",
           "package com.shop.order.service;\n\nclass Refund {\n}\n"))).contains("Đã ghi");
-      return "Đã viết test và code";
-    });
-    fake.scripts.add(c -> { // SA, started by the test-first evidence
-      assertThat(c.prompt()).contains("TRACE_REVIEW", "FAILED RefundTest.full", "## analysis.md", "## trace.md", "RefundTest#unpaid");
-      assertThat(tool(c, "approve_trace", Map.of("note", "đủ AC-1, AC-2 và ca biên TC-9"))).contains("Đã duyệt");
-      return "Đã duyệt trace.md";
-    });
-    fake.scripts.add(c -> { // Dev, started by SA's approval
-      // the whole implementation happens here: full documents, not the change-only sync context
-      assertThat(c.prompt()).contains("TRACE_APPROVED", "## analysis.md", "## plan.md").doesNotContain("Phiên tự kích hoạt");
+      assertThat(tool(c, "run_test_first", Map.of())).startsWith("ERR");
       return "ok";
     });
     agents.ask("shop", id, "dev", "Làm đi", false);
-
-    assertThat(fake.calls).hasSize(3);
-    Task t = tasks.detail("shop", id).task();
-    assertThat(t.checks().get("test_first")).startsWith("evidence/").endsWith("-test-first.md");
-    assertThat(t.checks()).containsKey("trace_approved");
-    assertThat(tasks.readDoc("shop", id, t.checks().get("test_first")).content()).contains("FAIL", "RefundTest.full");
+    assertThat(fake.calls).hasSize(1);
     assertThat(AgentTools.acIds(ANALYSIS)).containsExactly("AC-1", "AC-2");
   }
 

@@ -2,6 +2,8 @@ package com.devmap.web;
 
 import com.devmap.agent.AgentService;
 import com.devmap.agent.ChatMessage;
+import com.devmap.proposal.ProposalService;
+import java.util.List;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -16,16 +18,19 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/projects/{project}")
 public class AgentController {
 
-  public record AskRequest(String role, String question, boolean fullScan) {
+  /** answered: the agent's questions the PMO filled in on the Questions tab (null from the chat box = all open ones). */
+  public record AskRequest(String role, String question, boolean fullScan, List<String> answered) {
   }
 
   public record QueueRun(boolean on) {
   }
 
   private final AgentService agents;
+  private final ProposalService proposals;
 
-  public AgentController(AgentService agents) {
+  public AgentController(AgentService agents, ProposalService proposals) {
     this.agents = agents;
+    this.proposals = proposals;
   }
 
   @GetMapping("/tasks/{id}/chat")
@@ -35,6 +40,7 @@ public class AgentController {
 
   @PostMapping("/tasks/{id}/ask")
   public ChatMessage ask(@PathVariable String project, @PathVariable String id, @RequestBody AskRequest req) {
+    proposals.pmoAnswered(project, id, req.question(), req.answered());
     return agents.ask(project, id, req.role(), req.question(), req.fullScan());
   }
 

@@ -106,11 +106,6 @@ class AgentTools {
           + "thông thường), DEEP (tiền, thanh toán, phân quyền, nhiều service, đổi DB schema/contract API). DevMap không cho hạ dưới "
           + "luật cứng (DB, migration, OpenAPI/proto, từ 2 service → tối thiểu STANDARD; module nhạy cảm → DEEP).", Set.of(Role.SA),
           "level:string:LIGHT | STANDARD | DEEP", "reason:string:Lý do ngắn"),
-      tool("run_test_first", "AC-66 (mức STANDARD/DEEP): sau khi viết test cho mọi ca kiểm thử, ghi trace.md và commit CHỈ file test, "
-          + "chạy unit test: phải FAIL trước khi có code. DevMap lưu bằng chứng và gửi SA duyệt trace.md; chỉ sau khi SA duyệt mới sửa "
-          + "được file code.", Set.of(Role.DEV)),
-      tool("approve_trace", "SA duyệt bảng AC → ca kiểm thử → test trong trace.md (đủ mọi AC và ca biên của analysis.md). Thiếu thì "
-          + "không gọi, ghi đề xuất cho Dev.", Set.of(Role.SA), "note:string:Nhận xét ngắn"),
       tool("run_mutation", "Mức DEEP: chạy mutation testing (lệnh room.mutation_command) trên code vừa sửa; điểm dưới ngưỡng thì DevMap "
           + "trả ticket về Dev.", Set.of(Role.SA)),
       tool("add_lesson", "FR-114: thêm một dòng vào lessons.md của dự án (bug sau deploy, lỗi code PMO không đồng ý): lỗi gì, vì sao "
@@ -203,9 +198,6 @@ class AgentTools {
       case "set_status" -> setStatus(s, text(args, "to"));
       case "set_risk" -> setRisk(s, text(args, "level"), args.path("reason").asText(""));
       case "set_depends_on" -> dependsOn(s, args.path("tasks"));
-      case "run_test_first" -> "Đã ghi bằng chứng test fail trước khi có code: " + dev.testFirst(s.project, s.taskId, s.role.actor)
-          + ". DevMap gửi SA duyệt trace.md; chờ SA duyệt rồi mới sửa file code.";
-      case "approve_trace" -> approveTrace(s, args.path("note").asText(""));
       case "run_mutation" -> mutation(s);
       case "add_lesson" -> "Đã thêm vào lessons.md: " + tasks.addLesson(s.project, s.taskId, text(args, "text"), s.role.actor);
       case "set_repos" -> setRepos(s, args.path("repos"), args.path("branch").asText(""), args.path("title").asText(""));
@@ -522,21 +514,6 @@ class AgentTools {
   }
 
   /** FR-102: SA proposes the level while the plan is still open; afterwards only the PMO changes it (group H). */
-  /** AC-66: every AC of analysis.md has a row in trace.md; the approved version is recorded. */
-  private String approveTrace(AgentSession s, String note) {
-    String trace = optDoc(s, "trace.md");
-    if (trace.isBlank()) {
-      throw new IllegalArgumentException("Chưa có trace.md");
-    }
-    List<String> missing = acIds(optDoc(s, "analysis.md")).stream().filter(ac -> !trace.contains(ac)).toList();
-    if (!missing.isEmpty()) {
-      throw new IllegalArgumentException("trace.md chưa có test cho " + missing + "; ghi đề xuất cho Dev, chưa duyệt");
-    }
-    tasks.check(s.project, s.taskId, "trace_approved", Integer.toHexString(trace.hashCode()) + (note.isBlank() ? "" : " · " + note),
-        s.role.actor);
-    return "Đã duyệt trace.md; Dev được viết code";
-  }
-
   private static final Pattern AC_ID = Pattern.compile("\\bAC-\\d+\\b");
 
   static List<String> acIds(String analysis) {
@@ -879,12 +856,6 @@ class AgentTools {
       throw new IllegalArgumentException("Chỉ sửa code khi ticket đang triển khai (PMO đã chốt); trước đó Dev chỉ ghi đề xuất bằng "
           + "write_proposal (FR-73)");
     }
-    Task task = tasks.detail(s.project, s.taskId).task();
-    if (task.checks().containsKey("test_first_required") && !TicketGitService.isTestFile(safePath(path))
-        && (task.checks().get("test_first") == null || task.checks().get("trace_approved") == null)) {
-      throw new IllegalArgumentException("Mức " + task.riskLevel() + ": viết test trước (AC-66). Ghi trace.md, commit file test, "
-          + "run_test_first (test phải fail), chờ SA duyệt trace.md rồi mới sửa " + path);
-    }
     RepoView w = worktree(s, repo);
     if (w == null) {
       throw new NoSuchElementException(repo + ": chưa có worktree");
@@ -919,7 +890,7 @@ class AgentTools {
       case "write_file", "edit_file", "delete_file" -> "scope + chặn file bí mật (FR-32, FR-34)";
       case "commit" -> "git.commit_template, scope";
       case "run_quality_gate" -> "quality: tách lớp, phân tích tĩnh, unit test";
-      case "set_status", "set_repos", "set_risk", "set_depends_on", "run_test_first", "approve_trace", "run_mutation",
+      case "set_status", "set_repos", "set_risk", "set_depends_on", "run_mutation",
           "add_lesson" -> "bảng chuyển trạng thái CR-04 §7, cổng duyệt PMO, luật cứng FR-103";
       case "write_proposal", "resolve_proposal" -> "đề xuất có cấu trúc, che bí mật (FR-75)";
       default -> "lọc bí mật, ngữ cảnh 2–3 tầng, không nguyên file (FR-34/35)";

@@ -82,6 +82,7 @@ public class RoomService {
       }
       return bug(project, id, t, text, g.kase(), false);
     }
+    proposals.pmoAnswered(project, id, text, null);
     agents.pmoMessage(project, id, text);
     List<ChatMessage> started = new ArrayList<>();
     for (Assignment a : route.to()) {
@@ -112,6 +113,7 @@ public class RoomService {
     }
     boolean implementing = t.status() == TaskStatus.IMPLEMENT || t.status() == TaskStatus.VERIFY;
     BugCaseGuesser.Guess g = guesser.guess(project, id, text);
+    proposals.pmoAnswered(project, id, text, null);
     agents.pmoMessage(project, id, text);
     switch (kase) {
       case "B1" -> {

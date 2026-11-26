@@ -267,9 +267,6 @@ public class TaskService {
     if (to == TaskStatus.IMPLEMENT) {
       updated = updated.withPushState(java.util.Map.of()); // a new commit: the next push round starts over
     }
-    if (from == TaskStatus.READY && to == TaskStatus.IMPLEMENT && updated.riskLevel() != RiskLevel.LIGHT) {
-      updated = updated.withCheck("test_first_required", "true"); // AC-66: tests first, SA approves the AC → test table
-    }
     return move(project, s, updated, actor, rule, null);
   }
 
@@ -579,10 +576,6 @@ public class TaskService {
 
   // ---------------------------------------------------------------- self-verification by risk level (section 9, FR-111 → FR-115)
 
-  /** Published when a self-check is recorded; the orchestration hands the next step to the other agent (test-first → SA review). */
-  public record CheckRecorded(String project, String taskId, String key) {
-  }
-
   private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
 
   /** Records (or with value null removes) a self-check of the ticket; one line in history.md. */
@@ -595,7 +588,6 @@ public class TaskService {
     repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
     history(s, actor, null, "mục 9", value == null ? "Bỏ ghi nhận " + key : "Ghi nhận " + key + ": " + clip(value, 200));
     changed(project, id);
-    events.publishEvent(new CheckRecorded(project, id, key));
     return updated;
   }
 

@@ -37,6 +37,7 @@ public final class TriggerRules {
     VERIFY_FAILED("DEV", Context.TEXT, EnumSet.of(TaskStatus.IMPLEMENT), "Dev đang sửa theo kết quả kiểm chứng",
         "SA kiểm chứng KHÔNG ĐẠT (danh sách lỗi ở trên, từ verify.md). Sửa đúng các điểm đó, không sửa thêm; commit, chạy gate, "
             + "rồi set_status verify."),
+    // retired with test-first (D-88): never enqueued now, kept so an events.json written before still reads
     TRACE_REVIEW("SA", Context.TEXT, EnumSet.of(TaskStatus.IMPLEMENT), "SA đang duyệt bảng AC → test của Dev",
         "Dev đã viết test trước và chúng fail như mong đợi (bằng chứng ở trên). Đọc trace.md và analysis.md: mỗi AC và mỗi ca biên có "
             + "test chưa, test có kiểm đúng điều AC nói không. Đủ thì approve_trace; thiếu thì write_proposal cho Dev nêu rõ thiếu gì."),

@@ -328,9 +328,6 @@ class AgentServiceTest {
     assertThat(tasks.detail("shop", id).task().repos()).containsExactly("order-service");
     assertThat(tasks.detail("shop", id).task().title()).isEqualTo("Save an optional note when an order is created"); // SA's English title
     tasks.transition("shop", id, "ready", Actor.PMO);
-    // AC-66 test-first has its own flow test (RoomFlowTest.testFirstThenSaApprovesTheTraceTable); here it is taken as done
-    tasks.check("shop", id, "test_first", tasks.evidence("shop", id, "test-first", "test fail trước"), Actor.DEV);
-    tasks.check("shop", id, "trace_approved", "ok", Actor.SA);
 
     String old = "public Order create(String customerId, BigDecimal amount) {";
     fake.scripts.add(c -> {
