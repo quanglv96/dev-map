@@ -247,6 +247,97 @@ public class GitService {
     must(dir, "commit", "-q", "-m", message);
   }
 
+  public String tree(Path dir, String commit) {
+    return must(dir, "rev-parse", commit + "^{tree}").strip();
+  }
+
+  /**
+   * Tree of the code as it is: the files on disk (uncommitted and untracked too, .gitignore respected) when branch is checked out,
+   * else the tip of branch. Built in a temporary index, so the real index and HEAD stay as they are. Code is only committed once,
+   * when the PMO confirms, so the gate and SA verification identify the code by this tree instead of a commit.
+   */
+  public String workTree(Path dir, String branch) {
+    if (!branch.equals(currentBranch(dir))) {
+      String parked = parked(dir, branch);
+      return tree(dir, parked != null ? parked : tip(dir, branch));
+    }
+    Path index = null;
+    try {
+      index = Files.createTempFile("devmap-index", "");
+      Path real = dir.resolve(must(dir, "rev-parse", "--git-path", "index").strip());
+      Map<String, String> env = Map.of("GIT_INDEX_FILE", index.toString());
+      if (Files.exists(real)) {
+        Files.copy(real, index, java.nio.file.StandardCopyOption.REPLACE_EXISTING); // its stat cache: only changed files are hashed
+      } else {
+        Files.delete(index); // git refuses an empty index file
+        must(env, dir, "read-tree", "HEAD");
+      }
+      must(env, dir, "add", "-A");
+      return must(env, dir, "write-tree").strip();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    } finally {
+      deleteQuietly(index);
+    }
+  }
+
+  private static final String PARKED = "refs/devmap/parked/";
+
+  /**
+   * The checked-out branch's uncommitted code is set aside so another ticket can use the repo: a snapshot object (tree of the
+   * files on disk, parent HEAD) under refs/devmap/parked/&lt;branch&gt;, never on the branch itself; then the files are cleaned
+   * with a stash that is dropped (the snapshot holds everything). Returns the snapshot.
+   */
+  public String park(Path dir, String branch) {
+    String snapshot = must(dir, "commit-tree", workTree(dir, branch), "-p", "HEAD", "-m", "devmap: parked code of " + branch).strip();
+    must(dir, "update-ref", PARKED + branch, snapshot);
+    must(dir, "stash", "push", "-q", "-u", "-m", "devmap park " + branch);
+    must(dir, "stash", "drop", "-q");
+    return snapshot;
+  }
+
+  /** Snapshot of branch's parked uncommitted code, or null. */
+  public String parked(Path dir, String branch) {
+    Out o = run(dir, "rev-parse", "--verify", "--quiet", PARKED + branch);
+    return o.ok() ? o.output().strip() : null;
+  }
+
+  /** Files the parked code changes against the branch tip. */
+  public List<String> parkedFiles(Path dir, String branch, String snapshot) {
+    String out = must(dir, "-c", "core.quotepath=off", "diff", "--name-only", tip(dir, branch), snapshot);
+    return out.isEmpty() ? List.of() : List.of(out.split("\n"));
+  }
+
+  /**
+   * Puts the parked code back on disk, uncommitted, after branch was checked out again (clean). Refuses when the branch moved
+   * meanwhile: the snapshot would revert those commits; the ref then stays for the PMO.
+   */
+  public void unpark(Path dir, String branch) {
+    String snapshot = parked(dir, branch);
+    if (snapshot == null) {
+      return;
+    }
+    if (!must(dir, "rev-parse", snapshot + "^").strip().equals(head(dir))) {
+      throw new IllegalStateException(branch + " có commit mới từ lúc cất code chưa commit (" + PARKED + branch + "); PMO xử lý tay");
+    }
+    must(dir, "read-tree", "-m", "-u", "HEAD", snapshot); // files on disk = snapshot, deletions included
+    must(dir, "reset", "-q"); // index back to HEAD: the code is uncommitted again
+    must(dir, "update-ref", "-d", PARKED + branch);
+  }
+
+  /** The ticket's one commit from parked code without checking the branch out: the snapshot's tree on top of the branch tip. */
+  public String commitParked(Path dir, String branch, String message) {
+    String snapshot = parked(dir, branch);
+    String tip = tip(dir, branch);
+    if (!must(dir, "rev-parse", snapshot + "^").strip().equals(tip)) {
+      throw new IllegalStateException(branch + " có commit mới từ lúc cất code chưa commit (" + PARKED + branch + "); PMO xử lý tay");
+    }
+    String commit = must(dir, "commit-tree", tree(dir, snapshot), "-p", tip, "-m", message).strip();
+    must(dir, "update-ref", "refs/heads/" + branch, commit, tip);
+    must(dir, "update-ref", "-d", PARKED + branch);
+    return commit;
+  }
+
   /**
    * A commit with the tree of head except that every path drop matches is as in keep (added ones gone), on the given parents.
    * Built in a temporary index: the checkout, the real index and the branches stay as they are. Returns the new commit.
@@ -362,11 +453,11 @@ public class GitService {
     return out;
   }
 
-  /** Committed changes from...to plus, when to is what is checked out, what is not committed yet. */
-  public String diffText(Path dir, String from, String to, boolean withWorkingTree) {
-    return must(dir, "diff", from + "..." + to) + "\n" + (withWorkingTree ? must(dir, "diff", "HEAD") : "");
+  /** What branch changed since it left from, committed or not (new untracked files too): merge base → {@link #workTree}. */
+  public String diffText(Path dir, String from, String branch) {
+    String base = mergeBase(dir, from, tip(dir, branch));
+    return must(dir, "diff", base == null ? from : base, workTree(dir, branch));
   }
-
   /** Content of path at commit (works in worktrees too), or null when the file does not exist there. */
   public String show(Path dir, String commit, String path) {
     Out o = run(dir, "show", commit + ":" + path);

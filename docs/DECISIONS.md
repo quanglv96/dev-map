@@ -332,7 +332,7 @@ PMO yêu cầu (đợt góp ý 2026-10-31):
 - **Trạng thái trên tab và danh sách**: `GET /agents` trả thêm `working` (ticket → SA/DEV/VERIFY) và `questions` (ticket → số câu chờ PMO). Tiêu đề tab: "(số việc chờ PMO) dự án · SA đang soạn tài liệu (FEAT-001) +1"; chấm trên icon và nhãn màu ở danh sách/ticket: SA xanh dương, Dev tím, SA kiểm chứng xanh ngọc, cần PMO vàng, lỗi đỏ. Ticket đang chạy có thanh tiến trình trên đầu (vai trò, số bước, bước mới nhất).
 - **Thông báo hệ điều hành**: hiện khi trang không được focus (trước đây chỉ khi tab bị ẩn), gồm cả khi agent ghi câu hỏi mới cho PMO; thông báo cần PMO quyết định/trả lời ở lại tới khi bấm, bấm vào mở ticket (tab Câu hỏi mở mặc định).
 - **Ghi file trên Windows**: lỗi "Không ghi được …chat.json.tmp -> chat.json" do Windows không cho thay một file đang có người mở (UI đọc chat.json trong lúc agent ghi từng bước). Mỗi lần ghi dùng file tạm riêng, thử thay vài lần, rồi ghi đè tại chỗ; các hàm đọc JSON/YAML dùng `Files.readAllBytes` (giữ file rất ngắn).
-- **Gate chạy được trên máy thiếu công cụ** (log Dev FEAT-001): lệnh `mvn …`/`gradle …` tự đổi sang `mvnw`/`gradlew` khi service có wrapper; lệnh không tìm thấy (mã 9009/127) kèm gợi ý cài công cụ hoặc sửa lệnh ở trang Quy tắc. Gate chạy với `CI=true` để test runner không ở chế độ watch.
+- **Gate chạy được trên máy thiếu công cụ** (log Dev FEAT-001): lệnh `mvn …`/`gradle …` tự đổi sang `mvnw`/`gradlew` khi service có wrapper; lệnh không tìm thấy (mã 9009/127) kèm gợi ý cài công cụ hoặc sửa lệnh ở trang Quy tắc. Gate chạy với `CI=true` để test runner không ở chế độ watch. Wrapper gọi bằng đường dẫn tường minh (`.\gradlew` trên Windows vì `NoDefaultCurrentDirectoryInExePath` làm `cmd` bỏ qua thư mục hiện tại; `sh ./gradlew` trên Unix để không phụ thuộc bit thực thi). Wrapper hỏng (thiếu `gradle-wrapper.jar`/`maven-wrapper.properties`, không tải được bản phân phối, không tìm thấy) thì gate tự chạy lại cùng lệnh bằng `gradle`/`mvn` cài sẵn; máy không có thì báo rõ file wrapper cần sửa hoặc công cụ cần cài.
 - **Preset `node`** (khác CLAUDE.md §5.9 "ESLint cho JS/TS"): `npm run lint --if-present`, `npm run build --if-present`, `npm run test --if-present -- --watch=false` thay cho `npx eslint .`/`npm test`. Repo chưa có cấu hình ESLint vẫn được kiểm biên dịch, không phải thêm file vào repo; ESLint chạy khi repo có script `lint`. Repo không có test nào thì PMO tắt `unit_test` cho service đó ở trang Quy tắc.
 - **`git_diff` có tham số `commit`**: Dev/SA xem đúng một commit (commit PMO, commit mới của nhánh nền) qua `git show`, mã commit chỉ nhận 7–40 ký tự hex, file bí mật bị bỏ như diff thường. Phiên code thẳng trên nhánh nền ghi rõ ở đầu ngữ cảnh thay vì tên branch ticket; công cụ `commit` trả cả tên nhánh.
 
@@ -563,7 +563,7 @@ Thay 8 trạng thái của D-13 bằng `new`, `analysis`, `wait_approval`, `read
 - Nhóm H: `pause`/`cancel`/đổi phân loại dừng an toàn **cả SA và Dev** (cùng cơ chế FR-94) rồi commit WIP cục bộ trước khi đổi trạng thái (bất biến 3). Tiếp tục: `IMPLEMENT` mở phiên Dev (prepare pull nhánh nền rồi làm tiếp từ WIP), `ANALYSIS/NEW` mở SA, `VERIFY` mở SA kiểm chứng; trạng thái khác chờ PMO/hàng đợi. Huỷ không bắt buộc lý do nữa, giữ tài liệu, branch, WIP; "Khôi phục" về `ANALYSIS` (thay `CANCELLED → NEW` của D-66). Sự kiện đồng bộ của ticket đang tạm dừng giữ `PENDING`.
 - Nâng mức từ LIGHT khi `READY/IMPLEMENT` và **chưa từng được PMO chốt** (`approval_round = 0`) → `WAIT_APPROVAL`; đã chốt rồi thì chỉ đổi mức, giữ trạng thái.
 - PMO tự sửa code khi `WAIT_CONFIRM` (AC-65): bộ quét mỗi phút thấy commit không do Dev → `WAIT_CONFIRM → VERIFY` (chỉ DevMap được đi cạnh này), DevMap chạy lại quality gate (push chỉ gửi commit đã qua gate); đạt → SA kiểm chứng lại, không đạt → `IMPLEMENT`, Dev sửa.
-- D-72 "Đổi trạng thái bằng tay" vẫn còn nhưng chỉ trong bảng CR-04 §7 (bỏ qua kiểm gate/push), không vào/ra `PAUSED`/`CANCELLED`, để giữ bất biến 6.
+- D-72 "Đổi trạng thái bằng tay" vẫn còn nhưng chỉ trong bảng CR-04 §7 (bỏ qua kiểm gate/push), không vào/ra `PAUSED`/`CANCELLED`, để giữ bất biến 6. (Đã thay bằng D-92.)
 - Migration (CR-04 §12): task.md còn mã cũ hoặc thiếu `risk_level` → sao lưu một lần thành `task.md.bak`, gán `STANDARD` rồi áp luật cứng, ghi history.md; chạy khi khởi động, chạy lại không đổi gì.
 - Giao diện ở bước 1 chỉ nối tối thiểu (nút Chốt/Không chốt/Đồng ý push/Không đồng ý/Tạm dừng/Tiếp tục/Khôi phục, ô góp ý bằng hộp nhập của trình duyệt); thanh tiến trình, thẻ quyết định, khu "Cần bạn" làm ở bước 4.
 
@@ -615,3 +615,149 @@ Thay 8 trạng thái của D-13 bằng `new`, `analysis`, `wait_approval`, `read
 - Vẫn giữ: test bắt buộc cho mọi ca kiểm thử, gate chạy unit test, SA kiểm chứng có bằng chứng (AC-67), mutation mức DEEP.
 - Test không lên remote: dùng `room.push_tests: false` (Cấu hình dự án). Trên máy vẫn commit và chạy test; lúc push DevMap đẩy commit chỉ có code, file test giữ như nhánh nền.
 - Ticket cũ đã có cờ `test_first_required` trong checks: cờ còn đó nhưng không còn chặn gì.
+
+## D-89 Plugin cho agent SA/Dev (engineering, code-review, senior-partner, code-simplifier, feature-dev, lsp-java)
+- Plugin Claude Code của máy không chạy trong phiên agent (D-35: `--setting-sources project`, `--tools ""`): skill/agent con của plugin dùng Read/Grep/Bash/Task và `gh`, trái AIR-09/AIR-10 (agent không đọc file trực tiếp, mọi nội dung qua lớp che bí mật). Vì vậy làm như ponytail: nội dung từng plugin rút gọn thành `prompts/plugins/<tên>.md`, ánh xạ sang công cụ `devmap`, bỏ agent con, `gh`, push. Nguồn đều Apache-2.0, ghi ở đầu mỗi file.
+  - `engineering` (anthropics/knowledge-work-plugins): system-design, ADR, testing-strategy, debug, tech-debt, documentation. Bỏ standup, incident-response, deploy-checklist (không thuộc luồng ticket).
+  - `feature-dev`, `code-review`, `code-simplifier` (claude-plugins-official): 7 giai đoạn feature-dev ánh xạ vào phân tích (SA) / triển khai (Dev); code-review giữ luật "chỉ tín hiệu cao, độ tin ≥ 80", gộp thêm agent code-reviewer và các chiều review của engineering.
+  - `senior-partner` (bjgreenberg/senior-engineering-partner, 92 KB): chỉ giữ kỷ luật kiểm trước khi khẳng định, spec → plan → build → verify, TDD, debug, sàn bảo mật, chất lượng test. Bỏ push/Definition of Done (trái "không push"), secret manager, macOS, các ngôn ngữ khác.
+  - `lsp-java`: thay cho plugin jdtls-lsp (LSP của Claude Code đọc file trực tiếp). DevMap tự chạy Eclipse JDT.LS qua stdio (`JavaLsp`), mỗi worktree/repo một server, tối đa 3, và đưa ra 3 công cụ MCP `java_definition`, `java_references`, `java_diagnostics`; kết quả chỉ vị trí + một dòng, qua lớp che bí mật, file bí mật không hiện dòng code. Không có jdtls thì công cụ báo lỗi rõ, agent dùng `search_graph`/`get_snippet`; `devmap doctor` cảnh báo.
+- Cấp quyền theo vai bằng cấu hình máy `devmap.agent.plugins.sa` / `devmap.agent.plugins.dev` (danh sách tên, phẩy). Mặc định SA: engineering, feature-dev, senior-partner, code-review, lsp-java; Dev: thêm code-simplifier. Plugin không được cấp thì không vào prompt, công cụ `java_*` không hiện và bị từ chối. Tên sai thì DevMap không khởi động.
+- Plugin được cấp nằm trong system prompt tĩnh của vai (cache, AIR-11); prompt của từng phiên ghi một dòng "Plugin dùng ở bước này":
+  | Bước | Plugin |
+  |---|---|
+  | SA phân tích (new/analysis) | feature-dev → engineering → senior-partner → lsp-java |
+  | SA câu hỏi khác | engineering → senior-partner |
+  | SA kiểm chứng | code-review → senior-partner → lsp-java |
+  | Dev trước khi chốt (đề xuất) | engineering → senior-partner |
+  | Dev triển khai (ready/implement) | feature-dev → senior-partner → lsp-java → code-simplifier → code-review |
+  | Phiên tự kích hoạt (sync) | senior-partner |
+- ponytail: cấp quyền theo máy, chưa theo dự án; thêm mục `plugins` vào config.yml của dự án khi một dự án cần bộ khác.
+
+## D-90 CR-05 (PMO yêu cầu, 01/12/2026): tuỳ chọn khi tạo ticket, bớt chỗ chờ giữa các bước
+- Form tạo ticket có khung **Tuỳ chọn chạy ticket**, chọn một lần lúc tạo nên ticket không phải dừng hỏi lại. Lưu trong `dev.json` → `options` (cạnh `direct` có sẵn), giữ qua lần mở lại; API `POST /tasks` thêm `branch` (`ticket` | `direct`), `risk` (rỗng = SA đề xuất), `autoRun`, `pmoTest`, `apiTest`. CLI và ticket BUG tạo từ room (B4) dùng mặc định: branch ticket, SA đề xuất mức, Dev tự chạy.
+  - **Branch**: "Tạo và checkout branch ticket khi triển khai" (như cũ) hoặc "Code thẳng trên nhánh nền" (= nút `direct` đã có ở bước triển khai, nay chọn được ngay lúc tạo).
+  - **Mức rủi ro**: PMO đặt sẵn thì giữ nguyên: luật cứng FR-103 không tự nâng khi rời phân tích và đề xuất `set_risk` của SA/Dev bị bỏ qua (ghi history). Khác FR-103: PMO đã quyết trước khi thấy phân tích; đổi lại được bất cứ lúc nào qua "Đổi mức rủi ro". Chọn Nhẹ = bỏ cổng chốt giải pháp, cổng duyệt kết quả vẫn còn.
+  - **Dev tự triển khai ngay khi sẵn sàng** (mặc định bật): ticket vừa vào `READY` (PMO chốt, hoặc mức Nhẹ) thì DevMap tự chạy hàng đợi, không chờ PMO bấm "Dev triển khai". Vẫn một Dev mỗi dự án, theo thứ tự hàng đợi. Chỉ tính bước chuyển vào `READY` thấy được trong lúc chạy: khởi động lại không tự chạy mọi ticket đang Sẵn sàng. Bỏ tick = PMO tự bấm như cũ; hàng đợi do DevMap tự chạy bỏ qua các ticket này, hàng đợi PMO bấm thì vẫn lấy.
+  - **PMO tự test**: bước `integration_test` của gate được ghi là đã bỏ qua ngay từ đầu (không bật `env_unavailable` vì thiếu môi trường test), SA viết mục "Hướng dẫn PMO tự test" trong verify.md (cách chạy, từng bước theo AC, kết quả mong đợi).
+  - **Bộ test API curl/Postman**: Dev ghi `api-tests.md` (tài liệu mới của ticket, chỉ Dev ghi): mỗi AC một lệnh curl với `{{baseUrl}}`, `{{token}}`, không ghi bí mật thật (vẫn qua lớp che). Postman nhập thẳng curl (Import → Raw text) nên không sinh file collection riêng. ponytail: DevMap không tự chạy các lệnh này; thêm bước gate chạy curl khi có môi trường test cố định.
+- **Hàng đợi không dừng cả dòng khi một ticket lỗi** (khác FR-07 / AC-04 "ticket lỗi thì hàng đợi dừng"): ticket không bắt đầu được (repo bẩn, chồng file, phụ thuộc) hoặc bị trả về/lỗi khi đang triển khai được bỏ qua trong lượt chạy đó và chờ PMO; ticket kế tiếp chạy luôn. Mỗi ticket bị bỏ qua tối đa một lần mỗi lượt, nên không lặp.
+- Các chỗ chặn còn lại cố ý giữ: hai cổng PMO (trừ mức Nhẹ), `needs_pmo` sau 3 lần tự sửa, chồng file với ticket khác, push chỉ khi PMO đồng ý.
+
+## D-91 PMO yêu cầu (01/12/2026): code trên nhánh hiện tại, chỉ commit một lần khi PMO chốt
+- **Nhánh làm việc** theo tuỳ chọn Branch của ticket: "Tạo và checkout branch ticket" như cũ (pull nhánh nền rồi checkout branch ticket); "Không tạo branch" (`direct`) nay **không checkout gì**: code trên nhánh repo đang checkout lúc bắt đầu (nhớ lại ở các lần pull sau), pull nhánh nền vào nhánh đó, push vào chính nhánh đó. Trước đây `direct` luôn checkout nhánh nền. Repo đang detached HEAD thì từ chối.
+- **Dev không commit** (khác FR-26 "commit mang mã ticket" ở từng bước, FR-94 "commit WIP"): bỏ công cụ `commit` của agent Dev và việc DevMap tự commit file Dev bỏ sót cuối phiên; bỏ nút Commit ở tab Code; dừng an toàn/tạm dừng/huỷ/thay đổi giữa chừng giữ nguyên code chưa commit (không còn `WIP(<id>)`).
+- **Gate và SA kiểm chứng nhận code bằng cây git của file trên đĩa** (`gateHead` = tree, gồm cả file chưa commit/chưa track, theo .gitignore; dựng bằng index tạm, không đụng index thật): sửa gì sau khi gate đạt là phải chạy lại gate. Bỏ bước gate "uncommitted". "Bỏ qua gate" của PMO không còn bắt commit trước. Diff (tab Code, `git_diff` của agent, BugCaseGuesser) tính từ nhánh nền tới cây đó nên thấy cả file mới chưa track.
+- **Commit duy nhất ở "Xác nhận push"**: DevMap kiểm cây hiện tại đúng cây đã qua gate, kiểm file bí mật/phạm vi cần PMO duyệt, commit một lần với message `{mẫu commit}` + tên ticket, rồi push. Push lỗi bấm lại chỉ push (commit đã có). Done chỉ khi code (kể cả phần chưa commit) đã được commit và push.
+- **Hai ticket cùng repo** (hàng đợi): ticket chờ PMO (chờ push, tạm dừng, chờ chốt lại) còn code chưa commit thì khi ticket khác cần repo, DevMap **cất** code đó vào `refs/devmap/parked/<branch>` (một snapshot, không nằm trên nhánh), dọn file; checkout lại nhánh đó thì code về đĩa, vẫn chưa commit. Xác nhận push khi repo đang ở ticket khác thì commit snapshot thẳng lên nhánh không cần checkout. Ticket đang IMPLEMENT/VERIFY vẫn giữ repo như cũ. Nhánh bị thêm commit trong lúc cất → từ chối, PMO xử lý tay.
+- Mỗi lần pull nhánh nền (đầu mỗi phiên Dev), code chưa commit của chính ticket được stash rồi áp lại; pull lỗi thì trả code về nhánh cũ, không để kẹt trong stash (nếu áp lại lỗi thì báo mã stash).
+- Ngoại lệ còn lại: **"Chuyển sang máy khác" (FR-55)** vẫn tạo commit WIP để push sang máy kia (PMO xác nhận), nên ticket đó sẽ có hai commit. `dev.json` cũ có `gateHead` là mã commit: chạy lại gate một lần.
+- ponytail: snapshot cất code chỉ cho nhánh ticket; ticket `direct` còn code chưa commit vẫn giữ repo tới khi push.
+
+## D-92 PMO yêu cầu (04/12/2026): "Đổi trạng thái" bằng tay sang trạng thái bất kỳ
+Bug: PMO không chuyển được ví dụ `CANCELLED → ANALYSIS`, `ANALYSIS → DONE` vì D-83 giới hạn D-72 trong bảng CR-04 §7 và chặn vào/ra `PAUSED`/`CANCELLED`.
+- `forceStatus` bỏ kiểm bảng §7 và chặn trạng thái phụ: PMO chọn trạng thái bất kỳ khác hiện tại, vẫn bắt buộc lý do, vẫn chỉ PMO, vẫn từ chối khi agent đang chạy, vẫn ghi history.md, không tự chạy agent.
+- Vào `PAUSED` ghi `previous_status` = trạng thái cũ để "Tiếp tục" quay lại đúng chỗ; rời `PAUSED`/vào trạng thái khác xoá `previous_status`.
+- Bất biến 6 (FR-130) vẫn áp cho mọi bước chuyển của luồng (`transition`, agent, DevMap); đây là lối thoát có chủ đích của PMO, giống "change status" của Jira. Khác CR-04 §11.6 ở điểm này.
+
+## D-93 PROMPT_OPTIMIZE bước 1: đo token (FR-131, FR-132)
+- Mỗi lần gọi agent ghi một dòng vào `<data>/logs/tokens.jsonl` (`TokenLog`): thời điểm, ticket, vai, bước, model, số lượt, token vào/ra/đọc cache/ghi cache, USD, và **ước tính** token của từng thành phần đầu vào. Chỉ tên và số, không ghi nội dung.
+- Bước = `chế độ/trạng thái lúc bắt đầu`, hoặc `sync/<loại sự kiện>` (ví dụ `ask/analysis`, `verify/verify`, `sync/proposal`).
+- Thành phần: `system:prompt|rules|conventions|lessons|plugins`, `ticket`, `doc:<file>`, `graph`, `notes`, `task`, `pmo`, `change`, `doc:refs`, `tool:<tên công cụ>` (kết quả công cụ cộng dồn trong phiên). `ContextBuilder` cắt theo đúng chỗ nó ghép chuỗi, không tách lại theo tiêu đề Markdown (tài liệu ticket cũng có `##`).
+- Claude Code chỉ báo tổng token của cả phiên, không báo theo thành phần. Vì vậy thành phần dùng ước tính (`TokenLog.estimate`: 4 ký tự ASCII ≈ 1 token, ký tự khác ≈ 1 token, sai khoảng ±20%), còn tổng lấy đúng số của provider. Model và số lượt lấy từ `modelUsage` và `num_turns` trong dòng `result`.
+- Báo cáo: `devmap tokens report <dự án> [--ticket] [--since]` và mục "Token" ở trang Cấu hình (`GET /api/projects/{p}/tokens`). Có thêm "quy theo giá" (vào + 0,1 đọc cache + 1,25 ghi cache + 5 ra), vì tổng token thô gần như chỉ là đọc cache (xem TOKEN_BASELINE.md mục 2).
+- FR-133 (5 ticket mẫu với agent thật) chưa chạy: tốn hạn mức tài khoản, chờ PMO đồng ý. TOKEN_BASELINE.md đã có hiện trạng từ 595 lần gọi thật và cách chạy.
+
+## D-94 PROMPT_OPTIMIZE bước 2: định dạng tài liệu, index.json, lint, migration (FR-134 → FR-143)
+- `DocFormat` giữ bộ mục cố định theo PROMPT_OPTIMIZE 2.2 (`## Tên {#mã}`), front matter, cách tách mục và đối tượng, và dựng `index.json`. `DocLint` kiểm tài liệu. Agent nhận quy tắc qua `prompts/docs-format.md` (phần tĩnh của system prompt, được cache).
+- Front matter do DevMap tự ghi khi lưu (`TaskRepository.writeDoc`, chỗ duy nhất mọi lần ghi đi qua): `doc`, `format: 2`. Không ghi giờ hay phiên bản vào front matter, để diff giữa các phiên bản không đổi vô cớ. Agent và prompt nhận tài liệu đã bỏ front matter. Trang đọc bỏ front matter và `{#mã}` khi hiển thị (`lib.js readable`); thẻ đầu trang làm ở bước 5.
+- Tên mục giữ đúng chữ mà code đang dò, để các chỗ đọc tài liệu cũ vẫn chạy:
+  - "Ca kiểm thử" mang mã `{#case-bien}`: `set_status` kiểm chữ "biên" trong nội dung mục, nên tên mục không được chứa chữ "biên".
+  - "Ảnh hưởng tới code đang làm" là mục tuỳ chọn của plan.md.
+  - "Bước đã bỏ qua" là mục tuỳ chọn của verify.md, DevMap ghi kèm `{#bo-qua}`.
+  - Câu hỏi cho PMO nằm ở `### Câu hỏi chờ PMO` trong mục "Còn mở" của summary.md (mẫu dò chấp nhận mọi cấp tiêu đề).
+- Khác PROMPT_OPTIMIZE:
+  - `summary.md` theo bảng 2.2 (Trạng thái, Đã chốt, Đang làm, Còn mở), không có mục "Tóm tắt" vì cả file đã là tóm tắt.
+  - `history.md` giữ dạng dòng `- thời điểm · nguồn · sự kiện`, không đổi sang bảng: 4 chỗ đang đọc dạng này (docstats.js, thống kê chất lượng FR-115, chi tiết ticket, nhật ký), và file này không bao giờ vào ngữ cảnh agent (FR-147).
+  - Phiên bản cũ vẫn ở `versions/<doc>.v<n>.md` (FR-09), tương đương `versions/<file>/v<n>.md`. Agent không đọc được phiên bản cũ: `get_ticket_docs` chỉ nhận tên tài liệu hiện tại.
+- Đối tượng có mã chỉ được định nghĩa ở file gốc: AC, BR, Q ở analysis.md; D, T, R ở plan.md. Định nghĩa là dòng bảng, gạch đầu dòng hoặc tiêu đề `###` bắt đầu bằng mã; mọi chỗ khác chỉ là trích dẫn.
+- Lint gồm hai mức:
+  - Lỗi: thiếu mục, sai thứ tự, mã trùng, mã được nhắc nhưng không tồn tại, bí mật chưa che.
+  - Cảnh báo: vượt độ dài (FR-138), định nghĩa nằm ngoài file gốc, câu gần giống nhau giữa hai file (từ 8 từ, độ giống Jaccard ≥ 0,8), file chưa chuyển định dạng.
+- File cũ chỉ nhận một cảnh báo FORMAT, không bị báo hàng loạt lỗi. Giới hạn độ dài cấu hình ở `config.yml` mục `docs.limits`.
+- Lint chạy sau mỗi `write_ticket_doc`, kết quả trả trong câu trả lời của công cụ; prompt yêu cầu agent sửa hết lỗi trước khi kết thúc phiên. DevMap không chặn kết thúc phiên vì lỗi lint, để agent không lặp vô hạn.
+- Migration (`devmap docs migrate`): mỗi tài liệu cũ gọi model rẻ (`docs.migrate_model`, mặc định `haiku`) một lần, không có công cụ: `ClaudeCodeProvider` nhận `mcpUrl` null thì chạy với cấu hình MCP rỗng. Trước khi chuyển, bản cũ chép vào `backup/format1/`. Kết quả không có `{#` thì giữ nguyên bản cũ và báo cần PMO xem lại. task.md cũ được thêm mục "Tóm tắt" lấy từ `spec.json`, không gọi LLM. Token của lần chuyển ghi vào `tokens.jsonl` với bước `migrate/<file>`.
+- AC-74 (PMO đồng ý 05/12/2026): ngoài tổng token thô, so sánh thêm token quy theo giá (`TokenLog.Row.priced`).
+
+## D-95 PROMPT_OPTIMIZE bước 3: bộ dựng ngữ cảnh theo vai × bước, doc_index/doc_get, ngân sách token (FR-144 → FR-147)
+- Bước của một phiên (`ContextBuilder.step`):
+  - `sa.first`: SA phân tích, chưa có analysis.md.
+  - `sa.reanalysis`: SA phân tích lại, đã có analysis.md.
+  - `sa.answer`: SA trả lời sau khi đã phân tích.
+  - `sa.verify`: SA kiểm chứng.
+  - `dev.implement`: Dev ở ready hoặc implement.
+  - `dev.answer`: Dev trước khi PMO chốt.
+  - `sync`: phiên tự kích hoạt (đề xuất, thay đổi tài liệu). Bảng PROMPT_OPTIMIZE gọi đây là "Dev · phản ứng đề xuất".
+- Bảng nạp mặc định nằm ở `DocsConfig.CONTEXT`; PMO đổi được trong `config.yml` mục `docs.context.<bước>`. Thứ tự trong danh sách là thứ tự ưu tiên.
+  - Mỗi mục là: một tài liệu, một mục (`plan.md#giai-phap`), `graph`, hoặc `asked` (mã và tên mục có trong câu hỏi của PMO).
+  - `config.yml` chỉ lưu phần PMO đổi, không chép bảng mặc định vào, để lần nâng cấp sau đổi được mặc định.
+- Khác bảng PROMPT_OPTIMIZE:
+  - SA · phân tích lần đầu nạp thêm `summary.md`: câu hỏi và trả lời trước khi có analysis.md chỉ nằm ở đó.
+  - Dev · triển khai nạp nguyên mục Việc theo repo (T) và Tiêu chí nghiệm thu (AC), không lọc theo repo đang làm. Mục này thường nhỏ, và lọc sai thì Dev thiếu việc.
+  - SA · kiểm chứng nạp thêm Ca kiểm thử (sa.md yêu cầu đối chiếu ca kiểm thử với test) và Ảnh hưởng (để kiểm các chỗ gọi). Diff code và kết quả test vẫn lấy qua `git_diff` và `verify_facts`, như trước.
+  - SA · phân tích lại nạp BR, AC và Ảnh hưởng hiện có. Phần thay đổi đến từ câu hỏi của PMO hoặc mô tả bug.
+- Ngân sách (`docs.budget.<bước>`, mặc định 6.000–9.000 token) tính trên prompt của phiên. System prompt không tính vì là phần tĩnh, được cache.
+  - Vượt ngân sách thì bỏ cả mục từ cuối danh sách, không cắt giữa mục.
+  - Prompt ghi dòng "Bỏ vì vượt ngân sách …". Nhật ký token ghi `dropped:<mục>`.
+  - Phần luôn phải gửi (đầu phiên, nhiệm vụ, câu hỏi PMO) mà vẫn vượt thì ghi `budget:over`. Vì vậy AC-76 kiểm được bằng nhật ký.
+  - Bỏ giới hạn cắt 12.000 ký tự của mỗi tài liệu.
+- Cuối prompt có danh sách "Mục chưa nạp" (mã mục, tên, số token), để agent lấy bằng `doc_get` khi cần.
+- Công cụ mới:
+  - `doc_index`: mục lục tài liệu, đánh dấu `*` thứ đã có trong phiên.
+  - `doc_get(ids)`: lấy mục hoặc đối tượng theo mã.
+  - Hai công cụ không nhận tham số ticket, vì phiên MCP đã gắn với một ticket.
+  - Token của mỗi lần lấy ghi vào báo cáo dưới `tool:doc_get` (FR-145).
+  - Kết quả đi qua lớp che bí mật như mọi công cụ khác.
+- FR-147:
+  - Phiên giữ hash của từng thứ đã gửi, trong prompt và qua `doc_get`. `doc_get` trả "đã có trong ngữ cảnh" khi hash không đổi.
+  - `history.md` không còn đọc được qua `get_ticket_docs`. Danh sách file PMO đã duyệt (trước đây agent tra trong history.md) nay được đưa vào prompt kiểm chứng.
+- `write_ticket_doc` có thêm tham số `section`: chỉ thay mục đó (`DocFormat.replaceSection`), các mục khác giữ nguyên.
+  - Agent chỉ có một phần tài liệu thì không còn phải ghi lại cả file và làm mất mục chưa đọc.
+  - Đầu ra cũng ngắn hơn.
+  - Ghi cả file mà thiếu mục thì lint báo MISSING.
+- Tài liệu bố cục cũ (không có mục bắt buộc nào của định dạng mới, chưa migrate) vẫn được nạp nguyên file như trước. Front matter thôi chưa đủ để coi là định dạng mới, vì DevMap gắn front matter vào mọi lần ghi.
+- Sửa lỗi phát hiện khi chạy baseline (không thuộc tối ưu):
+  - Lỗi: Dev chuyển sang `verify` trong lúc một phiên SA khác đang chạy thì DevMap bỏ qua bước kiểm chứng và không thử lại; ticket đứng ở Kiểm chứng.
+  - Sửa: phiên SA nào kết thúc (trừ chính phiên kiểm chứng) mà ticket đang `verify` và SA rảnh thì SA kiểm chứng.
+
+## D-96 PROMPT_OPTIMIZE bước 4: cache, rút gọn kết quả công cụ, đầu ra, chọn model (FR-148 → FR-153)
+- FR-148: phần tĩnh của system prompt theo thứ tự cố định: prompt theo vai → coding convention → quy tắc kiến trúc → lessons → plugin.
+  - Các danh sách (branch bảo vệ, repo, thư mục tham khảo) được sắp xếp, để byte giống nhau giữa các lần gọi.
+  - Phần tĩnh không có thời gian, mã ticket hay đường dẫn máy. Test kiểm hai ticket khác nhau nhận cùng một system prompt.
+  - Không có "schema chung" riêng: chữ ký và schema nằm ở graph, là phần động theo ticket.
+- FR-149: DevMap không đặt được điểm ngắt cache. Claude Code tự cache system prompt (truyền riêng khỏi prompt), nên phần tĩnh giữ nguyên byte là đủ để trúng cache; tỷ lệ trúng đã có trong báo cáo token (bước 1).
+  - DevMap giữ hash từng phần tĩnh của lần gọi trước theo dự án và vai. Phần nào khác thì nhật ký token ghi `static-changed:<phần>`, để biết vì sao cache trượt.
+  - Hash giữ trong bộ nhớ: lần gọi đầu sau khi khởi động lại không so được.
+- FR-150: `add_lesson` nhận thêm thẻ; dòng có dạng `- ngày · ticket · [thẻ] nội dung`.
+  - Bài học trùng nội dung (bỏ dấu, bỏ hoa thường) thì không thêm.
+  - System prompt chỉ nạp các bài học mới nhất (`docs.lessons_max`, mặc định 40), để phần cache không lớn mãi.
+  - Bài học cũ hơn được nạp vào prompt của phiên khi thẻ của nó có trong yêu cầu (spec.json) hoặc câu hỏi của PMO.
+  - lessons.md vẫn giữ đủ mọi dòng, không xoá.
+- FR-151:
+  - Mỗi bước gate giữ tối đa 2.000 dòng cuối của log (trước đây 60). Bản này lưu nguyên trong `evidence/`.
+  - Agent (`run_quality_gate`) và tests.md nhận bản rút gọn (`ToolOutput.digest`): dòng tổng của test, mỗi test fail (tên, thông báo, 10 dòng stack đầu) và lỗi biên dịch.
+  - Log không phải kết quả test thì giữ 100 dòng đầu, 100 dòng cuối, kèm dòng "đã lược N dòng".
+  - Không đổi `git_diff`: nó đã chỉ là diff của ticket (worktree so với commit nền), lọc được theo file, và bị giới hạn độ dài như mọi công cụ.
+  - DevMap không có công cụ truy vấn DB, nên phần kết quả truy vấn DB không áp dụng.
+- FR-152: quy tắc đầu ra nằm trong `prompts/docs-format.md` (phần tĩnh):
+  - Không nhắc lại đầu vào.
+  - Câu trả lời trong room tối đa 5 dòng.
+  - Sửa tài liệu thì ghi theo mục (`section`).
+  - Kết quả đầy đủ chỉ đọc khi cần.
+  - Bảng "Service ảnh hưởng" của lần phân tích đầu chuyển từ câu trả lời sang plan.md mục Ảnh hưởng.
+- FR-153: phân loại room, case A/B, mức ảnh hưởng (luật cứng), rút gọn kết quả công cụ và lint đều là code tất định, không gọi LLM, nên không cần model.
+  - Chọn model áp dụng cho các phiên agent, theo `docs.models` (khoá là vai.bước hoặc `sync.<loại sự kiện>`).
+  - Mặc định dùng `sonnet` cho các phiên chỉ phân loại hoặc ghi nhận: SA xem đề xuất của Dev, SA ghi nhận code PMO tự sửa, Dev đọc phản hồi đề xuất, Dev đọc lại sau hoàn tác. Migration dùng `haiku` (bước 2).
+  - Phân tích, viết code, kiểm chứng dùng model mặc định của Claude Code (model mạnh).
+  - `room.verify_model` cho ticket DEEP vẫn được ưu tiên.
+  - Giá trị rỗng trong config.yml tắt một tuyến mặc định. Báo cáo token đã tách theo model.

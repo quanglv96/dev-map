@@ -9,6 +9,7 @@ import com.devmap.graph.GraphService;
 import com.devmap.rule.ConventionService;
 import com.devmap.rule.RuleService;
 import com.devmap.secret.SecretMasker;
+import com.devmap.ticket.DocFormat;
 import com.devmap.ticket.RequestCleaner;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
@@ -18,8 +19,10 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import org.springframework.core.io.ClassPathResource;
@@ -34,10 +37,27 @@ import org.springframework.stereotype.Component;
 @Component
 class ContextBuilder {
 
-  record Context(String system, String prompt, List<String> files) {
+  /** parts: FR-131, estimated tokens of each input component (system prompt pieces, ticket docs, graph, PMO question) for the token log. */
+  record Context(String system, String prompt, List<String> files, Map<String, Integer> parts, Map<String, String> sent, String step) {
   }
 
-  private static final int MAX_DOC = 12_000;
+  /** FR-131: cuts a StringBuilder into named components as it grows, in estimated tokens; a name used twice adds up. */
+  private static final class Parts {
+    final Map<String, Integer> sizes = new LinkedHashMap<>();
+    /** FR-147: item name → hash of what the prompt carries, so a tool never sends it again in the same session. */
+    final Map<String, String> sent = new LinkedHashMap<>();
+    private int mark;
+
+    void cut(String name, StringBuilder sb) {
+      if (sb.length() > mark) {
+        sizes.merge(name, TokenLog.estimate(sb.subSequence(mark, sb.length())), Integer::sum);
+        if (name.startsWith("system:")) {
+          sent.put(name, DocFormat.hash(sb.substring(mark))); // FR-149: which static part changed when the cache misses
+        }
+      }
+      mark = sb.length();
+    }
+  }
 
   private final TaskService tasks;
   private final GraphService graphs;
@@ -47,9 +67,11 @@ class ContextBuilder {
   private final RequestCleaner cleaner;
   private final SecretMasker masker;
   private final TicketGitService dev;
+  private final AgentPlugins plugins;
 
   ContextBuilder(TaskService tasks, GraphService graphs, ConventionService conventions, RuleService rules, ProjectService projects,
-      RequestCleaner cleaner, SecretMasker masker, TicketGitService dev) {
+      RequestCleaner cleaner, SecretMasker masker, TicketGitService dev, AgentPlugins plugins) {
+    this.plugins = plugins;
     this.dev = dev;
     this.tasks = tasks;
     this.graphs = graphs;
@@ -61,22 +83,40 @@ class ContextBuilder {
   }
 
   String system(String project, Role role) {
+    return system(project, role, new Parts());
+  }
+
+  private String system(String project, Role role, Parts p) {
     StringBuilder sb = new StringBuilder();
     sb.append(resource("execution.md")).append("\n\n").append(resource("workflow.md")).append("\n\n")
-        .append(resource("ponytail.md")).append("\n\n")
-        .append(resource(role == Role.SA ? "sa.md" : "dev.md")).append("\n\n# Quy tắc kiến trúc của dự án ").append(project).append("\n\n")
+        .append(resource("ponytail.md")).append("\n\n").append(resource("docs-format.md")).append("\n\n")
+        .append(resource(role == Role.SA ? "sa.md" : "dev.md")).append("\n\n");
+    p.cut("system:prompt", sb);
+    // FR-148: static parts in a fixed order, byte-identical between calls (no time, ticket or machine path; sorted lists)
+    sb.append("# Coding convention (conventions.md)\n\n");
+    String conv = conventions.view(project).content();
+    sb.append(conv == null || conv.isBlank() ? "(chưa có; theo phong cách code xung quanh)" : conv.strip()).append("\n\n");
+    p.cut("system:conventions", sb);
+    sb.append("# Quy tắc kiến trúc của dự án ").append(project).append("\n\n")
         .append("- Tách lớp bắt buộc: Controller → Service → Repository; Controller không import/gọi Repository (quality gate chặn).\n")
         .append("- Mẫu commit: `").append(rules.projectDefault(project).git().commitTemplate()).append("`; mọi commit mang mã ticket.\n")
-        .append("- Không push, không force-push; branch được bảo vệ: ").append(rules.protectedBranches(project)).append(".\n")
+        .append("- Không push, không force-push; branch được bảo vệ: ").append(new java.util.TreeSet<>(rules.protectedBranches(project)))
+        .append(".\n")
         .append("- Repo của dự án: ").append(projects.get(project).config().repos().stream().map(r -> r.name() + "@" + r.baseBranch())
-            .toList()).append(".\n")
+            .sorted().toList()).append(".\n")
         .append("- Thư mục tham khảo (chỉ đọc, ngoài repo dự án; list_reference/read_reference): ")
-        .append(projects.references(project).keySet()).append(".\n\n# Coding convention (conventions.md)\n\n");
-    String conv = conventions.view(project).content();
-    sb.append(conv == null || conv.isBlank() ? "(chưa có; theo phong cách code xung quanh)" : conv);
-    String lessons = tasks.lessons(project); // FR-114: in the static, cached part of the prompt
+        .append(new java.util.TreeSet<>(projects.references(project).keySet())).append(".\n");
+    p.cut("system:rules", sb);
+    // FR-114 / FR-150: the newest lessons only, so the cached part stays bounded; older tagged ones join a matching session prompt
+    String lessons = tasks.lessons(project, projects.get(project).config().docs().lessonsLimit(), "").recent();
     if (!lessons.isBlank()) {
-      sb.append("\n\n# Bài học của dự án (lessons.md: lỗi đã lọt trước đây, kiểm lại khi làm task mới)\n\n").append(lessons);
+      sb.append("\n# Bài học của dự án (lessons.md: lỗi đã lọt trước đây, kiểm lại khi làm task mới)\n\n").append(lessons);
+      p.cut("system:lessons", sb);
+    }
+    String granted = plugins.system(role);
+    if (!granted.isEmpty()) {
+      sb.append("\n\n").append(granted);
+      p.cut("system:plugins", sb);
     }
     return masker.mask(sb.toString(), projects.get(project).config().secrets()).text();
   }
@@ -85,43 +125,197 @@ class ContextBuilder {
   Context build(String project, String id, Role role, Mode mode, String question, List<String> notes, int sessionNo) {
     Task t = tasks.detail(project, id).task();
     List<String> files = new ArrayList<>();
+    Parts p = new Parts();
     StringBuilder sb = new StringBuilder("# Phiên mới · ").append(role).append(" · ").append(id).append(" · câu hỏi #").append(sessionNo)
         .append("\n\nKhông có lịch sử chat: mọi ngữ cảnh ở dưới và trong công cụ devmap.\n")
         .append("Ticket: ").append(t.type()).append(", trạng thái `").append(t.status().code()).append("`, repo ").append(t.repos())
-        .append(dev.view(project, id).direct() ? ", code và commit thẳng trên nhánh nền (PMO chọn, không có branch ticket)"
+        .append(dev.view(project, id).direct() ? ", code trên nhánh đang checkout của repo (PMO chọn, không tạo branch ticket)"
             : ", branch `" + t.branch() + "`").append(", mở lại ").append(t.reopened()).append(" lần.\n");
-    // FR-113: independent verification gets the request, the AC and the diff, never Dev's own account (summary.md, trace.md)
-    List<String> docs = new ArrayList<>(mode == Mode.VERIFY && role == Role.SA ? List.of("spec.json", "analysis.md", "plan.md")
-        : List.of("spec.json", "summary.md", "analysis.md", "plan.md"));
-    if (role == Role.DEV) {
-      docs.addAll(List.of("verify.md", "changes.md"));
-    } else if (mode == Mode.VERIFY) {
-      docs.add("changes.md");
+    var opt = tasks.options(project, id); // CR-05: the PMO's choices on the create form
+    if (opt.pmoTest()) {
+      sb.append("PMO tự test: không dựng môi trường hay chạy smoke/integration test. SA ghi mục \"Hướng dẫn PMO tự test\" trong "
+          + "verify.md: cách chạy service, từng bước theo AC, kết quả mong đợi.\n");
     }
-    for (String name : docs) {
-      String content = doc(project, id, name);
-      if (!content.isBlank()) {
-        files.add(name);
-        sb.append("\n## ").append(name).append("\n\n").append(content.length() > MAX_DOC
-            ? content.substring(0, MAX_DOC) + "\n…(còn tiếp: get_ticket_docs)" : content).append('\n');
+    if (opt.apiTest() && role == Role.DEV) {
+      sb.append("PMO cần bộ test API: ghi api-tests.md, mỗi AC một lệnh curl chạy được (URL dạng {{baseUrl}}/..., header, body mẫu, "
+          + "kết quả mong đợi); không ghi token hay mật khẩu thật, dùng {{token}}. Postman nhập thẳng curl (Import → Raw text).\n");
+    }
+    p.cut("ticket", sb);
+    String step = step(role, mode, t.status(), !raw(project, id, "analysis.md").isBlank());
+    Map<String, String> tail = new LinkedHashMap<>();
+    if (mode == Mode.VERIFY) {
+      List<String> approved = dev.approved(project, id); // what history.md used to tell: never loaded (FR-147)
+      if (!approved.isEmpty()) {
+        tail.put("approved", "\n## File PMO đã duyệt qua thẻ duyệt (không tính là lệch phạm vi)\n\n" + String.join(", ", approved)
+            + "\n");
       }
     }
-    String graph = graphContext(project, id);
-    if (!graph.isEmpty()) {
-      files.add("graph");
-      sb.append("\n## Graph quanh module đích (tối đa 2 tầng, chỉ chữ ký)\n\n").append(graph);
+    tail.put("notes", notes(notes));
+    String use = plugins.stepLine(role, mode, t.status());
+    tail.put("task", "\n## Nhiệm vụ\n\n" + task(role, mode, t) + "\n" + (use.isEmpty() ? "" : use + "\n"));
+    String asked = "";
+    if (question != null && !question.isBlank()) {
+      RequestCleaner.Cleaned c = cleaner.clean(question);
+      asked = c.summary().isBlank() ? question : c.summary();
+      StringBuilder pmo = new StringBuilder("\n## Câu hỏi của PMO (đã làm sạch cục bộ)\n\n").append(asked).append('\n');
+      c.constraints().forEach(x -> pmo.append("- Ràng buộc: ").append(x).append('\n'));
+      tail.put("pmo", pmo.toString());
     }
+    List<String> older = tasks.lessons(project, projects.get(project).config().docs().lessonsLimit(), raw(project, id, "spec.json")
+        + " " + asked).older(); // FR-150: older lessons only when their tags match the ticket
+    if (!older.isEmpty()) {
+      tail.put("lessons", "\n## Bài học cũ liên quan (thẻ khớp ticket)\n\n" + String.join("\n", older) + "\n");
+    }
+    load(project, id, mode, step, asked, sb, tail, files, p);
+    return context(project, role, sb, files, p, step);
+  }
+
+  /** FR-144: role · step, the key of the docs.context and docs.budget tables. */
+  static String step(Role role, Mode mode, TaskStatus status, boolean analysed) {
+    if (mode == Mode.VERIFY) {
+      return "sa.verify";
+    }
+    if (role == Role.DEV) {
+      return status == TaskStatus.READY || status == TaskStatus.IMPLEMENT ? "dev.implement" : "dev.answer";
+    }
+    if (status == TaskStatus.NEW || status == TaskStatus.ANALYSIS) {
+      return analysed ? "sa.reanalysis" : "sa.first";
+    }
+    return "sa.answer";
+  }
+
+  /** One thing the prompt can load (FR-144): its name in the table, the heading it goes under, its text. */
+  private record Item(String name, String heading, String text) {
+    int tokens() {
+      return TokenLog.estimate(heading) + TokenLog.estimate(text) + 2;
+    }
+  }
+
+  /**
+   * FR-144 → FR-147: loads the items of the step's table in priority order, within the step's budget: over it, whole items go from
+   * the end of the list and the prompt and the token log name them. Then the sections left out (doc_get), then tail (always sent).
+   * Never history.md, task.md, old versions or the chat; a verification never gets Dev's own account (FR-113).
+   */
+  private void load(String project, String id, Mode mode, String step, String asked, StringBuilder sb, Map<String, String> tail,
+      List<String> files, Parts p) {
+    var cfg = projects.get(project).config().docs();
+    Map<String, String> docs = new LinkedHashMap<>();
+    for (String name : com.devmap.ticket.TaskDocs.ALL) {
+      if (!name.equals("task.md") && !name.equals("history.md") && !(mode == Mode.VERIFY && FR113.contains(name))) {
+        docs.put(name, raw(project, id, name));
+      }
+    }
+    Map<String, Item> items = new LinkedHashMap<>();
+    for (String ref : cfg.load(step)) {
+      resolve(project, id, ref, asked, docs).forEach(i -> items.putIfAbsent(i.name(), i));
+    }
+    StringBuilder index = new StringBuilder();
+    for (DocFormat.Entry e : DocFormat.index(docs)) {
+      if (e.id().contains("#") && !items.containsKey(e.id()) && !items.containsKey(e.file())) {
+        index.append("- ").append(e.id()).append(" · ").append(e.title()).append(" · ").append(e.tokens()).append(" token\n");
+      }
+    }
+    emit(sb, new ArrayList<>(items.values()), index.toString(), tail, cfg.budget(step), files, p);
+  }
+
+  /** FR-146: whole items from the end go while over budget; the prompt and the token log ("dropped:…") name them. */
+  private static void emit(StringBuilder sb, List<Item> kept, String index, Map<String, String> tail, int budgetTokens, List<String> files,
+      Parts p) {
+    int budget = budgetTokens - 60; // 60: the line naming dropped items
+    int used = TokenLog.estimate(sb) + TokenLog.estimate(index) + TokenLog.estimate(String.join("", tail.values()))
+        + kept.stream().mapToInt(Item::tokens).sum();
+    List<String> dropped = new ArrayList<>();
+    while (used > budget && !kept.isEmpty()) {
+      Item last = kept.remove(kept.size() - 1);
+      used -= last.tokens();
+      dropped.add(0, last.name());
+      p.sizes.put("dropped:" + last.name(), 0);
+    }
+    if (used > budget) {
+      p.sizes.put("budget:over", used - budget);
+    }
+    for (Item i : kept) {
+      files.add(i.name());
+      sb.append("\n## ").append(i.heading()).append("\n\n").append(i.text().strip()).append('\n');
+      p.cut(i.name().equals("graph") ? "graph" : "doc:" + i.name(), sb);
+      p.sent.put(i.name(), DocFormat.hash(i.text().strip()));
+    }
+    if (!index.isEmpty() || !dropped.isEmpty()) {
+      sb.append("\n## Mục chưa nạp (lấy bằng doc_get khi cần; doc_index cho cả AC/BR/D/T/R)\n\n").append(index);
+      if (!dropped.isEmpty()) {
+        sb.append("- Bỏ vì vượt ngân sách ").append(budgetTokens).append(" token: ").append(String.join(", ", dropped)).append('\n');
+      }
+      p.cut("index", sb);
+    }
+    tail.forEach((name, text) -> {
+      sb.append(text);
+      p.cut(name, sb);
+    });
+  }
+
+  private static String notes(List<String> notes) {
+    StringBuilder sb = new StringBuilder();
     if (!notes.isEmpty()) {
       sb.append("\n## DevMap đã làm trước phiên này\n\n");
       notes.forEach(n -> sb.append("- ").append(n).append('\n'));
     }
-    sb.append("\n## Nhiệm vụ\n\n").append(task(role, mode, t)).append('\n');
-    if (question != null && !question.isBlank()) {
-      RequestCleaner.Cleaned c = cleaner.clean(question);
-      sb.append("\n## Câu hỏi của PMO (đã làm sạch cục bộ)\n\n").append(c.summary().isBlank() ? question : c.summary()).append('\n');
-      c.constraints().forEach(x -> sb.append("- Ràng buộc: ").append(x).append('\n'));
+    return sb.toString();
+  }
+
+  /** Documents a verification never reads: Dev's own account (FR-113). */
+  private static final Set<String> FR113 = Set.of("summary.md", "trace.md");
+
+  /** A table entry → items: a document, a section ("plan.md#t"), graph, or asked (sections and ids the question names). */
+  private List<Item> resolve(String project, String id, String ref, String asked, Map<String, String> docs) {
+    if (ref.equals("graph")) {
+      String g = graphContext(project, id);
+      return g.isEmpty() ? List.of() : List.of(new Item("graph", "Graph quanh module đích (tối đa 2 tầng, chỉ chữ ký)", g));
     }
-    return new Context(system(project, role), masker.mask(sb.toString(), projects.get(project).config().secrets()).text(), files);
+    if (ref.equals("asked")) {
+      return asked(asked, docs);
+    }
+    int hash = ref.indexOf('#');
+    String name = hash < 0 ? ref : ref.substring(0, hash);
+    String content = docs.getOrDefault(name, "");
+    if (content.isBlank()) {
+      return List.of();
+    }
+    DocFormat.Section sec = hash < 0 ? null : DocFormat.section(name, content, ref.substring(hash + 1));
+    if (hash < 0 || sec == null && !DocFormat.hasRequiredSection(name, content)) {
+      return List.of(new Item(name, name, DocFormat.body(content))); // old layout (not migrated): the whole document, as before
+    }
+    return sec == null || sec.text().isBlank() ? List.of() : List.of(new Item(ref, name + " · " + sec.title(), sec.text()));
+  }
+
+  /** "sa.answer": the ids the question names (AC-2, D-1) and the sections whose title it uses ("rủi ro", "giải pháp"). */
+  private static List<Item> asked(String question, Map<String, String> docs) {
+    if (question == null || question.isBlank()) {
+      return List.of();
+    }
+    String q = DocFormat.fold(question);
+    Set<String> ids = new LinkedHashSet<>();
+    java.util.regex.Matcher m = DocFormat.REF.matcher(question.toUpperCase(java.util.Locale.ROOT));
+    while (m.find()) {
+      ids.add(m.group());
+    }
+    List<Item> out = new ArrayList<>();
+    docs.forEach((name, content) -> {
+      if (content.isBlank() || !DocFormat.hasFormat(name)) {
+        return;
+      }
+      for (DocFormat.Section s : DocFormat.sections(name, content)) {
+        String title = DocFormat.fold(s.title());
+        if (title.length() >= 4 && q.contains(title) && !s.text().isBlank()) {
+          out.add(new Item(name + "#" + s.id(), name + " · " + s.title(), s.text()));
+        }
+      }
+      for (DocFormat.Obj o : DocFormat.objects(name, content)) {
+        if (ids.contains(o.id())) {
+          out.add(new Item(o.id(), o.id() + " (" + name + ")", o.text()));
+        }
+      }
+    });
+    return out;
   }
 
   /**
@@ -131,45 +325,58 @@ class ContextBuilder {
    */
   Context buildSync(String project, String id, Role role, AgentService.Trigger trigger, List<String> notes, int sessionNo) {
     Task t = tasks.detail(project, id).task();
-    List<String> files = new ArrayList<>(List.of("spec.json"));
+    List<String> files = new ArrayList<>();
+    Parts p = new Parts();
     StringBuilder sb = new StringBuilder("# Phiên tự kích hoạt · ").append(role).append(" · ").append(id).append(" · sự kiện ")
         .append(trigger.kind()).append(" · #").append(sessionNo)
         .append("\n\nKhông có lịch sử chat, không có toàn bộ tài liệu ticket: chỉ phần thay đổi dưới đây. Cần thêm thì dùng ")
         .append("get_ticket_docs / get_snippet cho đúng đoạn cần, tối đa 2–3 tầng.\n")
         .append("Ticket: ").append(t.type()).append(", trạng thái `").append(t.status().code()).append("`, repo ").append(t.repos())
         .append(", branch `").append(t.branch()).append("`.\n");
-    sb.append("\n## spec.json\n\n").append(clipDoc(doc(project, id, "spec.json"), 2000)).append('\n');
-    String summary = doc(project, id, "summary.md");
-    if (!summary.isBlank()) {
-      files.add("summary.md");
-      sb.append("\n## summary.md (tóm tắt, đã cập nhật sau mỗi lần đồng bộ)\n\n").append(clipDoc(summary, 3000)).append('\n');
+    p.cut("ticket", sb);
+    Map<String, String> docs = new LinkedHashMap<>();
+    for (String name : List.of("spec.json", "summary.md", "analysis.md", "plan.md", "verify.md", "changes.md")) {
+      docs.put(name, raw(project, id, name));
     }
-    sb.append("\n## Thay đổi cần xử lý\n\n")
-        .append(trigger.change() == null || trigger.change().isBlank() ? "(không có)" : trigger.change())
-        .append('\n');
-    StringBuilder refs = new StringBuilder();
-    for (String ref : trigger.refs()) {
-      String section = section(project, id, ref);
-      if (!section.isBlank()) {
-        refs.append("\n### ").append(ref).append("\n\n").append(section).append('\n');
-        files.add(ref);
+    List<Item> items = new ArrayList<>();
+    for (String ref : projects.get(project).config().docs().load("sync")) {
+      switch (ref) {
+        case "change" -> { } // always sent, in the tail
+        case "refs" -> {
+          for (String r : trigger.refs()) {
+            String section = section(project, id, r);
+            if (!section.isBlank()) {
+              items.add(new Item(r, "Đoạn tài liệu liên quan · " + r, section));
+            }
+          }
+        }
+        case "location" -> {
+          String code = locationContext(project, trigger.location());
+          if (!code.isBlank()) {
+            items.add(new Item("graph", "Chữ ký code liên quan (theo location, 1 tầng)", code));
+          }
+        }
+        default -> items.addAll(resolve(project, id, ref, "", docs));
       }
     }
-    if (!refs.isEmpty()) {
-      sb.append("\n## Đoạn tài liệu liên quan (theo refs)\n").append(refs);
-    }
-    String code = locationContext(project, trigger.location());
-    if (!code.isBlank()) {
-      files.add("graph");
-      sb.append("\n## Chữ ký code liên quan (theo location, 1 tầng)\n\n").append(code);
-    }
-    if (!notes.isEmpty()) {
-      sb.append("\n## DevMap đã làm trước phiên này\n\n");
-      notes.forEach(n -> sb.append("- ").append(n).append('\n'));
-    }
-    sb.append("\n## Nhiệm vụ\n\n").append(trigger.task()).append(" Luôn ghi summary.md cuối phiên (đọc bản hiện tại bằng get_ticket_docs, "
-        + "chỉ sửa phần của mình).\n");
-    return new Context(system(project, role), masker.mask(sb.toString(), projects.get(project).config().secrets()).text(), files);
+    Map<String, String> tail = new LinkedHashMap<>();
+    tail.put("change", "\n## Thay đổi cần xử lý\n\n" + (trigger.change() == null || trigger.change().isBlank() ? "(không có)"
+        : trigger.change()) + "\n");
+    tail.put("notes", notes(notes));
+    tail.put("task", "\n## Nhiệm vụ\n\n" + trigger.task() + " Luôn ghi summary.md cuối phiên (chỉ sửa mục của mình: "
+        + "write_ticket_doc với section).\n" + plugins.stepLine(role, Mode.SYNC, t.status()) + "\n");
+    emit(sb, items, "", tail, projects.get(project).config().docs().budget("sync"), files, p);
+    return context(project, role, sb, files, p, "sync." + trigger.kind());
+  }
+
+  private Context context(String project, Role role, StringBuilder sb, List<String> files, Parts p, String step) {
+    Parts sys = new Parts();
+    String system = system(project, role, sys);
+    Map<String, Integer> parts = new LinkedHashMap<>(sys.sizes);
+    parts.putAll(p.sizes);
+    p.sent.putAll(sys.sent);
+    return new Context(system, masker.mask(sb.toString(), projects.get(project).config().secrets()).text(), files,
+        parts, p.sent, step);
   }
 
   /** "analysis.md#AC-2": the heading or line naming AC-2 and what follows it up to the next heading of that level (max 40 lines). */
@@ -228,20 +435,17 @@ class ContextBuilder {
     }
   }
 
-  private static String clipDoc(String text, int max) {
-    return text.length() <= max ? text : text.substring(0, max) + "\n…(còn tiếp: get_ticket_docs)";
-  }
-
   private static String task(Role role, Mode mode, Task t) {
     if (mode == Mode.VERIFY) {
       return "KIỂM CHỨNG: Dev báo xong. Đối chiếu AC với diff ở mọi repo, ghi verify.md, rồi set_status wait_confirm hoặc implement.";
     }
     if (role == Role.DEV && t.status() != TaskStatus.READY && t.status() != TaskStatus.IMPLEMENT) {
       return "PMO CHƯA CHỐT giải pháp: chỉ trả lời câu hỏi và ghi phát hiện/đề xuất bằng write_proposal (FR-73). Không sửa code, "
-          + "không commit: DevMap từ chối mọi thao tác sửa code trước khi chốt.";
+          + "không chạy gate: DevMap từ chối mọi thao tác sửa code trước khi chốt.";
     }
     if (role == Role.DEV) {
-      return "TRIỂN KHAI theo plan.md đã chốt, test từ AC, quality gate, commit, rồi set_status verify. Phát hiện bug hay cần đổi giải "
+      return "TRIỂN KHAI theo plan.md đã chốt, test từ AC, quality gate, rồi set_status verify (không commit: "
+          + "DevMap chỉ commit một lần khi PMO xác nhận push). Phát hiện bug hay cần đổi giải "
           + "pháp thì ghi write_proposal (SA tự cập nhật tài liệu), không tự đổi phạm vi.";
     }
     String what = switch (t.status()) {
@@ -290,6 +494,11 @@ class ContextBuilder {
   }
 
   private String doc(String project, String id, String name) {
+    return DocFormat.body(raw(project, id, name));
+  }
+
+  /** The stored document, front matter included; "" when absent. */
+  private String raw(String project, String id, String name) {
     try {
       return tasks.readDoc(project, id, name).content();
     } catch (NoSuchElementException e) {

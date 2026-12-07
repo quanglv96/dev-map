@@ -6,7 +6,7 @@ import java.util.List;
 public final class TaskDocs {
 
   public static final List<String> ALL = List.of("task.md", "spec.json", "analysis.md", "plan.md", "summary.md",
-      "history.md", "changes.md", "tests.md", "verify.md", "trace.md");
+      "history.md", "changes.md", "tests.md", "verify.md", "trace.md", "api-tests.md");
 
   /** Every save creates a new version with a viewable diff (FR-09). */
   public static final List<String> VERSIONED = List.of("analysis.md", "plan.md");

@@ -15,6 +15,7 @@ import com.devmap.secret.SecretMasker;
 import com.devmap.sync.DataRepo.Change;
 import com.devmap.sync.SyncService.State;
 import com.devmap.sync.SyncService.Status;
+import com.devmap.ticket.DocFormat;
 import com.devmap.ticket.RequestCleaner;
 import com.devmap.ticket.TaskRepository;
 import com.devmap.ticket.TaskService;
@@ -129,7 +130,7 @@ class SyncServiceTest {
 
     Machine b = machineB();
     assertThat(b.projects.list()).extracting(Project::name).containsExactly("shop");
-    assertThat(b.tasks.readDoc("shop", id, "analysis.md").content()).isEqualTo("# Phân tích của A\n");
+    assertThat(DocFormat.body(b.tasks.readDoc("shop", id, "analysis.md").content())).isEqualTo("# Phân tích của A\n");
     String config = b.file("config.yml");
     assertThat(config).contains("remote: https://github.com/acme/order-service.git")
         .doesNotContain(tmp.toString().replace('\\', '/')).doesNotContainPattern("(?m)^  path:");
@@ -138,7 +139,7 @@ class SyncServiceTest {
     b.tasks.writeDoc("shop", id, "analysis.md", "# Phân tích sửa trên B\n", Actor.SA);
     assertThat(b.sync.syncNow("shop").state()).isEqualTo(State.SYNCED);
     a.sync.syncNow("shop");
-    assertThat(a.tasks.readDoc("shop", id, "analysis.md").content()).isEqualTo("# Phân tích sửa trên B\n");
+    assertThat(DocFormat.body(a.tasks.readDoc("shop", id, "analysis.md").content())).isEqualTo("# Phân tích sửa trên B\n");
     assertThat(a.events).anySatisfy(e -> assertThat(((SyncService.SyncChanged) e).pulled()).isTrue());
   }
 
@@ -170,7 +171,8 @@ class SyncServiceTest {
     pushNestedProject(false);
     Machine b = machineB();
     assertThat(b.tasks.list("shop")).hasSize(1);
-    assertThat(b.tasks.readDoc("shop", b.tasks.list("shop").get(0).id(), "analysis.md").content()).isEqualTo("# Phân tích của A\n");
+    assertThat(DocFormat.body(b.tasks.readDoc("shop", b.tasks.list("shop").get(0).id(), "analysis.md").content()))
+        .isEqualTo("# Phân tích của A\n");
     assertThat(b.data.resolve("shop/shop")).doesNotExist();
 
     assertThat(b.sync.syncNow("shop").state()).isEqualTo(State.SYNCED);
@@ -357,15 +359,15 @@ class SyncServiceTest {
 
     String folder = "tasks/" + folder(b).getFileName();
     assertThat(sb.state()).isEqualTo(State.CONFLICT);
-    assertThat(b.file(folder + "/analysis.md")).isEqualTo("# Bản của A\n");
-    assertThat(b.file(folder + "/analysis.conflict-machineB.md")).isEqualTo("# Bản của B\n");
+    assertThat(DocFormat.body(b.file(folder + "/analysis.md"))).isEqualTo("# Bản của A\n");
+    assertThat(DocFormat.body(b.file(folder + "/analysis.conflict-machineB.md"))).isEqualTo("# Bản của B\n");
     assertThat(b.sync.conflicts("shop")).anySatisfy(c -> {
       assertThat(c.ticket()).isEqualTo("NYX-231");
       assertThat(c.file()).isEqualTo(folder + "/analysis.md");
-      assertThat(c.current()).isEqualTo("# Bản của A\n");
-      assertThat(c.other()).isEqualTo("# Bản của B\n");
+      assertThat(DocFormat.body(c.current())).isEqualTo("# Bản của A\n");
+      assertThat(DocFormat.body(c.other())).isEqualTo("# Bản của B\n");
     });
-    assertThat(b.tasks.readDoc("shop", id, "analysis.md").content()).isEqualTo("# Bản của A\n");
+    assertThat(DocFormat.body(b.tasks.readDoc("shop", id, "analysis.md").content())).isEqualTo("# Bản của A\n");
 
     a.sync.syncNow("shop");
     assertThat(a.sync.conflicts("shop")).as("the other machine sees the conflict too").isNotEmpty();

@@ -1,6 +1,7 @@
 package com.devmap.cli;
 
 import com.devmap.agent.ClaudeCodeProvider;
+import com.devmap.agent.JavaLsp;
 import com.devmap.config.Project;
 import com.devmap.config.ProjectService;
 import java.io.BufferedReader;
@@ -24,6 +25,9 @@ class DoctorCommand implements Callable<Integer> {
     report(git != null, true, git != null ? git : "không tìm thấy git trên PATH");
     String claude = firstLine(ClaudeCodeProvider.defaultCommand(), "--version");
     report(claude != null, false, claude != null ? "Claude Code " + claude : "không tìm thấy Claude Code (cần cho agent SA/Dev)");
+    String jdtls = JavaLsp.installed();
+    report(jdtls != null, false, jdtls != null ? "jdtls " + jdtls + " (plugin lsp-java)"
+        : "không tìm thấy jdtls trên PATH (plugin lsp-java không chạy; cấu hình devmap.lsp.java.command nếu cài chỗ khác)");
 
     ProjectService projects = Core.get(ProjectService.class);
     for (Project p : projects.list()) {

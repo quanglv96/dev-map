@@ -39,8 +39,10 @@ final class AgentSession {
   volatile String stop;
   /** Ticket documents the agent wrote in this session. */
   final Set<String> written = ConcurrentHashMap.newKeySet();
-  /** Code files Dev wrote, edited or deleted in this session, per repo (worktree-relative, forward slashes). */
-  final Map<String, Set<String>> edited = new ConcurrentHashMap<>();
+  /** FR-131: estimated tokens of tool results per "tool:name", for the token log. */
+  final Map<String, Integer> toolTokens = new ConcurrentHashMap<>();
+  /** FR-147: item or id → hash of what the session already holds (prompt or doc_get); unchanged ones are not sent again. */
+  final Map<String, String> sent = new ConcurrentHashMap<>();
 
   AgentSession(String token, String project, String taskId, Role role, Mode mode, int messageId, Path workDir, Path log) {
     this(token, project, taskId, role, mode, messageId, workDir, log, null);

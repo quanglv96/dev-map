@@ -27,7 +27,7 @@ class ClaudeCodeProviderTest {
         + "\"resetsAt\":1761900000,\"rateLimitType\":\"five_hour\"}}", events::add)).isNull();
     Result r = ClaudeCodeProvider.parseLine("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"pong\","
         + "\"total_cost_usd\":0.0057,\"usage\":{\"input_tokens\":2,\"cache_creation_input_tokens\":702,\"cache_read_input_tokens\":10,"
-        + "\"output_tokens\":4}}", events::add);
+        + "\"output_tokens\":4},\"num_turns\":7,\"modelUsage\":{\"claude-opus-5-5\":{}}}", events::add);
     assertThat(events).extracting(Event::kind, Event::text)
         .containsExactly(org.assertj.core.groups.Tuple.tuple("text", "Đang xem"),
             org.assertj.core.groups.Tuple.tuple("tool", "search_graph {\"query\":\"Order\"}"),
@@ -36,6 +36,8 @@ class ClaudeCodeProviderTest {
     assertThat(r.ok()).isTrue();
     assertThat(r.text()).isEqualTo("pong");
     assertThat(r.usage()).isEqualTo(new AgentProvider.Usage(2, 4, 10, 702, 0.0057));
+    assertThat(r.turns()).isEqualTo(7);
+    assertThat(r.model()).isEqualTo("claude-opus-5-5");
     assertThat(ClaudeCodeProvider.parseLine("{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true}", e -> { }).ok())
         .isFalse();
   }
@@ -58,9 +60,9 @@ class ClaudeCodeProviderTest {
     Path exe = Files.createFile(nativeDir.resolve("claude.exe"));
     Path cmd = Files.createFile(npmDir.resolve("claude.cmd"));
     String sep = File.pathSeparator;
-    assertThat(ClaudeCodeProvider.findOnPath(empty + sep + nativeDir + sep + npmDir)).isEqualTo(exe.toString());
-    assertThat(ClaudeCodeProvider.findOnPath(empty + sep + npmDir + sep + nativeDir)).isEqualTo(cmd.toString());
-    assertThat(ClaudeCodeProvider.findOnPath(empty.toString())).isEqualTo("claude");
-    assertThat(ClaudeCodeProvider.findOnPath(null)).isEqualTo("claude");
+    assertThat(ClaudeCodeProvider.findOnPath(empty + sep + nativeDir + sep + npmDir, "claude")).isEqualTo(exe.toString());
+    assertThat(ClaudeCodeProvider.findOnPath(empty + sep + npmDir + sep + nativeDir, "claude")).isEqualTo(cmd.toString());
+    assertThat(ClaudeCodeProvider.findOnPath(empty.toString(), "claude")).isEqualTo("claude");
+    assertThat(ClaudeCodeProvider.findOnPath(null, "claude")).isEqualTo("claude");
   }
 }

@@ -47,13 +47,13 @@ public class ClaudeCodeProvider implements AgentProvider {
   /** The Claude Code command of this machine; `devmap doctor` checks this same one. */
   public static String defaultCommand() {
     boolean windows = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win");
-    return windows ? findOnPath(System.getenv("Path")) : "claude";
+    return windows ? findOnPath(System.getenv("Path"), "claude") : "claude";
   }
 
-  /** The native installer gives claude.exe, npm gives claude.cmd, and CreateProcess only guesses .exe: look for both on PATH. */
-  static String findOnPath(String path) {
+  /** The native installer gives claude.exe, npm gives claude.cmd, and CreateProcess only guesses .exe: look for all on PATH. */
+  static String findOnPath(String path, String base) {
     for (String dir : (path == null ? "" : path).split(File.pathSeparator)) {
-      for (String name : List.of("claude.exe", "claude.cmd", "claude.bat")) {
+      for (String name : List.of(base + ".exe", base + ".cmd", base + ".bat")) {
         try {
           Path file = Path.of(dir.strip(), name);
           if (!dir.isBlank() && Files.isRegularFile(file)) {
@@ -64,7 +64,7 @@ public class ClaudeCodeProvider implements AgentProvider {
         }
       }
     }
-    return "claude";
+    return base;
   }
 
   List<String> argv(Path workDir) {
@@ -88,10 +88,12 @@ public class ClaudeCodeProvider implements AgentProvider {
   public Result run(Call call, Consumer<Event> sink) {
     Path dir = call.workDir();
     try {
-      ObjectNode server = JSON.createObjectNode().put("type", "http").put("url", call.mcpUrl());
-      server.putObject("headers").put("X-DevMap-Session", call.sessionToken());
       ObjectNode cfg = JSON.createObjectNode();
-      cfg.putObject("mcpServers").set("devmap", server);
+      ObjectNode servers = cfg.putObject("mcpServers");
+      if (call.mcpUrl() != null) { // null: a text-only call (FR-143 migration), no tools at all
+        ObjectNode server = servers.putObject("devmap").put("type", "http").put("url", call.mcpUrl());
+        server.putObject("headers").put("X-DevMap-Session", call.sessionToken());
+      }
       Files.writeString(dir.resolve("mcp.json"), cfg.toString());
       Files.writeString(dir.resolve("system.md"), call.systemPrompt());
       ProcessBuilder pb = new ProcessBuilder(argv(dir,
@@ -159,7 +161,9 @@ public class ClaudeCodeProvider implements AgentProvider {
             u.path("cache_read_input_tokens").asLong(), u.path("cache_creation_input_tokens").asLong(),
             n.path("total_cost_usd").asDouble());
         boolean error = n.path("is_error").asBoolean() || !n.path("subtype").asText("success").equals("success");
-        return new Result(!error, n.path("result").asText(error ? n.path("subtype").asText() : ""), usage);
+        String model = String.join(",", (Iterable<String>) () -> n.path("modelUsage").fieldNames());
+        return new Result(!error, n.path("result").asText(error ? n.path("subtype").asText() : ""), usage, model,
+            n.path("num_turns").asInt());
       }
       // subscription quota (status, rateLimitType, resetsAt, utilization), passed on as JSON for the token/quota box
       case "rate_limit_event" -> sink.accept(new Event("quota", n.path("rate_limit_info").toString()));

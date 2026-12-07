@@ -130,6 +130,7 @@ Chạy toàn bộ: `./mvnw verify` (JUnit 5 + Checkstyle + ESLint). Dự án m�
 | --- | --- |
 | `RuleServiceTest.serviceRulesInheritProjectDefault` | FR-29: preset theo loại service ← mặc định dự án ← rule service; file chỉ lưu phần khác; khôi phục kế thừa; mẫu commit |
 | `RuleServiceTest.protectedBranchesAlwaysIncludeBaseBranches` | FR-30: nhánh nền luôn được bảo vệ; mẫu `release/*`; mẫu commit thiếu `{code}` bị từ chối |
+| `RuleServiceTest.brokenWrapperFallsBackToInstalledTool` | FR-31: wrapper hỏng (thiếu `gradle-wrapper.jar`) → chạy lại bằng `gradle`/`mvn` cài sẵn; máy không có thì báo file wrapper cần sửa; Windows gọi `.\gradlew` tường minh |
 | `RuleServiceTest.scopeSortsChangedFiles` | FR-32: phân loại file cấm sửa, DB schema, dependency theo service |
 | `RuleServiceTest.globs` | glob của rule (`**`, `*`, tên file, thư mục) |
 | `RuleServiceTest.layerCheckFindsControllerCallingRepository` | AIR-12/AC-10: `OrderReportController → OrderRepository` của repo mẫu; payment-service sạch |
@@ -335,7 +336,7 @@ Agent giả (`FakeAgent`) đi qua MCP thật, repo git thật của `samples/sho
 **K-12 (Claude Code thật trên `samples/shop`)** — chưa chạy
 
 - [ ] Ticket FEAT order-service: SA phân tích qua room, PMO chốt, Dev triển khai. Trong lúc Dev chạy, gõ "dùng lại hàm format tiền có sẵn": SA bổ sung plan.md, thẻ diff hiện, Dev nhận phần bổ sung.
-- [ ] Gõ "hoàn tiền tối đa 50%": Dev dừng trong 60 giây, có commit `WIP(<mã>)` cục bộ, ticket qua Phân tích → "Chờ PMO chốt · chốt lại"; plan.md có "Ảnh hưởng tới code đang làm"; chốt → Triển khai, Dev làm tiếp từ commit WIP.
+- [ ] Gõ "hoàn tiền tối đa 50%": Dev dừng trong 60 giây, code giữ nguyên chưa commit (không có commit mới), ticket qua Phân tích → "Chờ PMO chốt · chốt lại"; plan.md có "Ảnh hưởng tới code đang làm"; chốt → Triển khai, Dev làm tiếp từ code đó.
 - [ ] Ghi token vào/ra của từng phiên tự kích hoạt (history.md, hộp token "Đồng bộ tự động") để tính trung bình một lần đồng bộ.
 - [ ] Bấm Hoàn tác trên thẻ cập nhật; bấm "Tạm dừng đồng bộ", để Dev ghi một đề xuất, bật lại: sự kiện chạy.
 - [ ] Folder dữ liệu thật có ticket `in_dev`/`sa_verify`: khởi động DevMap, trạng thái hiện đúng, history.md có dòng migration.
@@ -381,7 +382,7 @@ Bước 1: máy trạng thái, mức rủi ro, bất biến, migration. Agent gi
 - [ ] Ticket MAINT sửa chữ ở order-service: SA gọi `set_risk LIGHT`, ticket đi thẳng Sẵn sàng, không có bước chốt.
 - [ ] Ticket có plan nhắc file `db/migration/…sql`: SA đề xuất LIGHT, history.md ghi "không hạ xuống LIGHT".
 - [ ] Chờ duyệt kết quả, bấm "Không đồng ý" với "bấm hoàn tiền lỗi 500": Dev tự chạy với góp ý; bấm "Đổi" → Dev dừng, SA chạy.
-- [ ] Đang triển khai bấm Tạm dừng: có commit `WIP(<mã>)`; merge một commit vào nhánh `test`; Tiếp tục: Dev chạy trên code đã pull.
+- [ ] Đang triển khai bấm Tạm dừng: không có commit mới, code vẫn chưa commit; merge một commit vào nhánh `test`; Tiếp tục: Dev chạy trên code đã pull, code chưa commit vẫn còn.
 - [x] Folder dữ liệu cũ (trước CR-04): khởi động DevMap, mỗi ticket có `task.md.bak`, `risk_level`, dòng "Migration luồng CR-04" (16/11/2026, `D:/san-23325/data-devmap`, 15 ticket; FEAT-006 và các ticket Done được sửa thêm `approval_round: 1`).
 - [ ] Tắt Docker rồi để Dev chạy gate có test Testcontainers: cờ "Môi trường test không chạy", bấm "Bỏ qua bước này", verify.md có mục "Bước đã bỏ qua".
 - [ ] Ngắt mạng lúc agent đang chạy: hai lần tự thử lại (1 và 5 phút) rồi mới có thẻ "Agent lỗi".
@@ -392,3 +393,105 @@ Bước 1: máy trạng thái, mức rủi ro, bất biến, migration. Agent gi
 - [ ] Ticket DEEP trên dự án Java có PIT: `room.mutation_command: mvn -q org.pitest:pitest-maven:mutationCoverage`, điểm thấp thì về Dev.
 - [ ] Ticket hai repo, một repo chưa có quyền push: "Đồng ý push" báo lỗi repo đó, ticket vẫn chờ duyệt; cấp quyền rồi bấm lại chỉ push repo còn lại.
 
+
+## Plugin cho agent (D-89)
+Tự động: `AgentPluginsTest` (bước chỉ dùng plugin được cấp, system prompt chỉ chứa plugin được cấp, tên sai bị từ chối), `JavaLspTest` (client LSP với server giả: khung Content-Length, trả lời theo id, trả lời `workspace/configuration`, chờ `ServiceReady`, diagnostics; định dạng vị trí trong/ngoài repo).
+
+Thủ công:
+- [ ] Cài jdtls (Java 21+) vào PATH, `devmap doctor` báo `[OK] jdtls …`; không có jdtls thì `[WARN]`.
+- [x] JDT.LS thật (2026-11-26, jdtls 1.60.0 trên Java 21, Windows, bản sao `samples/shop/order-service`): `java_definition PaymentClient` (OrderService:18) → `PaymentClient.java:10` sau 23 giây (khởi động + nạp project); `java_references` → 3 chỗ ở OrderService (import, field, constructor); `java_diagnostics` sạch → "không có lỗi biên dịch", thêm `int broken = "text";` → `LỖI …OrderService.java:25: Type mismatch`. Bản snapshot jdtls mới nhất cần Java 25, không chạy trên Java 21.
+- [ ] Ticket Java ở order-service, Dev triển khai: log phiên có `java_diagnostics` sau khi sửa file, `java_references PaymentClient` trả các dòng ở OrderService; lần đầu chờ JDT.LS nạp project ≤ 3 phút.
+- [ ] `-Ddevmap.agent.plugins.dev=engineering,senior-partner`: log phiên Dev không có mục `Plugin \`code-review\``, công cụ `java_*` không có trong danh sách tools, gọi thẳng bị từ chối.
+- [ ] SA kiểm chứng: verify.md liệt kê lỗi theo `repo:file:dòng` kèm lý do, không có nitpick; không lỗi thì có câu "Không có lỗi tín hiệu cao".
+
+
+## Tuỳ chọn khi tạo ticket, hàng đợi không dừng (D-90)
+Tự động: `TaskServiceTest.createOptionsAreKept` (branch thẳng nhánh nền, mức PMO đặt giữ trước SA và luật cứng, PMO tự test bỏ `integration_test`, ghi history), `AgentServiceTest.readyTicketStartsDevUnlessPmoStartsByHand` (vào Sẵn sàng thì Dev tự chạy, ticket bỏ tick thì chờ; prompt Dev có yêu cầu `api-tests.md`), `AgentServiceTest.queueRunsMaintTicketsInPmoOrder` (hàng đợi PMO bấm vẫn lấy ticket bỏ tick tự chạy).
+
+Thủ công:
+- [ ] Tạo ticket với "PMO tự test" + "Bộ test API curl": verify.md có "Hướng dẫn PMO tự test"; `api-tests.md` có lệnh curl theo AC, không có token thật; Postman Import → Raw text nhận được.
+- [ ] Tạo ticket "Code thẳng trên nhánh nền": cột phải hiện đã chọn đẩy thẳng, triển khai không tạo branch ticket.
+- [ ] Hai ticket Sẵn sàng, ticket đầu có repo còn file chưa commit: ticket đầu được bỏ qua, ticket sau vẫn được Dev triển khai.
+
+## Code trên nhánh hiện tại, một commit khi PMO chốt (D-91)
+
+| Test | Kiểm |
+| --- | --- |
+| `TicketGitServiceTest.ticketFromWorktreeToConfirmedPush` | Dev gọi `commit` bị từ chối; gate đạt trên code chưa commit (HEAD không đổi); sửa file sau gate → không sang Kiểm chứng được; Done không được khi chưa push; Xác nhận push tạo đúng một commit `NYX-7: Hoàn tiền` (có cả pom.xml PMO đã duyệt) rồi push |
+| `TicketGitServiceTest.directModePushesToTheBaseBranch` | "Không tạo branch" trên repo đang ở `main`: một commit, push vào `main` |
+| `TicketGitServiceTest.directModeCodesOnTheCheckedOutBranch` | Repo đang ở `hotfix/local`: DevMap không checkout, lần pull sau giữ code chưa commit (stash rồi áp lại, không sót stash), push một commit vào `hotfix/local` |
+| `TicketGitServiceTest.pushOnlyTheVerifiedCommit` | Code đổi sau gate (commit tay) → không push |
+| `AgentServiceTest.queueRunsMaintTicketsInPmoOrder` | Hai ticket một repo: ticket chờ push được cất code (`refs/devmap/parked`), cả hai vẫn "gate đạt", không ticket nào có commit |
+| `RoomFlowTest.devThatDoesNotStopIsCancelledAndItsWorkCommitted`, `pauseWhileImplementingKeepsWipAndResumePullsBase`, `cancelThenRestoreKeepsEverything`, `caseA2StopsDevCommitsWipAndReapproves` | Dừng an toàn / tạm dừng / huỷ / thay đổi giữa chừng: không commit, code giữ nguyên qua lần pull nhánh nền |
+
+Kiểm tay:
+- [ ] Ticket A chờ push (code chưa commit), ticket B cùng repo bắt đầu triển khai: `git stash list` trống, `git for-each-ref refs/devmap/parked` có nhánh của A; Xác nhận push A → `git log -1 <branch A>` là commit của A, ref parked biến mất, repo vẫn ở nhánh B.
+
+## Trang đọc tài liệu của ticket
+
+| Test | Kiểm |
+| --- | --- |
+| `WebTest` (đăng nhập) | `/<dự án>/docs/<ticket>` chuyển tới `docs.html` khi có cookie, 401 khi không |
+| `src/test/js/docstats.test.js` | Số hoạt động và token theo vai trò, lần agent lỗi, thời gian ở từng trạng thái từ history.md; đếm bước đạt/không đạt trong tests.md |
+
+Kiểm tay:
+- [ ] Bấm tab "Tài liệu ↗" trong room: chỉ mở trang đọc ở tab mới (mục Tổng quan), room vẫn ở tab đang xem, không hiện danh sách tài liệu. Nav trái có 4 mục gộp: Tổng quan (Yêu cầu ở đầu, số liệu, Tóm tắt, Spec, code + "Hàm đã sửa"), Phân tích, Kế hoạch & kiểm chứng (plan.md rồi verify.md), Nhật ký & thay đổi (history.md rồi changes.md); sau đó các tài liệu khác (tests, evidence…) theo tên. Bấm một mục: bên phải hiện mọi tài liệu của mục, mục lục (tên tài liệu và h1–h3) mở dưới tên trong nav; bấm mục lục thì cuộn tới. Link "Xem verify.md" trên thẻ quyết định mở mục Kế hoạch & kiểm chứng, cuộn tới verify.md. Sửa plan.md ở đầu tài liệu trong trang đọc, lưu xong so sánh v1 ↔ v2 ra diff. Nút Back/Forward chuyển giữa các mục đã xem. Hàm đã sửa: kiểm tự động `src/test/js/docstats.test.js`.
+- [ ] Ticket đã có Dev: thẻ commit/file khớp tab Code; AC có bằng chứng khớp thẻ ở cột phải.
+- [ ] Trang đọc đang mở, agent trả lời xong hoặc PMO sửa plan.md ở trang đọc khác: trang đọc tự hiện nội dung mới trong khoảng 1 giây, giữ vị trí cuộn và tài liệu đang chọn ở nav; tắt `devmap` → hiện "Mất kết nối", bật lại → tự tải lại. Đang mở ô sửa thì không tự tải lại, hủy hoặc lưu xong mới tải.
+- [ ] Đổi ngôn ngữ sang English, nhãn đổi theo; "In / PDF" ẩn thanh trên.
+
+## PROMPT_OPTIMIZE bước 1: đo token (FR-131 → FR-133, AC-73)
+
+| Test | Kiểm |
+| --- | --- |
+| `TokenLogTest.estimateCountsVietnameseHeavierThanAscii` | Cách ước tính token |
+| `TokenLogTest.reportGroupsAndRanks` | Tổng theo ticket, bước, vai, model; top thành phần; tỷ lệ trúng cache; quy theo giá; lọc `--ticket`, `--since` |
+| `AgentServiceTest.threeQuestionsAreThreeFreshSessions` | Mỗi lần gọi một dòng `tokens.jsonl` có ticket, vai, bước, thành phần (system, tài liệu, nhiệm vụ, câu PMO, kết quả công cụ); không chứa nội dung hay bí mật |
+| `ClaudeCodeProviderTest.parsesStreamJson` | Đọc `num_turns` và model từ dòng `result` |
+| `TaskServiceTest.pmoForcesStatusWithReason` | D-92: PMO đổi tay sang trạng thái bất kỳ (Huỷ → Phân tích, Phân tích → Done, vào Tạm dừng rồi Tiếp tục đúng chỗ) |
+
+Kiểm tay:
+- [ ] Hỏi SA một câu trên dự án thật: `devmap tokens report <dự án> --ticket <mã>` có một lần gọi, model đúng, số lượt > 0; trang Cấu hình → mục Token hiện cùng số.
+- [ ] AC-73 (phần baseline): chạy 5 ticket mẫu theo TOKEN_BASELINE.md mục 4, điền bảng.
+
+## PROMPT_OPTIMIZE bước 2: định dạng tài liệu, index, lint, migration (FR-134 → FR-143, AC-78, AC-79)
+
+| Test | Kiểm |
+| --- | --- |
+| `DocLintTest.frontMatterIsCanonicalAndIdempotent` | FR-134: front matter chuẩn, ghi lại không đổi; history.md, file trống không bị thêm |
+| `DocLintTest.sectionsAndObjectsParse` | Tách mục theo `{#mã}` hoặc theo tên; đối tượng chỉ tính ở file gốc; mục index.json có hash, token, tóm tắt một dòng (FR-141) |
+| `DocLintTest.cleanDocumentsPass` | Tài liệu đúng định dạng: lint không có gì |
+| `DocLintTest.catchesWhatAc78Lists` | **AC-78**: thiếu mục, mã được nhắc mà không tồn tại, nội dung trùng giữa analysis.md và plan.md, vượt giới hạn độ dài |
+| `DocLintTest.catchesOrderDuplicatesOutsideHomeSecretsAndOldFormat` | Sai thứ tự, mã trùng, định nghĩa ngoài file gốc, bí mật chưa che, file cũ chỉ một cảnh báo FORMAT |
+| `DocLintTest.limitsComeFromConfig` | `docs.limits` thay giới hạn mặc định |
+| `AgentServiceTest.migrationConvertsBacksUpAndLints` | **AC-79**: model rẻ, không có MCP; bản sao lưu `backup/format1/`; kết quả sai định dạng thì giữ bản cũ và báo cần PMO xem lại; chạy lại không gọi model; lint không còn lỗi |
+| `AgentServiceTest.threeQuestionsAreThreeFreshSessions` | `write_ticket_doc` trả kết quả lint; prompt agent không có front matter |
+
+Kiểm tay:
+- [ ] `devmap docs lint <dự án>` trên dự án có ticket cũ: mỗi tài liệu cũ chỉ một cảnh báo FORMAT. `devmap docs migrate <dự án>` chuyển xong; chạy lại lint thì không còn lỗi; ticket bị báo "CẦN PMO XEM LẠI" có lý do.
+- [ ] Mở tab Tài liệu của ticket đã chuyển: không thấy `---`/`format: 2` hay `{#mã}`; nội dung đủ như bản cũ (so với `backup/format1/`).
+
+## PROMPT_OPTIMIZE bước 3: bộ dựng ngữ cảnh (FR-144 → FR-147, AC-76, AC-77)
+
+| Test | Kiểm |
+| --- | --- |
+| `AgentServiceTest.contextFollowsTheStepTableAndTheBudget` | FR-144: bước `sa.answer` nạp summary.md và đúng mục/mã câu hỏi nhắc tới, không nạp nguyên tài liệu. FR-145: `doc_index`, `doc_get`, token ghi ở `tool:doc_get`. FR-147: không gửi lại thứ đã có. **AC-77**: prompt không có history.md; `get_ticket_docs` từ chối history.md. **AC-76**: ngân sách hẹp thì bỏ cả mục, prompt và nhật ký token ghi tên mục bỏ, prompt không vượt ngân sách. Ghi một mục bằng `section` |
+| `DocLintTest.replaceSectionKeepsTheRest` | Ghi một mục giữ nguyên các mục khác; mục chưa có được chèn đúng thứ tự |
+| `AgentServiceTest.saVerificationCatchesScopeCreepAndChangedSignature` | Tài liệu bố cục cũ vẫn được nạp nguyên file |
+| `AgentServiceTest.verificationSkippedWhileSaWasBusyStartsAfterThatSession` | Dev bàn giao lúc SA bận: phiên SA kết thúc thì SA kiểm chứng |
+
+Kiểm tay:
+- [ ] `devmap prompt <dự án> <ticket>` ở từng trạng thái: phần "Mục chưa nạp" liệt kê đúng các mục không nạp; không có `history.md`.
+- [ ] Lấy `logs/tokens.jsonl` của 5 ticket mẫu chạy lại: không dòng nào có `budget:over`; dòng có `dropped:` thì prompt trong nhật ký phiên có "Bỏ vì vượt ngân sách".
+
+## PROMPT_OPTIMIZE bước 4: cache, kết quả công cụ, đầu ra, model (FR-148 → FR-153, AC-75, AC-80)
+
+| Test | Kiểm |
+| --- | --- |
+| `ToolOutputTest.twoHundredLinesWithTwoFailuresGiveOnlyTheTwoFailures` | **AC-80**: log 200 dòng có 2 test fail → bản rút gọn chỉ có dòng tổng và 2 test fail (10 dòng stack đầu), không có log khác |
+| `ToolOutputTest.otherOutputKeepsHeadAndTail` | Log khác: 100 dòng đầu, 100 dòng cuối, "đã lược N dòng" |
+| `AgentServiceTest.staticPromptLessonsAndModelRouting` | FR-148: hai ticket cùng một system prompt. FR-149: thêm bài học → nhật ký ghi `static-changed:system:lessons`, lần sau không ghi. FR-150: bài học trùng không thêm; quá giới hạn thì bài cũ chỉ vào prompt khi thẻ khớp yêu cầu. FR-153: phiên DEV_PROPOSAL chạy `sonnet`, phân tích chạy model mặc định |
+
+Kiểm tay:
+- [ ] Chạy gate có test fail ở repo mẫu: tests.md và câu trả lời của `run_quality_gate` chỉ có test fail; file `evidence/…-gate.md` có log đầy đủ (AC-80).
+- [ ] Báo cáo token (`devmap tokens report shop`) sau khi chạy lại 5 ticket mẫu: tỷ lệ trúng cache từ lần gọi thứ hai trong dự án ≥ 70% (AC-75); có dòng theo model `sonnet`.

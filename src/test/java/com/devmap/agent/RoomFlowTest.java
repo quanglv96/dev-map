@@ -34,6 +34,7 @@ import com.devmap.rule.RuleRepository;
 import com.devmap.rule.RuleService;
 import com.devmap.rule.Rules;
 import com.devmap.secret.SecretMasker;
+import com.devmap.ticket.DocFormat;
 import com.devmap.ticket.RequestCleaner;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskChanged;
@@ -63,6 +64,7 @@ import org.springframework.mock.env.MockEnvironment;
  * orchestration picks, so each script below is the next session DevMap starts.
  */
 class RoomFlowTest {
+  static final AgentPlugins PLUGINS = new AgentPlugins(String.join(",", AgentPlugins.ALL), String.join(",", AgentPlugins.ALL));
 
   @TempDir
   Path tmp;
@@ -177,9 +179,9 @@ class RoomFlowTest {
     graphs = new GraphService(projects, git, new GraphRepository(), indexer, masker, tasks, e -> { });
     proposals = new ProposalService(tasks, new ProposalRepository(), masker, projects, publish);
     tools = new AgentTools(tasks, dev, graphs, git, projects, rules, masker, new VerifyFacts(dev, graphs, git, indexer),
-        proposals);
+        proposals, PLUGINS, new JavaLsp(List.of(), home, 1));
     context = new ContextBuilder(tasks, graphs, new ConventionService(projects, new RuleRepository(), git, masker), rules,
-        projects, new RequestCleaner(), masker, dev);
+        projects, new RequestCleaner(), masker, dev, PLUGINS);
     agents = new AgentService(tasks, dev, graphs, git, projects, context, tools, fake, new ChatRepository(), masker, publish,
         new MockEnvironment(), home, Runnable::run);
     mcp = new McpServer(agents, tools);
@@ -198,7 +200,8 @@ class RoomFlowTest {
 
   /** An approved ticket on order-service, checked out and in IMPLEMENT (plan.md v1, analysis.md v1), no agent session yet. */
   String implementing(String code) {
-    String id = tasks.create("shop", "FEAT", code, "Hoàn tiền", "Hoàn tiền khi huỷ đơn ở order-service").task().id();
+    String id = tasks.create("shop", "FEAT", code, "Hoàn tiền", "Hoàn tiền khi huỷ đơn ở order-service",
+        false, AgentServiceTest.MANUAL).task().id();
     tasks.setRepos("shop", id, List.of("order-service"), Actor.PMO);
     tasks.transition("shop", id, "analysis", Actor.SA);
     tasks.writeDoc("shop", id, "analysis.md", ANALYSIS, Actor.SA);
@@ -210,15 +213,12 @@ class RoomFlowTest {
     return id;
   }
 
-  /** Dev's work so far: files written in the service repo and committed on the ticket branch. */
-  void devWrote(String id, Map<String, String> files, boolean commit) throws Exception {
+  /** Dev's work so far: files written in the service repo, left uncommitted (only the PMO's push confirmation commits). */
+  void devWrote(String id, Map<String, String> files, boolean ignored) throws Exception {
     for (var e : files.entrySet()) {
       Path f = repos.resolve("order-service").resolve(e.getKey());
       Files.createDirectories(f.getParent());
       Files.writeString(f, e.getValue());
-    }
-    if (commit) {
-      dev.commit("shop", id, "order-service", "dev work", Actor.DEV);
     }
   }
 
@@ -356,7 +356,7 @@ class RoomFlowTest {
     assertThat(u.sync().total()).isEqualTo(2 * 470);
   }
 
-  /** AC-34: a change of an AC goes back to the PMO even when the agent called it technical; Dev's work is kept as a WIP commit. */
+  /** AC-34: a change of an AC goes back to the PMO even when the agent called it technical; Dev's work is kept uncommitted. */
   @Test
   void acChangeFromDevProposalNeedsThePmoWhateverTheAgentSays() throws Exception {
     String id = implementing("R-34");
@@ -368,7 +368,7 @@ class RoomFlowTest {
       return "ok";
     });
     fake.scripts.add(c -> { // SA prepares the re-approval
-      assertThat(c.prompt()).contains("REANALYZE", "Commit WIP", "Ảnh hưởng tới code đang làm");
+      assertThat(c.prompt()).contains("REANALYZE", "Code đang làm (chưa commit)", "Ảnh hưởng tới code đang làm");
       assertThat(status(id)).isEqualTo(TaskStatus.ANALYSIS);
       tool(c, "write_ticket_doc", Map.of("name", "plan.md", "content", PLAN + "\n## Ảnh hưởng tới code đang làm\n"
           + "| file | quyết định | vì sao |\n| RefundNote.java | phải sửa | thêm hoàn một phần |\n"));
@@ -389,7 +389,7 @@ class RoomFlowTest {
     assertThat(p.affects()).isEqualTo("AC");
     assertThat(p.agentAffects()).isEqualTo("TECHNICAL_ONLY");
     assertThat(cards(id)).anySatisfy(c -> assertThat(c.level()).isEqualTo("important"));
-    assertThat(git.run(repos.resolve("order-service"), "log", "-1", "--format=%s").output()).contains("WIP(R-34): tạm dừng do");
+    assertThat(git.uncommitted(repos.resolve("order-service"))).containsExactly(CODE + "RefundNote.java"); // kept, not committed
     assertThat(history(id)).contains("case A2", "implement → analysis");
 
     // FR-86: approved again → straight back to IMPLEMENT, never the queue; Dev gets the change and the keep/fix/drop list
@@ -438,7 +438,7 @@ class RoomFlowTest {
     assertThat(sync.list("shop", id)).noneMatch(e -> e.status().equals("PENDING"));
 
     // hourly cap: 2 automatic sessions per hour, the third event waits and the ticket pauses for the PMO
-    String other = tasks.create("shop", "MAINT", "R-36B", "trần", "x").task().id();
+    String other = tasks.create("shop", "MAINT", "R-36B", "trần", "x", false, AgentServiceTest.MANUAL).task().id();
     put(other, "implement");
     config(new RoomConfig(null, null, null, 2, null, null, null, null, null, null, null, null, null, null, null, null));
     int before = fake.calls.size();
@@ -500,7 +500,7 @@ class RoomFlowTest {
       return "Dev bỏ phần MoneyFormatter";
     });
     sync.undo("shop", id, "plan.md", 1, 2);
-    assertThat(tasks.readDoc("shop", id, "plan.md").content()).isEqualTo(PLAN);
+    assertThat(tasks.readDoc("shop", id, "plan.md").content()).isEqualTo(DocFormat.normalize("plan.md", PLAN));
     assertThat(tasks.readDoc("shop", id, "plan.md").versions()).isEqualTo(3);
     assertThat(cards(id)).anySatisfy(c -> {
       assertThat(c.type()).isEqualTo("doc");
@@ -533,7 +533,7 @@ class RoomFlowTest {
     assertThat(history(id)).contains("nguồn PMO · case A1 · plan.md v1 → v2");
   }
 
-  /** AC-43 / FR-91 / FR-94: business change after Dev touched 3 files → WIP commit (not pushed), re-approval, back to IMPLEMENT. */
+  /** AC-43 / FR-91 / FR-94: business change after Dev touched 3 files → code kept uncommitted, re-approval, back to IMPLEMENT. */
   @Test
   void caseA2StopsDevCommitsWipAndReapproves() throws Exception {
     String id = implementing("R-43");
@@ -547,7 +547,7 @@ class RoomFlowTest {
       return "ok";
     });
     fake.scripts.add(c -> { // SA: keep / fix / drop
-      assertThat(c.prompt()).contains("Commit WIP", "hoàn tối đa 50%");
+      assertThat(c.prompt()).contains("Code đang làm (chưa commit)", "hoàn tối đa 50%");
       tool(c, "write_ticket_doc", Map.of("name", "plan.md", "content", PLAN + "\n## Ảnh hưởng tới code đang làm\n"
           + "| RefundService.java | phải sửa | trần 50% |\n| RefundPolicy.java | giữ nguyên | |\n"
           + "| RefundLog.java | phải bỏ | không cần |\n"));
@@ -560,12 +560,10 @@ class RoomFlowTest {
     assertThat(status(id)).isEqualTo(TaskStatus.WAIT_APPROVAL);
     assertThat(tasks.detail("shop", id).reapproval()).isEqualTo(2);
     Path repo = repos.resolve("order-service");
-    String wip = git.run(repo, "log", "-1", "--format=%s").output();
-    assertThat(wip).contains("WIP(R-43): tạm dừng do");
-    assertThat(git.run(repo, "show", "--stat", "--format=", "HEAD").output()).contains("RefundService.java", "RefundPolicy.java",
-        "RefundLog.java");
-    assertThat(git.uncommitted(repo)).isEmpty();
-    assertThat(tasks.readDoc("shop", id, "changes.md").content()).contains("WIP(R-43)");
+    assertThat(git.run(repo, "log", "-1", "--format=%s").output()).doesNotContain("WIP");
+    assertThat(git.uncommitted(repo)).containsExactlyInAnyOrder(CODE + "RefundService.java", CODE + "RefundPolicy.java",
+        CODE + "RefundLog.java");
+    assertThat(tasks.readDoc("shop", id, "changes.md").content()).contains("Chưa commit", "RefundLog.java");
     assertThat(dev.view("shop", id).repos().get(0).pushedHead()).isNull(); // never pushed
     String plan = tasks.readDoc("shop", id, "plan.md").content();
     assertThat(plan).contains("RefundService.java | phải sửa", "RefundPolicy.java | giữ nguyên", "RefundLog.java | phải bỏ");
@@ -573,7 +571,8 @@ class RoomFlowTest {
 
     String head = git.head(repo);
     fake.scripts.add(c -> {
-      assertThat(git.head(repo)).isEqualTo(head); // Dev starts from the WIP commit
+      assertThat(git.head(repo)).isEqualTo(head); // Dev starts from the code it left, still uncommitted
+      assertThat(git.uncommitted(repo)).hasSize(3);
       assertThat(c.prompt()).contains("REAPPROVED", "RefundLog.java | phải bỏ");
       return "ok";
     });
@@ -636,7 +635,7 @@ class RoomFlowTest {
   /** AC-46 / FR-92 B3: the bug is a Done ticket's, same file → that ticket reopens, both flagged, the PMO picks the order. */
   @Test
   void caseB3ReopensTheOtherTicketAndFlagsOverlap() throws Exception {
-    String old = tasks.create("shop", "FEAT", "R-46A", "Thông báo đơn", "x").task().id();
+    String old = tasks.create("shop", "FEAT", "R-46A", "Thông báo đơn", "x", false, AgentServiceTest.MANUAL).task().id();
     put(old, "done");
     tasks.writeDoc("shop", old, "changes.md", "# Thay đổi – R-46A\n\n## order-service\n\n- Commit:\n  - abc123 notify\n- File sửa:\n"
         + "  - src/main/java/com/shop/order/service/OrderService.java\n", Actor.DEVMAP);
@@ -686,7 +685,7 @@ class RoomFlowTest {
   /** AC-48 / FR-93: four sample reports guessed locally (or asked), no LLM call. */
   @Test
   void bugCasesAreGuessedLocally() throws Exception {
-    String old = tasks.create("shop", "FEAT", "R-48A", "Báo cáo", "x").task().id();
+    String old = tasks.create("shop", "FEAT", "R-48A", "Báo cáo", "x", false, AgentServiceTest.MANUAL).task().id();
     put(old, "done");
     tasks.writeDoc("shop", old, "changes.md", "- File sửa:\n  - src/main/java/com/shop/order/web/OrderReportController.java\n",
         Actor.DEVMAP);
@@ -769,7 +768,7 @@ class RoomFlowTest {
     assertThat(sync.scanPmoChanges()).isZero(); // once per head
     assertThat(done(id)).containsExactly(Kind.PMO_CODE_CHANGE);
 
-    String other = tasks.create("shop", "FEAT", "R-77B", "Hoàn tiền cũ", "x").task().id();
+    String other = tasks.create("shop", "FEAT", "R-77B", "Hoàn tiền cũ", "x", false, AgentServiceTest.MANUAL).task().id();
     put(other, "done");
     fake.scripts.add(c -> {
       assertThat(c.prompt()).contains("BUG_AFTER_DEPLOY", "REOPEN_BUG", "Hoàn tiền lần 2 bị trùng");
@@ -795,7 +794,7 @@ class RoomFlowTest {
   /** AC-39 / FR-74: "@SA rà nghiệp vụ, @Dev dò log" opens two sessions that run at the same time; both answers land in the room. */
   @Test
   void twoJobsInOneMessageRunInParallel() throws Exception {
-    String id = tasks.create("shop", "FEAT", "R-39", "Hoàn tiền", "x").task().id();
+    String id = tasks.create("shop", "FEAT", "R-39", "Hoàn tiền", "x", false, AgentServiceTest.MANUAL).task().id();
     tasks.transition("shop", id, "analysis", Actor.SA);
     java.util.concurrent.CountDownLatch both = new java.util.concurrent.CountDownLatch(2);
     java.util.concurrent.atomic.AtomicInteger together = new java.util.concurrent.atomic.AtomicInteger();
@@ -823,7 +822,7 @@ class RoomFlowTest {
     assertThat(chat).extracting(ChatMessage::text).contains("SA: nghiệp vụ ổn", "Dev: log sạch");
   }
 
-  /** AC-49 / FR-94: a Dev session that ignores the stop is cancelled after the timeout; what it wrote is committed as WIP. */
+  /** AC-49 / FR-94: a Dev session that ignores the stop is cancelled after the timeout; what it wrote stays uncommitted. */
   @Test
   void devThatDoesNotStopIsCancelledAndItsWorkCommitted() throws Exception {
     String id = implementing("R-49");
@@ -859,13 +858,14 @@ class RoomFlowTest {
     assertThat(System.currentTimeMillis() - t0).isGreaterThanOrEqualTo(1000);
     assertThat(cancelled.getCount()).isZero();
     assertThat(stuck.busy("shop", id, "DEV")).isFalse();
-    List<String> wip = dev.wipCommit("shop", id, "PMO đổi logic", Actor.DEVMAP);
-    assertThat(wip).hasSize(1);
+    String before = git.head(repos.resolve("order-service"));
+    List<String> wip = dev.wip("shop", id, Actor.DEVMAP);
+    assertThat(wip).containsExactly("order-service: 1 file");
     Path repo = repos.resolve("order-service");
-    assertThat(git.run(repo, "log", "-1", "--format=%s").output()).contains("WIP(R-49): tạm dừng do PMO đổi logic");
-    assertThat(git.run(repo, "show", "--stat", "--format=", "HEAD").output()).contains("Half.java");
+    assertThat(git.head(repo)).isEqualTo(before); // nothing committed: code is committed once, when the PMO confirms
+    assertThat(git.uncommitted(repo)).containsExactly(CODE + "Half.java");
     assertThat(dev.view("shop", id).repos().get(0).pushedHead()).isNull();
-    assertThat(history(id)).contains("Dev không dừng trong 1 giây: huỷ phiên", "commit WIP cục bộ");
+    assertThat(history(id)).contains("Dev không dừng trong 1 giây: huỷ phiên", "giữ nguyên 1 file chưa commit");
   }
 
   // ---------------------------------------------------------------- CR-04 group H (AC-62 → AC-65)
@@ -881,7 +881,7 @@ class RoomFlowTest {
     git.run(repo, "worktree", "remove", side.toString());
   }
 
-  /** AC-62: pause while implementing commits WIP locally; resume pulls the base branch and Dev goes on from the WIP commit. */
+  /** AC-62: pause while implementing keeps the code uncommitted; resume pulls the base branch and Dev goes on from that code. */
   @Test
   void pauseWhileImplementingKeepsWipAndResumePullsBase() throws Exception {
     String id = implementing("R-62");
@@ -890,17 +890,17 @@ class RoomFlowTest {
     assertThat(p.status()).isEqualTo(TaskStatus.PAUSED);
     assertThat(p.previousStatus()).isEqualTo(TaskStatus.IMPLEMENT);
     Path repo = repos.resolve("order-service");
-    assertThat(git.run(repo, "log", "-1", "--format=%s").output()).contains("WIP(R-62): tạm dừng do PMO tạm dừng task");
-    assertThat(git.uncommitted(repo)).isEmpty();
-    assertThat(dev.view("shop", id).repos().get(0).pushedHead()).isNull(); // never pushed
-    String wip = git.head(repo);
+    assertThat(git.uncommitted(repo)).containsExactly(CODE + "Half.java"); // never committed, never pushed
+    assertThat(dev.view("shop", id).repos().get(0).pushedHead()).isNull();
+    String head = git.head(repo);
 
     baseMoved("BASE62.md");
     fake.scripts.add(c -> {
       assertThat(c.prompt()).contains("PMO cho tiếp tục sau khi tạm dừng", "Pull nhánh nền");
       String log = git.run(repo, "log", "--format=%s").output();
-      assertThat(log).contains("WIP(R-62)", "base moved BASE62.md"); // Dev starts from WIP with the new base merged in
-      assertThat(git.run(repo, "merge-base", "--is-ancestor", wip, "HEAD").code()).isZero();
+      assertThat(log).contains("base moved BASE62.md").doesNotContain("WIP"); // the new base came in, a fast-forward
+      assertThat(git.run(repo, "merge-base", "--is-ancestor", head, "HEAD").code()).isZero();
+      assertThat(git.uncommitted(repo)).containsExactly(CODE + "Half.java"); // the code rode along the pull
       return "Đã làm tiếp";
     });
     Task r = agents.resume("shop", id);
@@ -918,9 +918,9 @@ class RoomFlowTest {
     assertThat(c.status()).isEqualTo(TaskStatus.CANCELLED);
     Path repo = repos.resolve("order-service");
     String branch = tasks.detail("shop", id).task().branch();
-    assertThat(git.run(repo, "log", "-1", "--format=%s", branch).output()).contains("WIP(R-63)");
-    assertThat(git.run(repo, "show", "--stat", "--format=", branch).output()).contains("Draft.java");
-    assertThat(tasks.readDoc("shop", id, "plan.md").content()).isEqualTo(PLAN);
+    assertThat(git.run(repo, "log", "-1", "--format=%s", branch).output()).doesNotContain("WIP");
+    assertThat(git.uncommitted(repo)).containsExactly(CODE + "Draft.java");
+    assertThat(tasks.readDoc("shop", id, "plan.md").content()).isEqualTo(DocFormat.normalize("plan.md", PLAN));
 
     fake.scripts.add(call -> {
       assertThat(call.prompt()).contains("PMO cho tiếp tục ticket");
@@ -928,14 +928,15 @@ class RoomFlowTest {
     });
     assertThat(agents.restore("shop", id).status()).isEqualTo(TaskStatus.ANALYSIS);
     assertThat(fake.calls).hasSize(1);
-    assertThat(git.run(repo, "log", "-1", "--format=%s", branch).output()).contains("WIP(R-63)");
-    assertThat(tasks.readDoc("shop", id, "analysis.md").content()).isEqualTo(ANALYSIS);
+    assertThat(git.uncommitted(repo)).containsExactly(CODE + "Draft.java");
+    assertThat(tasks.readDoc("shop", id, "analysis.md").content()).isEqualTo(DocFormat.normalize("analysis.md", ANALYSIS));
   }
 
-  /** AC-64: a LIGHT ticket raised to STANDARD while implementing: Dev stops safely (WIP), the ticket waits for approval. */
+  /** AC-64: a LIGHT ticket raised to STANDARD while implementing: Dev stops safely (code kept), the ticket waits for approval. */
   @Test
   void raisingLightWhileImplementingStopsDevAndAsksApproval() throws Exception {
-    String id = tasks.create("shop", "MAINT", "R-64", "Đổi nhãn", "Đổi nhãn nút hoàn tiền ở order-service").task().id();
+    String id = tasks.create("shop", "MAINT", "R-64", "Đổi nhãn", "Đổi nhãn nút hoàn tiền ở order-service",
+        false, AgentServiceTest.MANUAL).task().id();
     tasks.setRepos("shop", id, List.of("order-service"), Actor.PMO);
     tasks.transition("shop", id, "analysis", Actor.SA);
     tasks.writeDoc("shop", id, "analysis.md", ANALYSIS, Actor.SA);
@@ -949,7 +950,7 @@ class RoomFlowTest {
     assertThat(t.status()).isEqualTo(TaskStatus.WAIT_APPROVAL);
     assertThat(t.riskLevel()).isEqualTo(com.devmap.ticket.RiskLevel.STANDARD);
     Path repo = repos.resolve("order-service");
-    assertThat(git.run(repo, "log", "-1", "--format=%s").output()).contains("WIP(R-64)");
+    assertThat(git.uncommitted(repo)).containsExactly(CODE + "Label.java");
     assertThat(history(id)).contains("implement → wait_approval · nhóm H: nâng mức từ Nhẹ");
 
     sync.transition("shop", id, "implement"); // approved: straight back to IMPLEMENT, Dev gets the plan diff (REAPPROVED)
@@ -1040,7 +1041,7 @@ class RoomFlowTest {
   void approvalCardStartsDev() {
     String id = implementing("R-32");
     fake.scripts.add(c -> {
-      assertThat(c.prompt()).contains("PMO đã duyệt order-service", "V1__init.sql", "Commit, chạy quality gate");
+      assertThat(c.prompt()).contains("PMO đã duyệt order-service", "V1__init.sql", "Chạy quality gate");
       return "Dev commit tiếp";
     });
     agents.continueAfterApproval("shop", id, "order-service", List.of("V1__init.sql"));
@@ -1127,7 +1128,7 @@ class RoomFlowTest {
   void twoTicketsOnTheSameFileWaitForThePmo() throws Exception {
     String a = implementing("R-59A");
     tasks.writeDoc("shop", a, "plan.md", PLAN + "- File: " + CODE + "RefundService.java\n", Actor.SA);
-    String b = tasks.create("shop", "FEAT", "R-59B", "Hoàn phí", "Hoàn phí ở order-service").task().id();
+    String b = tasks.create("shop", "FEAT", "R-59B", "Hoàn phí", "Hoàn phí ở order-service", false, AgentServiceTest.MANUAL).task().id();
     tasks.setRepos("shop", b, List.of("order-service"), Actor.PMO);
     tasks.transition("shop", b, "analysis", Actor.SA);
     tasks.writeDoc("shop", b, "plan.md", "- sửa RefundService.java thêm phí\n", Actor.SA);
@@ -1177,7 +1178,8 @@ class RoomFlowTest {
   /** AC-61: push works for 1 of 2 repos → still WAIT_CONFIRM with push_state; the retry pushes only the other repo. */
   @Test
   void partialPushKeepsWaitingAndRetriesOnlyTheRest() throws Exception {
-    String id = tasks.create("shop", "FEAT", "R-61", "Hoàn tiền hai service", "Hoàn tiền ở order-service và payment-service")
+    String id = tasks.create("shop", "FEAT", "R-61", "Hoàn tiền hai service", "Hoàn tiền ở order-service và payment-service",
+        false, AgentServiceTest.MANUAL)
         .task().id();
     tasks.setRepos("shop", id, List.of("order-service", "payment-service"), Actor.PMO);
     tasks.transition("shop", id, "analysis", Actor.SA);
@@ -1189,8 +1191,7 @@ class RoomFlowTest {
     devWrote(id, Map.of(CODE + "Refund.java", "package com.shop.order.service;\n\nclass Refund {\n}\n"), true);
     Path pay = repos.resolve("payment-service");
     Files.writeString(pay.resolve("REFUND.md"), "refund\n");
-    dev.commit("shop", id, "payment-service", "refund note", Actor.DEV);
-    dev.gate("shop", id, Actor.DEV);
+    dev.gate("shop", id, Actor.DEV); // on the uncommitted code: Dev never commits
     tasks.transition("shop", id, "verify", Actor.DEV);
     tasks.transition("shop", id, "wait_confirm", Actor.SA);
 
@@ -1318,7 +1319,7 @@ class RoomFlowTest {
   /** AC-69 / FR-114: a bug after deploy owes a lesson; SA writes it to lessons.md and the next tickets get it in the cached prompt. */
   @Test
   void bugAfterDeployOwesALessonThatLaterTasksSee() throws Exception {
-    String old = tasks.create("shop", "FEAT", "R-69", "Hoàn tiền cũ", "x").task().id();
+    String old = tasks.create("shop", "FEAT", "R-69", "Hoàn tiền cũ", "x", false, AgentServiceTest.MANUAL).task().id();
     put(old, "done");
     fake.scripts.add(c -> "SA phân tích bug"); // BUG_AFTER_DEPLOY
     sync.reportAfterDeploy("shop", old, "bug", "Hoàn tiền lần 2 bị trùng");
@@ -1335,7 +1336,7 @@ class RoomFlowTest {
     assertThat(t.checks().get("lesson")).contains("R-69", "idempotent");
     assertThat(tasks.lessons("shop")).contains("R-69", "luôn có test hoàn lần 2");
 
-    String next = tasks.create("shop", "FEAT", "R-69B", "Hoàn phí", "Hoàn phí ở order-service").task().id();
+    String next = tasks.create("shop", "FEAT", "R-69B", "Hoàn phí", "Hoàn phí ở order-service", false, AgentServiceTest.MANUAL).task().id();
     fake.scripts.add(c -> {
       assertThat(c.systemPrompt()).contains("Bài học của dự án", "idempotent theo mã đơn"); // static part: prompt cache
       return "ok";
@@ -1351,7 +1352,7 @@ class RoomFlowTest {
   /** Section 9 contract check: a STANDARD ticket that removes a line of openapi.yaml gets contract evidence naming it. */
   @Test
   void contractDiffIsEvidence() throws Exception {
-    String id = tasks.create("shop", "FEAT", "R-CT", "Đổi API", "Đổi API ở payment-service").task().id();
+    String id = tasks.create("shop", "FEAT", "R-CT", "Đổi API", "Đổi API ở payment-service", false, AgentServiceTest.MANUAL).task().id();
     tasks.setRepos("shop", id, List.of("payment-service"), Actor.PMO);
     tasks.transition("shop", id, "analysis", Actor.SA);
     tasks.writeDoc("shop", id, "plan.md", "- openapi.yaml", Actor.SA);
@@ -1361,7 +1362,6 @@ class RoomFlowTest {
     Path spec = repos.resolve("payment-service/src/main/resources/openapi.yaml");
     List<String> lines = Files.readAllLines(spec);
     Files.write(spec, lines.subList(0, lines.size() - 1));
-    dev.commit("shop", id, "payment-service", "Drop a field", Actor.DEV);
     dev.gate("shop", id, Actor.DEV);
     assertThat(tasks.readDoc("shop", id, "tests.md").content()).contains("Contract OpenAPI/proto", "openapi.yaml", "dòng bị xoá");
     assertThat(tasks.detail("shop", id).docs()).anySatisfy(d -> assertThat(d).endsWith("-contract.md"));

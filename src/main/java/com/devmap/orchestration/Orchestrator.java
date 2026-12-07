@@ -339,30 +339,30 @@ public class Orchestrator {
   }
 
   /**
-   * FR-91 / FR-94 / FR-96: an AC, business-rule or scope change while implementing. Dev stops safely and its work becomes a WIP commit;
-   * then SA prepares the re-approval (what to keep, fix, drop). With room.skip_reapproval_for_pmo_changes, a PMO change that adds no
-   * repo skips the approval and the ticket stays in IMPLEMENT.
+   * FR-91 / FR-94 / FR-96: an AC, business-rule or scope change while implementing. Dev stops safely and its work stays
+   * uncommitted on disk; then SA prepares the re-approval (what to keep, fix, drop). With room.skip_reapproval_for_pmo_changes,
+   * a PMO change that adds no repo skips the approval and the ticket stays in IMPLEMENT.
    */
   public void midChange(String project, String id, String source, String kase, String reason, boolean repoAdded,
       Map<String, int[]> changed) {
     RoomConfig room = room(project);
     agents.stopDev(project, id, "thay đổi " + kase + ": " + reason, room.safeStopSeconds());
-    List<String> wip = dev.wipCommit(project, id, kase + " " + reason, Actor.DEVMAP);
+    List<String> wip = dev.wip(project, id, Actor.DEVMAP);
     boolean skip = room.skipReapprovalForPmoChanges() && source.equals("PMO") && !repoAdded;
     Task t = tasks.flags(project, id, f -> f.withMidChange(true).withNeedsPmo(skip ? null : "Thay đổi " + kase + " cần PMO chốt lại: "
-        + reason), Actor.DEVMAP, "Dừng Dev an toàn" + (wip.isEmpty() ? "" : ", commit WIP " + wip) + " · " + reason);
+        + reason), Actor.DEVMAP, "Dừng Dev an toàn" + (wip.isEmpty() ? "" : ", giữ code chưa commit " + wip) + " · " + reason);
     if (!skip && (t.status() == TaskStatus.IMPLEMENT || t.status() == TaskStatus.VERIFY)) {
       tasks.transition(project, id, TaskStatus.ANALYSIS.code(), Actor.DEVMAP);
     } else if (skip && t.status() == TaskStatus.VERIFY) {
       tasks.transition(project, id, TaskStatus.IMPLEMENT.code(), Actor.DEVMAP);
     }
     agents.card(project, id, Card.notice(skip ? "warn" : "important", "Thay đổi " + kase + " (" + reason + "). Dev đã dừng"
-        + (wip.isEmpty() ? "" : ", commit WIP cục bộ " + wip + " (không push)") + ". " + (skip
+        + (wip.isEmpty() ? "" : ", code đang làm giữ nguyên chưa commit " + wip) + ". " + (skip
             ? "Cấu hình bỏ chốt lại: SA cập nhật tài liệu rồi Dev làm tiếp, không qua Chờ PMO chốt."
             : "Ticket về Phân tích; SA chuẩn bị bản chốt lại.")));
     StringBuilder text = new StringBuilder("Nguồn: " + source + ", case " + kase + ". " + reason + "\n");
     if (!wip.isEmpty()) {
-      text.append("Commit WIP: ").append(wip).append('\n');
+      text.append("Code đang làm (chưa commit): ").append(wip).append('\n');
     }
     changed.forEach((doc, v) -> text.append("\nDiff ").append(doc).append(" v").append(v[0]).append(" → v").append(v[1])
         .append(":\n```diff\n").append(v[0] == 0 ? "" : tasks.diff(project, id, doc, v[0], v[1])).append("\n```\n"));

@@ -14,9 +14,12 @@ import com.devmap.graph.GraphService;
 import com.devmap.proposal.Proposal;
 import com.devmap.proposal.ProposalService;
 import com.devmap.rule.QualityGate;
+import com.devmap.rule.ToolOutput;
 import com.devmap.rule.RuleService;
 import com.devmap.secret.SecretFiles;
 import com.devmap.secret.SecretMasker;
+import com.devmap.ticket.DocFormat;
+import com.devmap.ticket.DocLint;
 import com.devmap.ticket.RiskLevel;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskDocs;
@@ -68,7 +71,7 @@ class AgentTools {
   private static final Pattern DIFF_FILE = Pattern.compile("(?m)^diff --git a/(.+?) b/");
   private static final Map<Role, List<String>> DOCS = Map.of(
       Role.SA, List.of("analysis.md", "plan.md", "summary.md", "verify.md"),
-      Role.DEV, List.of("summary.md", "trace.md"));
+      Role.DEV, List.of("summary.md", "trace.md", "api-tests.md"));
   /** Statuses where SA may still rewrite the plan in any session; after approval only a sync session may (FR-77, FR-79). */
   private static final Set<TaskStatus> PLANNING = Set.of(TaskStatus.NEW, TaskStatus.ANALYSIS, TaskStatus.WAIT_APPROVAL);
   private static final Set<TaskStatus> SYNC_EDIT = Set.of(TaskStatus.IMPLEMENT, TaskStatus.VERIFY);
@@ -78,8 +81,12 @@ class AgentTools {
 
   private final List<Tool> tools = List.of(
       tool("get_spec", "spec.json của ticket: yêu cầu PMO đã làm sạch (không có nguyên văn).", Set.of(Role.SA, Role.DEV)),
-      tool("get_ticket_docs", "Đọc tài liệu của ticket: analysis.md, plan.md, summary.md, changes.md, tests.md, verify.md, history.md, "
-          + "bugs/…md, evidence/…md (tên file bằng chứng có trong verify_facts).",
+      tool("doc_index", "Mục lục tài liệu ticket: mỗi mục (analysis.md#ac…) và đối tượng (AC-n, BR-n, Q-n, D-n, T-n, R-n) một dòng, "
+          + "kèm số token và tóm tắt một dòng. Dùng trước doc_get để lấy đúng thứ cần.", Set.of(Role.SA, Role.DEV)),
+      tool("doc_get", "Lấy mục hoặc đối tượng theo mã: \"plan.md#giai-phap\", \"AC-2\", \"T-1\". Thứ đã có trong ngữ cảnh phiên và "
+          + "chưa đổi thì không gửi lại.", Set.of(Role.SA, Role.DEV), "ids:array:Mã mục hoặc đối tượng"),
+      tool("get_ticket_docs", "Đọc nguyên tài liệu của ticket: analysis.md, plan.md, summary.md, changes.md, tests.md, verify.md, "
+          + "bugs/…md, evidence/…md (tên file bằng chứng có trong verify_facts). Chỉ cần một mục thì dùng doc_get.",
           Set.of(Role.SA, Role.DEV), "names:array:Tên tài liệu"),
       tool("search_graph", "Tìm node trong dependency graph theo tên và trả lân cận tối đa 3 tầng (chỉ chữ ký).", Set.of(Role.SA, Role.DEV),
           "query:string:Tên class/method/API/service/topic/table", "depth?:integer:1-3, mặc định 1",
@@ -96,8 +103,11 @@ class AgentTools {
       tool("read_reference", "Đọc tối đa " + SNIPPET_LINES + " dòng của một file trong thư mục tham khảo; đã che bí mật. Chỉ đọc, "
           + "không sửa được.", Set.of(Role.SA, Role.DEV), "ref:string:Tên thư mục tham khảo", "file:string:Đường dẫn trong thư mục",
           "from?:integer:Dòng đầu", "to?:integer:Dòng cuối"),
-      tool("write_ticket_doc", "Ghi tài liệu của ticket (SA: analysis.md, plan.md, summary.md, verify.md; Dev: summary.md). Bí mật bị che.",
-          Set.of(Role.SA, Role.DEV), "name:string:Tên tài liệu", "content:string:Nội dung Markdown đầy đủ"),
+      tool("write_ticket_doc", "Ghi tài liệu của ticket (SA: analysis.md, plan.md, summary.md, verify.md; "
+          + "Dev: summary.md, trace.md, api-tests.md). Bí mật bị che.",
+          Set.of(Role.SA, Role.DEV), "name:string:Tên tài liệu",
+          "content:string:Nội dung Markdown đầy đủ, hoặc chỉ nội dung một mục khi có section",
+          "section?:string:Mã mục cần thay (ví dụ dang-lam, giai-phap): chỉ mục đó đổi, các mục khác giữ nguyên"),
       tool("set_status", "Chuyển trạng thái ticket. SA: wait_approval (xong phân tích; mức LIGHT chưa từng triển khai thì DevMap tự "
           + "đưa sang ready, không qua PMO chốt), implement (kiểm chứng thấy lệch: trả về Dev), wait_confirm (kiểm chứng đạt). "
           + "Dev: verify (xong, gate đạt). Không chốt giải pháp hay push thay PMO được.",
@@ -110,7 +120,7 @@ class AgentTools {
           + "trả ticket về Dev.", Set.of(Role.SA)),
       tool("add_lesson", "FR-114: thêm một dòng vào lessons.md của dự án (bug sau deploy, lỗi code PMO không đồng ý): lỗi gì, vì sao "
           + "lọt, lần sau kiểm gì. Bắt buộc trước khi kiểm chứng đạt nếu DevMap báo còn nợ bài học.", Set.of(Role.SA),
-          "text:string:Một câu cụ thể"),
+          "text:string:Một câu cụ thể", "tags?:array:Thẻ chủ đề, ví dụ tiền, phân quyền (để chỉ nạp khi ticket liên quan)"),
       tool("set_depends_on", "Ghi các task phải xong trước task này (FR-108). Dev không triển khai cho tới khi chúng Done; DevMap tự gỡ "
           + "khi task kia Done. Mảng rỗng để bỏ phụ thuộc.", Set.of(Role.SA), "tasks:array:Mã task, ví dụ [\"FEAT-012\"]"),
       tool("write_proposal", "Ghi phát hiện/đề xuất có cấu trúc (FR-75); bên kia tự nhận qua sự kiện, PMO thấy thẻ trong room. Dev dùng "
@@ -136,15 +146,22 @@ class AgentTools {
           "file?:string:Chỉ xem diff của file này (dùng khi diff dài bị cắt)"),
       tool("run_quality_gate", "Chạy quality gate (tách lớp, phân tích tĩnh, unit test) ở mọi repo của ticket, ghi tests.md.",
           Set.of(Role.DEV)),
-      tool("commit", "Commit mọi thay đổi trong worktree của repo, message tự gắn mã ticket.", Set.of(Role.DEV),
-          "repo:string:Tên repo", "message:string:Nội dung commit"),
       tool("write_file", "Tạo/ghi đè một file trong worktree của ticket.", Set.of(Role.DEV),
           "repo:string:Tên repo", "path:string:Đường dẫn trong repo", "content:string:Nội dung đầy đủ"),
       tool("edit_file", "Thay đúng một chỗ old bằng new trong một file của worktree.", Set.of(Role.DEV),
           "repo:string:Tên repo", "path:string:Đường dẫn trong repo", "old:string:Đoạn cũ, phải khớp đúng một lần",
           "new:string:Đoạn mới"),
       tool("delete_file", "Xoá một file trong worktree của ticket.", Set.of(Role.DEV),
-          "repo:string:Tên repo", "path:string:Đường dẫn trong repo"));
+          "repo:string:Tên repo", "path:string:Đường dẫn trong repo"),
+      // plugin lsp-java: only listed and callable when the role is granted the plugin
+      tool("java_definition", "Java (JDT.LS): vị trí khai báo của symbol ở dòng đã cho, kèm một dòng code.", Set.of(Role.SA, Role.DEV),
+          "repo:string:Tên repo", "file:string:Đường dẫn file .java trong repo", "line:integer:Số dòng (từ 1)",
+          "symbol:string:Tên symbol trên dòng đó"),
+      tool("java_references", "Java (JDT.LS): mọi nơi dùng symbol (tối đa 50), kèm một dòng code mỗi chỗ.", Set.of(Role.SA, Role.DEV),
+          "repo:string:Tên repo", "file:string:Đường dẫn file .java trong repo", "line:integer:Số dòng (từ 1)",
+          "symbol:string:Tên symbol trên dòng đó"),
+      tool("java_diagnostics", "Java (JDT.LS): lỗi và cảnh báo biên dịch của một file theo bản hiện tại.", Set.of(Role.SA, Role.DEV),
+          "repo:string:Tên repo", "file:string:Đường dẫn file .java trong repo"));
 
   private final TaskService tasks;
   private final TicketGitService dev;
@@ -156,9 +173,13 @@ class AgentTools {
   private final VerifyFacts verifier;
   private final ProposalService proposals;
   private final Map<String, VerifyFacts.Facts> facts = new ConcurrentHashMap<>();
+  private final AgentPlugins plugins;
+  private final JavaLsp lsp;
 
   AgentTools(TaskService tasks, TicketGitService dev, GraphService graphs, GitService git, ProjectService projects, RuleService rules,
-      SecretMasker masker, VerifyFacts verifier, ProposalService proposals) {
+      SecretMasker masker, VerifyFacts verifier, ProposalService proposals, AgentPlugins plugins, JavaLsp lsp) {
+    this.plugins = plugins;
+    this.lsp = lsp;
     this.proposals = proposals;
     this.tasks = tasks;
     this.dev = dev;
@@ -171,14 +192,14 @@ class AgentTools {
   }
 
   List<Tool> list(Role role) {
-    return tools.stream().filter(t -> t.roles().contains(role)).toList();
+    return tools.stream().filter(t -> allowed(t, role)).toList();
   }
 
   /** Runs a tool for the session; the returned text is masked. Errors are exceptions whose message goes back to the agent. */
   String call(AgentSession s, String name, JsonNode args) {
     Tool tool = tools.stream().filter(t -> t.name().equals(name)).findFirst()
         .orElseThrow(() -> new IllegalArgumentException("Không có công cụ " + name));
-    if (!tool.roles().contains(s.role)) {
+    if (!allowed(tool, s.role)) {
       throw new IllegalArgumentException("Vai " + s.role + " không dùng được " + name);
     }
     if (s.stop != null) {
@@ -187,6 +208,8 @@ class AgentTools {
     String out = switch (name) {
       case "get_spec" -> doc(s, "spec.json");
       case "get_ticket_docs" -> docs(s, args.path("names"));
+      case "doc_index" -> docIndex(s);
+      case "doc_get" -> docGet(s, args.path("ids"));
       case "search_graph" -> search(s, text(args, "query"), args.path("depth").asInt(1), args.path("direction").asText("both"));
       case "get_signatures" -> signatures(s, args);
       case "get_snippet" -> snippet(s, args);
@@ -194,12 +217,15 @@ class AgentTools {
           args.path("contains").asText(""));
       case "read_reference" -> readReference(s, text(args, "ref"), text(args, "file"), args.path("from").asInt(1),
           args.path("to").asInt(args.path("from").asInt(1) + SNIPPET_LINES - 1));
-      case "write_ticket_doc" -> writeDoc(s, text(args, "name"), text(args, "content"));
+      case "write_ticket_doc" -> writeDoc(s, text(args, "name"), args.path("section").asText("").isBlank() ? text(args, "content")
+          : DocFormat.replaceSection(text(args, "name"), optRaw(s, text(args, "name")), args.path("section").asText().strip(),
+          text(args, "content")));
       case "set_status" -> setStatus(s, text(args, "to"));
       case "set_risk" -> setRisk(s, text(args, "level"), args.path("reason").asText(""));
       case "set_depends_on" -> dependsOn(s, args.path("tasks"));
       case "run_mutation" -> mutation(s);
-      case "add_lesson" -> "Đã thêm vào lessons.md: " + tasks.addLesson(s.project, s.taskId, text(args, "text"), s.role.actor);
+      case "add_lesson" -> "Đã thêm vào lessons.md: " + tasks.addLesson(s.project, s.taskId, text(args, "text"),
+          strings(args.path("tags")), s.role.actor);
       case "set_repos" -> setRepos(s, args.path("repos"), args.path("branch").asText(""), args.path("title").asText(""));
       case "write_proposal" -> writeProposal(s, args);
       case "resolve_proposal" -> {
@@ -212,10 +238,14 @@ class AgentTools {
           args.hasNonNull("commit") ? show(s, text(args, "repo"), text(args, "commit")) : diff(s, text(args, "repo")),
           args.hasNonNull("file") ? safePath(text(args, "file")) : null);
       case "run_quality_gate" -> gate(s);
-      case "commit" -> commit(s, text(args, "repo"), text(args, "message"));
       case "write_file" -> writeFile(s, text(args, "repo"), text(args, "path"), text(args, "content"));
       case "edit_file" -> editFile(s, text(args, "repo"), text(args, "path"), text(args, "old"), text(args, "new"));
       case "delete_file" -> deleteFile(s, text(args, "repo"), text(args, "path"));
+      case "java_definition" -> lsp.definition(javaRoot(s, text(args, "repo")), javaFile(args), args.path("line").asInt(),
+          text(args, "symbol"));
+      case "java_references" -> lsp.references(javaRoot(s, text(args, "repo")), javaFile(args), args.path("line").asInt(),
+          text(args, "symbol"));
+      case "java_diagnostics" -> lsp.diagnostics(javaRoot(s, text(args, "repo")), javaFile(args));
       default -> throw new IllegalArgumentException("Không có công cụ " + name);
     };
     return mask(s, cap(out));
@@ -243,11 +273,74 @@ class AgentTools {
       if (!attached && (!TaskDocs.ALL.contains(name) || name.equals("task.md"))) {
         throw new IllegalArgumentException("Không đọc được " + name + " (yêu cầu gốc chỉ có ở dạng spec.json)");
       }
+      if (name.equals("history.md")) {
+        throw new IllegalArgumentException("history.md là nhật ký cho PMO, không phải ngữ cảnh agent (FR-147): trạng thái hiện tại ở "
+            + "summary.md, quyết định ở plan.md");
+      }
       if (s.mode == Mode.VERIFY && (name.equals("summary.md") || name.equals("trace.md"))) {
         throw new IllegalArgumentException("Phiên kiểm chứng độc lập không đọc lời giải thích của Dev (" + name + "); chỉ yêu cầu, AC "
             + "và diff (FR-113)");
       }
       sb.append("## ").append(name).append("\n\n").append(optDoc(s, name).isEmpty() ? "(chưa có)" : optDoc(s, name)).append("\n\n");
+    }
+    return sb.toString();
+  }
+
+  /** Documents the index covers for this session: never task.md or history.md; a verification never Dev's own account (FR-113). */
+  private Map<String, String> indexed(AgentSession s) {
+    Map<String, String> docs = new java.util.LinkedHashMap<>();
+    for (String name : TaskDocs.ALL) {
+      if (!name.equals("task.md") && !name.equals("history.md")
+          && !(s.mode == Mode.VERIFY && (name.equals("summary.md") || name.equals("trace.md")))) {
+        docs.put(name, optRaw(s, name));
+      }
+    }
+    return docs;
+  }
+
+  /** FR-145: one line per section and object. */
+  private String docIndex(AgentSession s) {
+    List<DocFormat.Entry> entries = DocFormat.index(indexed(s));
+    if (entries.isEmpty()) {
+      return "Ticket chưa có tài liệu định dạng mới; đọc bằng get_ticket_docs.";
+    }
+    StringBuilder sb = new StringBuilder("mã · token · tóm tắt (đã có trong ngữ cảnh: *)\n");
+    entries.forEach(e -> sb.append("- ").append(e.id()).append(e.hash().equals(s.sent.get(e.id())) ? " *" : "").append(" · ")
+        .append(e.tokens()).append(" · ").append(e.id().contains("#") ? e.title() : e.summary()).append('\n'));
+    return sb.toString();
+  }
+
+  /** FR-145 / FR-147: sections or objects by id; what the session already holds unchanged is not sent again. */
+  private String docGet(AgentSession s, JsonNode ids) {
+    if (!ids.isArray() || ids.isEmpty()) {
+      throw new IllegalArgumentException("ids phải là mảng mã, ví dụ [\"plan.md#giai-phap\", \"AC-2\"]");
+    }
+    Map<String, String> docs = indexed(s);
+    Map<String, String> objects = DocFormat.allObjects(docs);
+    StringBuilder sb = new StringBuilder();
+    for (JsonNode n : ids) {
+      String ref = n.asText().strip();
+      int hash = ref.indexOf('#');
+      String text;
+      if (hash > 0) {
+        String content = docs.getOrDefault(ref.substring(0, hash), "");
+        DocFormat.Section sec = content.isBlank() ? null : DocFormat.section(ref.substring(0, hash), content, ref.substring(hash + 1));
+        text = sec == null ? null : sec.text();
+      } else {
+        text = objects.get(ref.toUpperCase(java.util.Locale.ROOT));
+        ref = ref.toUpperCase(java.util.Locale.ROOT);
+      }
+      if (text == null) {
+        sb.append("## ").append(ref).append("\n\n(không có; xem doc_index)\n\n");
+        continue;
+      }
+      String h = DocFormat.hash(text.strip());
+      if (h.equals(s.sent.get(ref))) {
+        sb.append("## ").append(ref).append("\n\n(đã có trong ngữ cảnh phiên này, chưa đổi)\n\n");
+        continue;
+      }
+      s.sent.put(ref, h);
+      sb.append("## ").append(ref).append("\n\n").append(text.strip()).append("\n\n");
     }
     return sb.toString();
   }
@@ -470,7 +563,20 @@ class AgentTools {
     TaskService.Doc d = tasks.writeDoc(s.project, s.taskId, name, content, s.role.actor);
     s.written.add(name);
     return "Đã ghi " + name + (d.versions() > 0 ? " (v" + d.versions() + ")" : "") + (d.maskedCount() > 0 ? ", đã che " + d.maskedCount()
-        + " giá trị giống bí mật" : "");
+        + " giá trị giống bí mật" : "") + lintNote(s);
+  }
+
+  /** FR-142: the lint runs after every document write; errors must be fixed before the session ends. */
+  private String lintNote(AgentSession s) {
+    List<DocLint.Issue> issues = tasks.lint(s.project, s.taskId).stream().filter(i -> !i.code().equals("FORMAT")).toList();
+    if (issues.isEmpty()) {
+      return ". Lint: đạt.";
+    }
+    long errors = issues.stream().filter(DocLint.Issue::error).count();
+    StringBuilder sb = new StringBuilder(". Lint: ").append(errors).append(" lỗi, ").append(issues.size() - errors)
+        .append(" cảnh báo").append(errors > 0 ? " (sửa lỗi trước khi kết thúc phiên)" : "").append(":");
+    issues.stream().limit(12).forEach(i -> sb.append("\n- ").append(i));
+    return sb.toString();
   }
 
   /** FR-14: the SA's impacted services land on the ticket; once the PMO approved, only the PMO changes them. */
@@ -773,7 +879,7 @@ class AgentTools {
       sb.append(r.service()).append(": ").append(r.passed() ? "ĐẠT" : "KHÔNG ĐẠT").append('\n');
       // the command too: otherwise the agent repeats the one an older summary.md names
       r.steps().forEach(st -> sb.append("- ").append(st.name()).append(" (").append(st.command()).append("): ")
-          .append(st.passed() ? "đạt" : "không đạt\n" + st.output()).append('\n'));
+          .append(st.passed() ? "đạt" : "không đạt\n" + ToolOutput.digest(st.output())).append('\n'));
     }
     Task t = tasks.detail(s.project, s.taskId).task();
     if (t.flags().needsPmo() != null && t.flags().needsPmo().startsWith("Dev tự sửa thất bại")) {
@@ -783,7 +889,7 @@ class AgentTools {
       sb.append("Môi trường test không chạy được: ").append(t.flags().envUnavailable().reason())
           .append(". Không sửa code vì lỗi này; DevMap chờ PMO thử lại hoặc bỏ qua bước.\n");
     }
-    return sb.append("Chi tiết trong tests.md").toString();
+    return sb.append("Bản đầy đủ của log trong evidence/ (tên file: verify_facts); chỉ đọc khi bản rút gọn không đủ.").toString();
   }
 
   /** FR-108 depends_on: SA names tickets that must be Done before this one is implemented. */
@@ -795,12 +901,6 @@ class AgentTools {
     ids.forEach(x -> list.add(x.asText()));
     Task t = tasks.dependsOn(s.project, s.taskId, list, s.role.actor);
     return t.flags().dependsOn().isEmpty() ? "Không còn phụ thuộc task nào chưa Done" : "Chờ " + t.flags().dependsOn() + " xong trước";
-  }
-
-  private String commit(AgentSession s, String repo, String message) {
-    RepoView r = dev.commit(s.project, s.taskId, repo, message, s.role.actor).repos().stream()
-        .filter(v -> v.repo().equals(repo)).findFirst().orElseThrow();
-    return "Đã commit ở " + repo + " trên nhánh " + r.branch() + ": " + (r.commits().isEmpty() ? "" : r.commits().get(0));
   }
 
   private String writeFile(AgentSession s, String repo, String path, String content) {
@@ -865,13 +965,12 @@ class AgentTools {
     if (!f.startsWith(root) || f.startsWith(root.resolve(".git"))) {
       throw new IllegalArgumentException("Đường dẫn phải nằm trong worktree của ticket");
     }
-    s.edited.computeIfAbsent(repo, k -> ConcurrentHashMap.newKeySet()).add(root.relativize(f).toString().replace('\\', '/'));
     return f;
   }
 
   private String scopeWarning(AgentSession s, String repo, String path) {
     RuleService.ScopeReport r = rules.scope(s.project, repo, List.of(path));
-    return r.clean() ? "" : ". Lưu ý: file thuộc thư mục cấm/DB schema/dependency, commit sẽ chờ PMO duyệt";
+    return r.clean() ? "" : ". Lưu ý: file thuộc thư mục cấm/DB schema/dependency, PMO phải duyệt trước khi commit";
   }
 
   /** NFR-10: repo, service and rule of a tool call for the audit log; the service comes from the file path when there is one. */
@@ -888,7 +987,6 @@ class AgentTools {
     }
     String rule = switch (name) {
       case "write_file", "edit_file", "delete_file" -> "scope + chặn file bí mật (FR-32, FR-34)";
-      case "commit" -> "git.commit_template, scope";
       case "run_quality_gate" -> "quality: tách lớp, phân tích tĩnh, unit test";
       case "set_status", "set_repos", "set_risk", "set_depends_on", "run_mutation",
           "add_lesson" -> "bảng chuyển trạng thái CR-04 §7, cổng duyệt PMO, luật cứng FR-103";
@@ -910,6 +1008,24 @@ class AgentTools {
     return p;
   }
 
+  private boolean allowed(Tool t, Role role) {
+    return t.roles().contains(role) && (!t.name().startsWith("java_") || plugins.granted(role, "lsp-java"));
+  }
+
+  /** JDT.LS works on files on disk: the ticket worktree when there is one, else the repo folder itself. */
+  private Path javaRoot(AgentSession s, String repo) {
+    RepoView w = worktree(s, repo);
+    return w != null ? Path.of(w.worktree()) : repoConfig(s, repo).dir();
+  }
+
+  private static String javaFile(JsonNode args) {
+    String file = safePath(text(args, "file")).replace('\\', '/');
+    if (!file.endsWith(".java")) {
+      throw new IllegalArgumentException("Chỉ file .java: " + file);
+    }
+    return file;
+  }
+
   private RepoView worktree(AgentSession s, String repo) {
     return dev.view(s.project, s.taskId).repos().stream().filter(r -> r.repo().equals(repo) && r.head() != null).findFirst().orElse(null);
   }
@@ -921,8 +1037,17 @@ class AgentTools {
             + "; code ngoài dự án thì đọc bằng list_reference/read_reference nếu PMO đã thêm vào Thư mục tham khảo"));
   }
 
+  /** FR-134: the agent gets the body; the front matter is for DevMap and the reader page. */
   private String doc(AgentSession s, String name) {
-    return tasks.readDoc(s.project, s.taskId, name).content();
+    return DocFormat.body(tasks.readDoc(s.project, s.taskId, name).content());
+  }
+
+  private String optRaw(AgentSession s, String name) {
+    try {
+      return tasks.readDoc(s.project, s.taskId, name).content();
+    } catch (NoSuchElementException e) {
+      return "";
+    }
   }
 
   String optDoc(AgentSession s, String name) {
@@ -944,6 +1069,14 @@ class AgentTools {
 
   private static String cap(String text) {
     return text.length() <= MAX_TEXT ? text : text.substring(0, MAX_TEXT) + "\n…(đã cắt, hỏi hẹp hơn)";
+  }
+
+  private static List<String> strings(JsonNode array) {
+    List<String> out = new ArrayList<>();
+    if (array != null && array.isArray()) {
+      array.forEach(x -> out.add(x.asText()));
+    }
+    return out;
   }
 
   private static String text(JsonNode args, String field) {

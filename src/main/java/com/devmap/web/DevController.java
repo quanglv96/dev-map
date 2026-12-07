@@ -19,15 +19,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Dev side of a ticket: worktrees, commit, quality gate, push. Calls come from the PMO's browser, so they act as the PMO. */
+/** Dev side of a ticket: checkout, quality gate, the one commit and push. Calls come from the PMO's browser, so they act as the PMO. */
 @RestController
 @RequestMapping("/api/projects/{project}/tasks/{id}")
 public class DevController {
 
-  public record CommitRequest(String repo, String message) {
-  }
-
-  /** agent: approved on the room card, the agent goes on; false when the PMO commits right after (Code tab, waive gate). */
+  /** agent: approved on the room card, the agent goes on; false when the PMO waives the gate right after. */
   public record ApproveRequest(String repo, List<String> files, boolean agent) {
   }
 
@@ -91,17 +88,12 @@ public class DevController {
     return check;
   }
 
-  @PostMapping("/dev/commit")
-  public TicketGitService.View commit(@PathVariable String project, @PathVariable String id, @RequestBody CommitRequest req) {
-    return dev.commit(project, id, req.repo(), req.message(), Actor.PMO);
-  }
-
   @PostMapping("/dev/gate")
   public List<QualityGate.Result> gate(@PathVariable String project, @PathVariable String id) {
     return dev.gate(project, id, Actor.PMO);
   }
 
-  /** D-65: PMO vouches for the current commits instead of the gate; SA verification starts as it does after Dev hands over. */
+  /** D-65: PMO vouches for the current code instead of the gate; SA verification starts as it does after Dev hands over. */
   @PostMapping("/dev/waive-gate")
   public void waiveGate(@PathVariable String project, @PathVariable String id, @RequestBody WaiveRequest req) {
     dev.waiveGate(project, id, req.reason(), Actor.PMO);

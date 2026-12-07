@@ -95,6 +95,18 @@ public class TaskRepository {
 
   public void writeTask(Path folder, Task task, String body) {
     Yaml.writeText(folder.resolve("task.md"), FRONT + Yaml.toText(task) + FRONT + body);
+    writeIndex(folder);
+  }
+
+  /** FR-141: index.json of the ticket (sections and objects of its documents), rebuilt whenever a document changes. */
+  public void writeIndex(Path folder) {
+    java.util.Map<String, String> docs = new java.util.TreeMap<>();
+    TaskDocs.ALL.forEach(n -> readDoc(folder, n).ifPresent(c -> docs.put(n, c)));
+    try {
+      Yaml.writeText(folder.resolve("index.json"), JSON.writeValueAsString(DocFormat.index(docs)) + "\n");
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
   }
 
   public void writeSpec(Path folder, Spec spec) {
@@ -160,8 +172,12 @@ public class TaskRepository {
     return Files.isRegularFile(f) ? Optional.of(read(f)) : Optional.empty();
   }
 
+  /** FR-134: formatted documents get DevMap's front matter; every ticket document but history.md refreshes index.json. */
   public void writeDoc(Path folder, String name, String content) {
-    Yaml.writeText(folder.resolve(name), content);
+    Yaml.writeText(folder.resolve(name), DocFormat.normalize(name, content));
+    if (TaskDocs.ALL.contains(name) && !name.equals("history.md")) {
+      writeIndex(folder);
+    }
   }
 
   /** Read-append-write under one lock: SA and Dev sessions of one ticket run side by side (FR-74) and both log to history.md. */

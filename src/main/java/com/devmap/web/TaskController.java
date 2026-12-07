@@ -2,6 +2,8 @@ package com.devmap.web;
 
 import com.devmap.agent.AgentService;
 import com.devmap.orchestration.Orchestrator;
+import com.devmap.ticket.DevState;
+import com.devmap.ticket.RiskLevel;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
@@ -24,7 +26,9 @@ import org.springframework.web.bind.annotation.RestController;
 public class TaskController {
 
   /** analyze: send SA to analyse the new ticket right away (the form ticks it by default; scripts opt in). */
-  public record CreateTaskRequest(String type, String code, String title, String request, Boolean analyze) {
+  /** CR-05: branch "direct" = code on the base branch; risk null/blank = SA proposes; autoRun false = PMO starts Dev by hand. */
+  public record CreateTaskRequest(String type, String code, String title, String request, Boolean analyze, String branch,
+      String risk, Boolean autoRun, Boolean pmoTest, Boolean apiTest) {
   }
 
   public record TransitionRequest(String to) {
@@ -80,7 +84,10 @@ public class TaskController {
   @PostMapping("/projects/{project}/tasks")
   @ResponseStatus(HttpStatus.CREATED)
   public TaskService.Created create(@PathVariable String project, @RequestBody CreateTaskRequest req) {
-    TaskService.Created created = tasks.create(project, req.type(), req.code(), req.title(), req.request());
+    DevState.Options options = new DevState.Options(Boolean.FALSE.equals(req.autoRun()), Boolean.TRUE.equals(req.pmoTest()),
+        Boolean.TRUE.equals(req.apiTest()), req.risk() == null || req.risk().isBlank() ? null : RiskLevel.parse(req.risk()));
+    TaskService.Created created = tasks.create(project, req.type(), req.code(), req.title(), req.request(),
+        "direct".equals(req.branch()), options);
     if (Boolean.TRUE.equals(req.analyze())) {
       agents.analyzeNew(project, created.task().id());
     }

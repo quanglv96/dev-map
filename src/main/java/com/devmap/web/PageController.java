@@ -11,4 +11,10 @@ public class PageController {
   public String project() {
     return "forward:/project.html";
   }
+
+  /** localhost:7070/{project}/docs/{ticket}: every document of one ticket on one readable page, with its figures. */
+  @GetMapping("/{project:[a-z0-9][a-z0-9-]*}/docs/{ticket:[A-Za-z0-9][A-Za-z0-9_.-]*}")
+  public String docs() {
+    return "forward:/docs.html";
+  }
 }

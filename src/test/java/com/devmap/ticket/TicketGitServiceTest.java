@@ -76,8 +76,9 @@ class TicketGitServiceTest {
   }
 
   /**
-   * FR-24/26/27, NFR-07, AC-05, AC-10: worktree per repo from the newest base branch, commits carry the code, scope needs the PMO,
-   * the layering violation fails the gate, SA only after a passing gate, push only by the PMO and only of the verified commit.
+   * FR-24/26/27, NFR-07, AC-05, AC-10: ticket branch per repo from the newest base branch, Dev never commits, scope needs the PMO,
+   * the layering violation fails the gate, SA only after a passing gate on the code as it is, and the PMO's push confirmation makes
+   * the ticket's one commit and pushes it.
    */
   @Test
   void ticketFromWorktreeToConfirmedPush() throws Exception {
@@ -106,10 +107,9 @@ class TicketGitServiceTest {
     assertThatThrownBy(() -> dev.approve("shop", id, "order-service", List.of("pom.xml"), Actor.DEV)).isInstanceOf(PmoOnlyException.class);
     Files.writeString(order.resolve(".env"), "X=1\n");
     dev.approve("shop", id, "order-service", List.of("pom.xml"), Actor.PMO);
-    assertThatThrownBy(() -> dev.commit("shop", id, "order-service", "add refund", Actor.DEV)).hasMessageContaining(".env");
+    assertThatThrownBy(() -> dev.commit("shop", id, "order-service", "add refund", Actor.PMO)).hasMessageContaining(".env");
     git.run(order, "checkout", "--", ".env");
-    dev.commit("shop", id, "order-service", "add refund", Actor.DEV);
-    assertThat(git.run(order, "log", "-1", "--format=%s").output()).isEqualTo("NYX-7: add refund");
+    String base = git.head(order);
 
     // AIR-13 / AC-10: SA only after a passing gate; a change that adds a Controller → Repository shortcut fails it
     assertThatThrownBy(() -> tasks.transition("shop", id, "verify", Actor.DEV)).hasMessageContaining("quality gate");
@@ -117,27 +117,25 @@ class TicketGitServiceTest {
     Files.writeString(refund, "package com.shop.order.web;\n\nimport com.shop.order.repository.OrderRepository;\n\n"
         + "@org.springframework.web.bind.annotation.RestController\npublic class RefundController {\n"
         + "  private final OrderRepository orders = null;\n}\n");
-    dev.commit("shop", id, "order-service", "refund endpoint", Actor.DEV);
     List<QualityGate.Result> results = dev.gate("shop", id, Actor.DEV);
     assertThat(results).filteredOn(r -> r.service().equals("order-service")).singleElement()
         .satisfies(r -> assertThat(r.passed()).isFalse());
     assertThat(tasks.readDoc("shop", id, "tests.md").content()).contains("RefundController → OrderRepository", "KHÔNG ĐẠT");
-    // uncommitted files are a failing step naming them, so the agent reading the steps sees what blocks the gate
-    Path stray = order.resolve("stray.txt");
-    Files.writeString(stray, "x");
-    assertThat(dev.gate("shop", id, Actor.DEV)).flatMap(QualityGate.Result::steps).filteredOn(st -> st.name().equals("uncommitted"))
-        .singleElement().satisfies(st -> assertThat(st.output()).contains("stray.txt"));
-    Files.delete(stray);
     Files.delete(refund);
-    dev.commit("shop", id, "order-service", "route refund through service", Actor.DEV);
     // the violation already on the base branch (OrderReportController) is listed but does not block this ticket
     assertThat(dev.gate("shop", id, Actor.DEV)).allMatch(QualityGate.Result::passed);
     assertThat(tasks.readDoc("shop", id, "tests.md").content()).contains("Vi phạm có sẵn", "OrderReportController", "ĐẠT");
+    assertThat(git.head(order)).isEqualTo(base); // gate passed on uncommitted code: nothing committed yet
+    // an edit after the gate is not the code that passed: SA waits until the gate runs again on it
+    Path stray = order.resolve("stray.txt");
+    Files.writeString(stray, "x");
+    assertThatThrownBy(() -> tasks.transition("shop", id, "verify", Actor.DEV)).hasMessageContaining("quality gate");
+    Files.delete(stray);
     tasks.transition("shop", id, "verify", Actor.DEV);
     tasks.transition("shop", id, "wait_confirm", Actor.SA);
 
     String changes = tasks.readDoc("shop", id, "changes.md").content();
-    assertThat(changes).contains("feature/NYX-7-hoan-tien", "NYX-7: add refund", "RefundService.java", "Push: chưa");
+    assertThat(changes).contains("feature/NYX-7-hoan-tien", "RefundService.java", "Push: chưa", "Chưa commit");
 
     // AC-05: no push without the PMO, Done only through the confirmed push
     Path origin = tmp.resolve("origin/order-service.git");
@@ -146,6 +144,9 @@ class TicketGitServiceTest {
     assertThat(git.run(origin, "rev-parse", "--verify", "--quiet", "refs/heads/feature/NYX-7-hoan-tien").ok()).isFalse();
     dev.confirmPush("shop", id, Actor.PMO);
     assertThat(git.run(origin, "rev-parse", "refs/heads/feature/NYX-7-hoan-tien").output()).isEqualTo(git.head(order));
+    assertThat(git.log(order, base, git.head(order))).singleElement().asString().endsWith("NYX-7: Hoàn tiền"); // the one commit
+    assertThat(git.show(order, "HEAD", "pom.xml")).contains("<!-- dep -->");
+    assertThat(git.uncommitted(order)).isEmpty();
     assertThat(git.run(tmp.resolve("origin/payment-service.git"), "branch", "--list", "feature/*").output()).isEmpty();
     assertThat(tasks.detail("shop", id).task().status()).isEqualTo(TaskStatus.DONE);
     assertThat(tasks.readDoc("shop", id, "history.md").content()).contains("PMO xác nhận push");
@@ -167,7 +168,6 @@ class TicketGitServiceTest {
     Files.writeString(order.resolve(code), "package com.shop.order.service;\n\npublic class RefundService {\n}\n");
     Files.createDirectories(order.resolve(test).getParent());
     Files.writeString(order.resolve(test), "package com.shop.order.service;\n\nclass RefundServiceTest {\n}\n");
-    dev.commit("shop", id, "order-service", "add refund", Actor.DEV);
     assertThat(dev.gate("shop", id, Actor.DEV)).allMatch(QualityGate.Result::passed);
     tasks.transition("shop", id, "verify", Actor.DEV);
     tasks.transition("shop", id, "wait_confirm", Actor.SA);
@@ -193,7 +193,7 @@ class TicketGitServiceTest {
   }
 
   /** FR-30: a ticket branch matching a protected pattern can neither be worked on nor pushed; there is no force flag. */
-  /** D-65: only the PMO, only with a reason and everything committed; the waived commit then pushes like a passed one. */
+  /** D-65: only the PMO, only with a reason; the waived code (uncommitted) then pushes like a passed one. */
   /** Start checks out the main branch and pulls it, then branches off under the short English name SA gave. */
   @Test
   void startPullsTheMainBranchThenUsesTheEnglishBranchName() throws Exception {
@@ -221,14 +221,14 @@ class TicketGitServiceTest {
 
     assertThatThrownBy(() -> dev.waiveGate("shop", id, "build cần token", Actor.DEV)).isInstanceOf(PmoOnlyException.class);
     assertThatThrownBy(() -> dev.waiveGate("shop", id, " ", Actor.PMO)).hasMessageContaining("lý do");
-    assertThatThrownBy(() -> dev.waiveGate("shop", id, "build cần token", Actor.PMO)).hasMessageContaining("chưa commit");
-    Files.delete(order.resolve("stray.txt"));
 
     dev.waiveGate("shop", id, "build cần token GitHub, PMO build tay đạt", Actor.PMO);
     assertThat(tasks.detail("shop", id).task().status()).isEqualTo(TaskStatus.VERIFY);
     assertThat(tasks.readDoc("shop", id, "tests.md").content()).contains("PMO bỏ qua gate", "PMO build tay đạt");
     assertThat(tasks.readDoc("shop", id, "history.md").content()).contains("PMO bỏ qua quality gate");
     assertThatThrownBy(() -> dev.waiveGate("shop", id, "lần nữa", Actor.PMO)).hasMessageContaining("Dev triển khai");
+    assertThat(dev.view("shop", id).repos()).filteredOn(r -> r.repo().equals("order-service")).singleElement()
+        .satisfies(r -> assertThat(r.gatePassed()).isTrue());
   }
 
   @Test
@@ -240,14 +240,13 @@ class TicketGitServiceTest {
     assertThatThrownBy(() -> git.push(repos.resolve("order-service"), "0".repeat(40), "+main")).hasMessageContaining("không hợp lệ");
   }
 
-  /** Commits made after the gate passed (e.g. by hand in the worktree) are not pushed until they pass again. */
+  /** Code changed after the gate passed (e.g. a commit by hand in the repo) is not pushed until it passes again. */
   @Test
   void pushOnlyTheVerifiedCommit() throws Exception {
     String id = readyTicket();
     tasks.setRepos("shop", id, List.of("payment-service"), Actor.PMO);
     Path wt = Path.of(dev.start("shop", id, Actor.PMO).repos().get(0).worktree());
     Files.writeString(wt.resolve("CHANGELOG.md"), "refund\n");
-    dev.commit("shop", id, "payment-service", "changelog", Actor.PMO);
     dev.gate("shop", id, Actor.PMO);
     tasks.transition("shop", id, "verify", Actor.DEV);
     tasks.transition("shop", id, "wait_confirm", Actor.SA);
@@ -256,7 +255,7 @@ class TicketGitServiceTest {
     assertThatThrownBy(() -> dev.confirmPush("shop", id, Actor.PMO)).hasMessageContaining("chưa qua quality gate");
   }
 
-  /** PMO option: no ticket branch; the worktree is detached on the base branch and the confirmed push lands on it. */
+  /** PMO option: no ticket branch, no checkout: code on the branch the repo is on (here main); the one commit is pushed there. */
   @Test
   void directModePushesToTheBaseBranch() throws Exception {
     String id = readyTicket();
@@ -269,16 +268,54 @@ class TicketGitServiceTest {
     assertThat(wt).isEqualTo(repos.resolve("payment-service"));
     assertThat(git.run(wt, "branch", "--show-current").output()).isEqualTo("main"); // edited right on the base branch
     assertThatThrownBy(() -> dev.setDirect("shop", id, false, Actor.PMO)).hasMessageContaining("worktree");
+    String before = git.head(wt);
     Files.writeString(wt.resolve("CHANGELOG.md"), "refund\n");
-    dev.commit("shop", id, "payment-service", "changelog", Actor.PMO);
     dev.gate("shop", id, Actor.PMO);
     tasks.transition("shop", id, "verify", Actor.DEV);
     tasks.transition("shop", id, "wait_confirm", Actor.SA);
     dev.confirmPush("shop", id, Actor.PMO);
+    assertThat(git.log(wt, before, git.head(wt))).singleElement().asString().endsWith("NYX-7: Hoàn tiền");
     Path origin = tmp.resolve("origin/payment-service.git");
     assertThat(git.run(origin, "rev-parse", "refs/heads/main").output()).isEqualTo(git.head(wt));
     assertThat(git.run(origin, "branch", "--list", "feature/*").output()).isEmpty();
     assertThat(git.run(repos.resolve("payment-service"), "branch", "--show-current").output()).isEqualTo("main");
+  }
+
+  /**
+   * Direct mode on a branch that is not the base: DevMap does not check anything out, codes on that branch, keeps the code
+   * uncommitted across a second pull of the base (next Dev session), and pushes the one commit to that branch.
+   */
+  @Test
+  void directModeCodesOnTheCheckedOutBranch() throws Exception {
+    String id = readyTicket();
+    tasks.setRepos("shop", id, List.of("payment-service"), Actor.PMO);
+    dev.setDirect("shop", id, true, Actor.PMO);
+    Path wt = repos.resolve("payment-service");
+    git.run(wt, "checkout", "-q", "-b", "hotfix/local");
+    TicketGitService.RepoView r = dev.start("shop", id, Actor.PMO).repos().get(0);
+    assertThat(r.branch()).isEqualTo("hotfix/local");
+    assertThat(git.currentBranch(wt)).isEqualTo("hotfix/local");
+    String before = git.head(wt);
+    Files.writeString(wt.resolve("CHANGELOG.md"), "refund\n");
+    Path side = tmp.resolve("teammate"); // a teammate pushes to main meanwhile; the repo itself stays on hotfix/local
+    git.run(wt, "worktree", "add", "-q", side.toString(), "main");
+    Files.writeString(side.resolve("OTHER.md"), "from a teammate\n");
+    git.run(side, "add", "OTHER.md");
+    git.run(side, "commit", "-q", "-m", "teammate");
+    git.run(side, "push", "-q", "origin", "main");
+    git.run(wt, "worktree", "remove", side.toString());
+    dev.start("shop", id, Actor.DEV); // next Dev session: base pulled in, own uncommitted code kept
+    assertThat(git.currentBranch(wt)).isEqualTo("hotfix/local");
+    assertThat(wt.resolve("OTHER.md")).exists();
+    assertThat(git.uncommitted(wt)).containsExactly("CHANGELOG.md");
+    assertThat(git.run(wt, "stash", "list").output()).isEmpty();
+    dev.gate("shop", id, Actor.PMO);
+    tasks.transition("shop", id, "verify", Actor.DEV);
+    tasks.transition("shop", id, "wait_confirm", Actor.SA);
+    dev.confirmPush("shop", id, Actor.PMO);
+    assertThat(git.log(wt, before, git.head(wt))).hasSize(2).first().asString().endsWith("NYX-7: Hoàn tiền"); // + the teammate's
+    assertThat(git.run(tmp.resolve("origin/payment-service.git"), "rev-parse", "refs/heads/hotfix/local").output())
+        .isEqualTo(git.head(wt));
   }
 
   /**
@@ -298,7 +335,7 @@ class TicketGitServiceTest {
     DevState.RepoWork other = state.repo("payment-service");
     String pushed = git.head(payment);
     taskRepo.writeDevState(folder, state.with(new DevState.RepoWork(other.repo(), "Z:/other-machine/payment-service", other.branch(),
-        other.baseBranch(), other.baseCommit(), pushed, pushed, other.pulledAt())));
+        other.baseBranch(), other.baseCommit(), git.tree(payment, pushed), pushed, other.pulledAt())));
     tasks.setRepos("shop", id, List.of("order-service"), Actor.PMO);
 
     assertThat(dev.view("shop", id).repos()).filteredOn(r -> r.repo().equals("payment-service")).singleElement()
@@ -309,7 +346,6 @@ class TicketGitServiceTest {
     assertThat(dev.diff("shop", id, "payment-service")).isNotNull();
 
     Files.writeString(order.resolve("CHANGELOG.md"), "refund\n");
-    dev.commit("shop", id, "order-service", "changelog", Actor.DEV);
     assertThat(dev.gate("shop", id, Actor.DEV)).isNotEmpty().allMatch(r -> !r.service().equals("payment-service"));
     tasks.transition("shop", id, "verify", Actor.DEV);
     tasks.transition("shop", id, "wait_confirm", Actor.SA);
@@ -358,7 +394,7 @@ class TicketGitServiceTest {
     DevState.RepoWork w = st.repo("payment-service");
     taskRepo.writeDevState(folder, st.with(new DevState.RepoWork(w.repo(), old.toString().replace('\\', '/'), w.branch(),
         w.baseBranch(), w.baseCommit(), null, null, w.pulledAt())));
-    assertThatThrownBy(() -> dev.commit("shop", id, "payment-service", "x", Actor.DEV)).hasMessageContaining("nhánh null");
+    assertThatThrownBy(() -> dev.commit("shop", id, "payment-service", "x", Actor.PMO)).hasMessageContaining("không có thay đổi");
 
     TicketGitService.RepoView r = dev.start("shop", id, Actor.PMO).repos().get(0);
     assertThat(Path.of(r.worktree())).isEqualTo(main);
@@ -366,7 +402,6 @@ class TicketGitServiceTest {
     assertThat(r.uncommitted()).containsExactlyInAnyOrder("README.md", "NEW.md");
     assertThat(Files.readString(main.resolve("README.md"))).contains("edited in the old worktree");
     assertThat(git.run(main, "stash", "list").output()).isEmpty();
-    dev.commit("shop", id, "payment-service", "moved", Actor.DEV);
   }
 
   /** The gate scopes lint to the lines a ticket changed: committed edits, uncommitted edits, deletions, untracked files. */

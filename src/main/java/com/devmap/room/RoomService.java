@@ -163,6 +163,7 @@ public class RoomService {
 
   /** FR-92 B3: both tickets touch the same files → flag both and ask the PMO which goes first. */
   private void overlap(String project, String id, String other) {
+    dev.writeChanges(project, id); // Dev's code is not committed: changes.md may predate its latest edits
     Set<String> mine = files(project, id);
     mine.retainAll(files(project, other));
     if (mine.isEmpty()) {
@@ -181,7 +182,7 @@ public class RoomService {
 
   /**
    * The PMO's answer to the file-overlap question (FR-92 B3, AC-59). The chosen ticket goes on (a READY one starts now); every other
-   * one waits for it through depends_on, and one already implementing is paused safely with its work in a WIP commit (group H).
+   * one waits for it through depends_on, and one already implementing is paused safely, its code kept uncommitted (group H).
    */
   public void priority(String project, String id, String first) {
     Task t = tasks.detail(project, id).task();
@@ -212,7 +213,7 @@ public class RoomService {
         agents.pause(project, other);
       }
       agents.card(project, other, Card.notice("warn", "PMO ưu tiên " + first + " (chạm cùng file): task này "
-          + (working ? "tạm dừng ở điểm an toàn (commit WIP cục bộ); bấm Tiếp tục khi " + first + " xong."
+          + (working ? "tạm dừng ở điểm an toàn (code giữ nguyên, chưa commit); bấm Tiếp tục khi " + first + " xong."
               : "chờ " + first + " xong mới triển khai.")));
     }
   }

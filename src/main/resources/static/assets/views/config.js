@@ -87,6 +87,47 @@ async function renderReferences(target, name) {
     status));
 }
 
+const num = (n) => Number(n).toLocaleString();
+const pct = (r) => `${Math.round(r * 100)}%`;
+
+function rowsTable(title, rows) {
+  return el("table", { class: "small" },
+    el("caption", {}, title),
+    el("thead", {}, el("tr", {}, ["", t("tokens.calls"), t("tokens.total"), t("tokens.output"), t("tokens.cache"), "USD"]
+      .map((h) => el("th", {}, h)))),
+    el("tbody", {}, rows.map((r) => el("tr", {}, [r.key, r.calls, num(r.input + r.output + r.cacheRead + r.cacheWrite), num(r.output),
+      pct(r.cacheHit), r.costUsd.toFixed(2)].map((v) => el("td", {}, String(v)))))));
+}
+
+/** FR-132: where the agents' tokens go, per ticket, step, role and model; the 10 heaviest input components; cache hit rate. */
+async function renderTokens(target, name) {
+  const ticket = el("input", { placeholder: t("tokens.ticket"), class: "short" });
+  const since = el("input", { type: "date" });
+  const out = el("div");
+  const load = async () => {
+    try {
+      const q = new URLSearchParams({ ticket: ticket.value.trim(), since: since.value });
+      const r = await api(`/api/projects/${encodeURIComponent(name)}/tokens?${q}`);
+      const x = r.total;
+      out.replaceChildren(
+        el("p", {}, t("tokens.summary", { calls: x.calls, total: num(x.input + x.output + x.cacheRead + x.cacheWrite),
+          cache: pct(x.cacheHit), usd: x.costUsd.toFixed(2) })),
+        rowsTable(t("tokens.byTicket"), r.byTicket), rowsTable(t("tokens.byStep"), r.byStep),
+        rowsTable(t("tokens.byRole"), r.byRole), rowsTable(t("tokens.byModel"), r.byModel),
+        el("table", { class: "small" }, el("caption", {}, t("tokens.top")),
+          el("tbody", {}, r.topParts.map((p) => el("tr", {}, el("td", {}, p.name), el("td", {}, num(p.tokens)),
+            el("td", {}, `${p.calls} ${t("tokens.calls")}`))))));
+    } catch (err) {
+      showError(out, err);
+    }
+  };
+  target.replaceChildren(el("fieldset", { class: "form" }, el("legend", {}, t("tokens.title")),
+    el("small", { class: "muted" }, t("tokens.hint")),
+    el("div", { class: "row" }, ticket, since, el("button", { type: "button", class: "primary", onclick: load }, t("tokens.load"))),
+    out));
+  await load();
+}
+
 /** Renders the form into target; onSaved(project) is called with the saved project. */
 export function renderConfig(target, project, onSaved) {
   const c = project.config;
@@ -141,9 +182,11 @@ export function renderConfig(target, project, onSaved) {
   });
   const sync = el("div");
   const refs = el("div");
-  target.replaceChildren(el("h2", {}, t("projectConfig")), form, refs, sync,
+  const tokens = el("div");
+  target.replaceChildren(el("h2", {}, t("projectConfig")), form, refs, sync, tokens,
     el("p", {}, el("a", { href: `/api/projects/${encodeURIComponent(project.name)}/export`, download: `devmap-${project.name}.zip` },
       t("sync.export")), " ", el("small", { class: "muted" }, t("sync.exportHint"))));
   renderSyncSettings(sync, project.name).catch((err) => showError(sync, err));
   renderReferences(refs, project.name).catch((err) => showError(refs, err));
+  renderTokens(tokens, project.name).catch((err) => showError(tokens, err));
 }

@@ -2,6 +2,7 @@ package com.devmap.web;
 
 import com.devmap.agent.AgentService;
 import com.devmap.agent.ChatMessage;
+import com.devmap.agent.TokenLog;
 import com.devmap.proposal.ProposalService;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +65,13 @@ public class AgentController {
   @GetMapping("/agents")
   public AgentService.Activity activity(@PathVariable String project) {
     return agents.activity(project);
+  }
+
+  /** FR-132: token report; ticket and since (yyyy-MM-dd) are optional filters. */
+  @GetMapping("/tokens")
+  public TokenLog.Report tokens(@PathVariable String project, @RequestParam(required = false) String ticket,
+      @RequestParam(required = false) String since) {
+    return agents.tokens(project, ticket, since);
   }
 
   /** FR-40: tokens of the project and the account quota Claude Code reports. */

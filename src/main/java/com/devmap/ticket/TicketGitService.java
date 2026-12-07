@@ -23,10 +23,10 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 /**
- * Dev side of a ticket (FR-24, FR-26, FR-27, FR-30 → FR-32): the ticket branch checked out in each service repo itself (PMO
- * decision, no worktree copies), base branch pulled first, commits carrying the ticket code within the allowed scope, the
- * quality gate, and the push only the PMO can confirm. Works the same whether the PMO clicks (Phase 4) or the Dev agent calls it
- * (Phase 5).
+ * Dev side of a ticket (FR-24, FR-26, FR-27, FR-30 → FR-32): code on the branch the ticket uses in each service repo itself (the
+ * ticket branch, or with "direct" the branch the repo is on; no worktree copies), base branch pulled first, the quality gate on
+ * the uncommitted code, and one commit carrying the ticket code made and pushed only when the PMO confirms. Works the same
+ * whether the PMO clicks (Phase 4) or the Dev agent calls it (Phase 5).
  */
 @Service
 public class TicketGitService {
@@ -94,14 +94,37 @@ public class TicketGitService {
       if (base == null) {
         throw new IllegalStateException(name + ": không có nhánh nền " + rc.baseBranch());
       }
-      String target = dev.direct() ? rc.baseBranch() : t.branch();
       RepoWork w = dev.repo(name);
+      String current = git.currentBranch(main);
+      // direct: no checkout, code on the branch the repo is on (the one this ticket started on, once started)
+      String target = !dev.direct() ? t.branch() : w != null ? w.branch() : current;
+      if (target == null) {
+        throw new IllegalStateException(name + ": repo đang ở detached HEAD; checkout một nhánh trước");
+      }
       String moved = dropOldWorktree(id, name, main, w);
-      // always from the main branch: check it out and pull it first, then (create and) switch to the ticket branch
-      checkoutInRepo(project, id, name, main, rc.baseBranch(), base);
-      git.fastForward(main, base);
-      checkoutInRepo(project, id, name, main, target, base);
-      git.merge(main, base); // no-op for a new branch; brings an existing ticket branch up to date
+      // code is committed once, when the PMO confirms: this ticket's uncommitted code rides along the pull in a stash
+      String kept = w != null && target.equals(current) && !git.uncommitted(main).isEmpty()
+          ? git.stash(main, "devmap " + id + " " + name + ": code chưa commit") : null;
+      try {
+        if (!dev.direct()) { // from the main branch: check it out and pull it first, then (create and) switch to the ticket branch
+          checkoutInRepo(project, id, name, main, rc.baseBranch(), base);
+          git.fastForward(main, base);
+        }
+        checkoutInRepo(project, id, name, main, target, base);
+        if (kept == null && !git.uncommitted(main).isEmpty()) { // code parked while another ticket had the repo, just put back
+          kept = git.stash(main, "devmap " + id + " " + name + ": code chưa commit");
+        }
+        if (target.equals(rc.baseBranch())) {
+          git.fastForward(main, base);
+        } else {
+          git.merge(main, base); // a fast-forward while the branch holds no commit of its own
+        }
+      } catch (RuntimeException e) {
+        throw restoreKept(main, target, base, kept, e);
+      }
+      if (kept != null) {
+        git.applyStash(main, kept);
+      }
       String path = main.toString().replace('\\', '/');
       w = w == null ? new RepoWork(name, path, target, rc.baseBranch(), null, null, null, null)
           : new RepoWork(name, path, w.branch(), w.baseBranch(), w.baseCommit(), w.gateHead(), w.pushedHead(), w.pulledAt());
@@ -113,7 +136,9 @@ public class TicketGitService {
             + " vào repo service (stash " + moved.substring(0, 8) + ")");
       }
       tasks.history(s, actor, name, "pull nhánh nền trước khi làm (AIR-04)",
-          name + ": checkout và pull nhánh nền " + rc.baseBranch() + " @" + base.substring(0, 8) + ", rồi chuyển sang " + target
+          name + (dev.direct() ? ": pull nhánh nền " + rc.baseBranch() + " @" + base.substring(0, 8) + " vào nhánh hiện tại " + target
+          : ": checkout và pull nhánh nền " + rc.baseBranch() + " @" + base.substring(0, 8) + ", rồi chuyển sang " + target)
+          + (kept == null ? "" : ", giữ nguyên code chưa commit")
           + (fetchError == null ? "" : " (fetch lỗi, dùng dữ liệu đã có: " + fetchError + ")"));
     }
     repo.writeDevState(s.folder(), dev);
@@ -212,11 +237,33 @@ public class TicketGitService {
       }
       // the ticket's own branch, not HEAD: once it waits for push another ticket may have the repo checked out
       String head = git.tip(wt, w.branch());
-      List<String> dirty = checkedOut(w) ? git.uncommitted(wt) : List.of();
+      List<String> dirty = pending(w);
       out.add(new RepoView(w.repo(), w.branch(), w.baseBranch(), w.baseCommit(), head, git.log(wt, w.baseCommit(), head),
-          git.changedFiles(wt, w.baseCommit(), head), dirty, head.equals(w.gateHead()), w.pushedHead(), w.worktree()));
+          files(w, head, dirty), dirty, gatePassed(w), w.pushedHead(), w.worktree()));
     }
     return new View(out, rules.protectedBranches(project), tasks.devState(project, s).direct());
+  }
+
+  /** Files the ticket changed since its base: committed ones plus what is still only on disk. */
+  private List<String> files(RepoWork w, String head, List<String> dirty) {
+    Set<String> all = new LinkedHashSet<>(git.changedFiles(Path.of(w.worktree()), w.baseCommit(), head));
+    all.addAll(dirty);
+    return List.copyOf(all);
+  }
+
+  /** The ticket's code not committed yet: on disk while its branch is checked out, else set aside (parked) for another ticket. */
+  private List<String> pending(RepoWork w) {
+    Path wt = Path.of(w.worktree());
+    if (checkedOut(w)) {
+      return git.uncommitted(wt);
+    }
+    String parked = git.parked(wt, w.branch());
+    return parked == null ? List.of() : git.parkedFiles(wt, w.branch(), parked);
+  }
+
+  /** The last passing gate ran on exactly this code (gateHead is the tree of the code, committed or not). */
+  private boolean gatePassed(RepoWork w) {
+    return w.gateHead() != null && w.gateHead().equals(git.workTree(Path.of(w.worktree()), w.branch()));
   }
 
   /**
@@ -243,13 +290,13 @@ public class TicketGitService {
   public String diff(String project, String id, String repoName) {
     RepoWork w = work(project, tasks.stored(project, id), repoName);
     Path wt = Path.of(w.worktree());
-    return git.diffText(wt, w.baseCommit(), git.tip(wt, w.branch()), checkedOut(w));
+    return git.diffText(wt, w.baseCommit(), w.branch());
   }
 
   public ScopeCheck checkScope(String project, String id, String repoName) {
     Stored s = tasks.stored(project, id);
     RepoWork w = work(project, s, repoName);
-    List<String> files = git.uncommitted(Path.of(w.worktree()));
+    List<String> files = pending(w);
     ScopeReport scope = rules.scope(project, repoName, files);
     List<String> approved = tasks.devState(project, s).approved();
     Set<String> need = new LinkedHashSet<>();
@@ -257,6 +304,11 @@ public class TicketGitService {
       l.stream().filter(f -> !approved.contains(repoName + ":" + f)).forEach(need::add);
     }
     return new ScopeCheck(repoName, files, scope, files.stream().filter(SecretFiles::isSecret).toList(), List.copyOf(need));
+  }
+
+  /** "repo:path" of files the PMO approved through an approval card (FR-32). */
+  public List<String> approved(String project, String id) {
+    return tasks.devState(project, tasks.stored(project, id)).approved();
   }
 
   /** FR-32 / NFR-03: only the PMO approves editing a forbidden folder, a DB schema or a dependency file; for one commit. */
@@ -274,12 +326,23 @@ public class TicketGitService {
     return checkScope(project, id, repoName);
   }
 
-  /** FR-26: commit everything in the worktree with the ticket code; refuses secret files and unapproved scope. */
+  /**
+   * FR-26: commit everything in the repo with the ticket code; refuses secret files and unapproved scope. Only the PMO: Dev never
+   * commits, the ticket's code is committed once when the PMO confirms ({@link #confirmPush}), or for a handoff (FR-55).
+   */
   public synchronized View commit(String project, String id, String repoName, String message, Actor actor) {
+    if (actor != Actor.PMO) {
+      throw new PmoOnlyException("Dev không commit: code chỉ được commit một lần khi PMO xác nhận push");
+    }
     Stored s = tasks.stored(project, id);
     if (s.task().status() != TaskStatus.IMPLEMENT) {
       throw new IllegalArgumentException("Chỉ commit khi ticket đang triển khai");
     }
+    return commitRepo(project, s, repoName, message, actor);
+  }
+
+  private View commitRepo(String project, Stored s, String repoName, String message, Actor actor) {
+    String id = s.task().id();
     if (message == null || message.isBlank()) {
       throw new IllegalArgumentException("Chưa nhập nội dung commit");
     }
@@ -294,9 +357,12 @@ public class TicketGitService {
       throw new PmoOnlyException("Cần PMO duyệt trước khi commit: " + check.needApproval());
     }
     RepoWork w = work(project, s, repoName);
-    requireCheckedOut(w);
     String text = rules.commitMessage(project, s.task().id(), message);
-    git.commitAll(Path.of(w.worktree()), text);
+    if (checkedOut(w)) {
+      git.commitAll(Path.of(w.worktree()), text);
+    } else { // parked while another ticket has the repo: committed on the branch without checking it out
+      git.commitParked(Path.of(w.worktree()), w.branch(), text);
+    }
     DevState dev = tasks.devState(project, s);
     repo.writeDevState(s.folder(), dev.withApproved(dev.approved().stream().filter(a -> !a.startsWith(repoName + ":")).toList()));
     tasks.history(s, actor, repoName, "git.commit_template, scope",
@@ -307,34 +373,38 @@ public class TicketGitService {
   }
 
   /**
-   * FR-94: what a safely stopped Dev session left on disk becomes a local commit {@code WIP(<id>): tạm dừng do <reason>} in every
-   * repo of the ticket, never pushed; Dev continues from it. A repo with secret files or files waiting for PMO approval is left
-   * uncommitted (the approval card must still show them). Returns "repo@hash" per commit; the hashes land in changes.md.
+   * FR-94: what a safely stopped Dev session left on disk stays there uncommitted (code is committed only once, when the PMO
+   * confirms); Dev continues from it. Returns "repo: n file" per repo with work left; changes.md lists the files.
    */
-  public synchronized List<String> wipCommit(String project, String id, String reason, Actor actor) {
+  public synchronized List<String> wip(String project, String id, Actor actor) {
     Stored s = tasks.stored(project, id);
     List<String> out = new ArrayList<>();
     for (RepoWork w : tasks.devState(project, s).repos()) {
       Path wt = Path.of(w.worktree());
-      if (!Files.exists(wt) || !checkedOut(w) || git.uncommitted(wt).isEmpty()) {
+      if (!Files.exists(wt) || !checkedOut(w)) {
         continue;
       }
-      ScopeCheck check = checkScope(project, id, w.repo());
-      if (!check.secrets().isEmpty() || !check.needApproval().isEmpty()) {
-        tasks.history(s, actor, w.repo(), "FR-94", w.repo() + ": không commit WIP vì có file bí mật hoặc file chờ PMO duyệt, giữ nguyên "
-            + check.files().size() + " file chưa commit");
-        continue;
+      int n = git.uncommitted(wt).size();
+      if (n > 0) {
+        out.add(w.repo() + ": " + n + " file");
+        tasks.history(s, actor, w.repo(), "FR-94 dừng Dev an toàn", w.repo() + ": giữ nguyên " + n
+            + " file chưa commit trên nhánh " + w.branch() + ", không commit, không push");
       }
-      String clean = reason.replaceAll("\\s+", " ").strip();
-      git.commitAll(wt, "WIP(" + id + "): tạm dừng do " + (clean.length() > 120 ? clean.substring(0, 120) + "…" : clean));
-      String head = git.head(wt);
-      out.add(w.repo() + "@" + head.substring(0, 8));
-      tasks.history(s, actor, w.repo(), "FR-94 dừng Dev an toàn", w.repo() + ": commit WIP cục bộ " + head.substring(0, 8)
-          + " (" + check.files().size() + " file), không push");
     }
     if (!out.isEmpty()) {
       writeChanges(project, id);
       tasks.changed(project, id);
+    }
+    return out;
+  }
+
+  private static final String OUT = "\u0000OUT";
+
+  /** Puts each step output back where its marker is: the FR-151 digest (tests.md) or the full log (evidence/). */
+  private static String outputs(String md, List<String> outputs, boolean digest) {
+    String out = md;
+    for (int i = 0; i < outputs.size(); i++) {
+      out = out.replace(OUT + i + OUT, digest ? com.devmap.rule.ToolOutput.digest(outputs.get(i)) : outputs.get(i));
     }
     return out;
   }
@@ -352,18 +422,15 @@ public class TicketGitService {
     current.forEach(this::requireCheckedOut); // before any step runs: gates take minutes, fail now rather than after the first repo
     List<QualityGate.Result> all = new ArrayList<>();
     List<String> skipped = s.task().flags().skippedSteps();
+    List<String> outputs = new ArrayList<>();
     StringBuilder md = new StringBuilder("# Test và quality gate – " + id + "\n\n_Chạy lúc " + now() + "_\n"
         + (skipped.isEmpty() ? "" : "\n_PMO bỏ qua (môi trường test không chạy được): " + skipped + "_\n"));
     for (RepoWork w : current) {
       Path wt = Path.of(w.worktree());
-      List<QualityGate.Result> results = new ArrayList<>(rules.runGate(project, w.repo(), wt, git.changedLines(wt, w.baseCommit())));
-      List<String> dirty = git.uncommitted(wt);
-      if (!dirty.isEmpty()) { // a step, not a note in tests.md: the agent and the UI read the steps, so they see which files block the gate
-        results.add(new QualityGate.Result(w.repo(), List.of(new QualityGate.Step("uncommitted", "git status", false, 1, 0,
-            "Còn " + dirty.size() + " file chưa commit, gate chỉ tính khi đã commit hết:\n" + String.join("\n", dirty)))));
-      }
+      String code = git.workTree(wt, w.branch()); // before the run: an edit made while the gate runs is not what passed
+      List<QualityGate.Result> results = rules.runGate(project, w.repo(), wt, git.changedLines(wt, w.baseCommit()));
       boolean passed = results.stream().allMatch(r -> r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())));
-      dev = dev.with(w.withGate(passed ? git.head(wt) : null));
+      dev = dev.with(w.withGate(passed ? code : null));
       all.addAll(results);
       md.append("\n## ").append(w.repo()).append(" – ").append(passed ? "ĐẠT" : "KHÔNG ĐẠT").append("\n\n");
       for (QualityGate.Result r : results) {
@@ -371,8 +438,11 @@ public class TicketGitService {
         r.steps().forEach(st -> md.append("| ").append(st.name()).append(" | `").append(st.command()).append("` | ")
             .append(st.passed() ? "đạt" : "không đạt (" + st.exitCode() + ")").append(" | ").append(st.millis()).append(" ms |\n"));
         r.steps().stream().filter(st -> (!st.passed() || st.name().equals("layering")) && !st.output().isBlank())
-            .forEach(st -> md.append("\n<details><summary>").append(st.name()).append("</summary>\n\n```\n").append(st.output())
-                .append("\n```\n\n</details>\n"));
+            .forEach(st -> {
+              outputs.add(st.output()); // FR-151: tests.md gets the digest, evidence/ the full log
+              md.append("\n<details><summary>").append(st.name()).append("</summary>\n\n```\n").append(OUT).append(outputs.size() - 1)
+                  .append(OUT).append("\n```\n\n</details>\n");
+            });
         md.append('\n');
       }
     }
@@ -385,12 +455,15 @@ public class TicketGitService {
             java.util.stream.Stream.of(SMOKE_MISSING)).toList()), Actor.DEVMAP, "Mục 9: chưa có lệnh smoke/integration test, ghi bỏ qua");
       }
     }
-    tasks.writeDoc(project, id, "tests.md", md.toString(), Actor.DEVMAP);
+    tasks.writeDoc(project, id, "tests.md", outputs(md.toString(), outputs, true), Actor.DEVMAP);
     StringBuilder heads = new StringBuilder();
-    current.forEach(w -> heads.append(w.repo()).append('@').append(git.head(Path.of(w.worktree()))).append(' '));
-    tasks.evidence(project, id, "gate", "Commit: " + heads.toString().strip() + "\n\n" + md);
+    current.forEach(w -> heads.append(w.repo()).append('@').append(git.head(Path.of(w.worktree()))).append(" tree ")
+        .append(git.workTree(Path.of(w.worktree()), w.branch()), 0, 8).append(' '));
+    tasks.evidence(project, id, "gate", "Code (commit nền + cây file chưa commit): " + heads.toString().strip() + "\n\n"
+        + outputs(md.toString(), outputs, false));
     boolean passed = dev.repos().stream().filter(w -> names.contains(w.repo())).allMatch(w -> w.gateHead() != null);
     tasks.history(s, actor, null, "quality: tách lớp, phân tích tĩnh, unit test", "Chạy quality gate: " + (passed ? "đạt" : "không đạt"));
+    writeChanges(project, id); // the code is not committed: changes.md is the record of what the gate ran on
     tasks.changed(project, id);
     if (!passed) {
       failed(project, id, all, skipped); // CR-04 FR-128: Dev fixes it by itself, no pop-up; past the limit it becomes a blocking flag
@@ -413,12 +486,12 @@ public class TicketGitService {
     boolean any = false;
     for (RepoWork w : current) {
       Path wt = Path.of(w.worktree());
-      for (String f : git.changedFiles(wt, w.baseCommit(), git.tip(wt, w.branch()))) {
+      for (String f : files(w, git.tip(wt, w.branch()), git.uncommitted(wt))) {
         if (!CONTRACT_FILE.matcher(f).find()) {
           continue;
         }
         any = true;
-        String diff = git.run(wt, "diff", w.baseCommit() + ".." + git.tip(wt, w.branch()), "--", f).output();
+        String diff = git.run(wt, "diff", w.baseCommit(), "--", f).output(); // checked out (gate): base → files on disk
         long removed = diff.lines().filter(l -> l.startsWith("-") && !l.startsWith("---")).count();
         out.append("- ").append(w.repo()).append(':').append(f).append(removed > 0 ? " — **" + removed
             + " dòng bị xoá/sửa, kiểm nơi gọi**" : " — chỉ thêm").append('\n');
@@ -463,8 +536,8 @@ public class TicketGitService {
 
   /**
    * D-65: the gate fails for a reason outside the ticket (build environment, token) and the PMO checked it by hand. The PMO
-   * vouches for the current commit of every repo instead of the gate, with a reason kept in tests.md and the audit log, and the
-   * ticket goes to SA verification. Everything is still committed, so push later sends exactly what the PMO waived.
+   * vouches for the current code of every repo instead of the gate, with a reason kept in tests.md and the audit log, and the
+   * ticket goes to SA verification. The code is remembered by its tree, so push later commits and sends exactly what was waived.
    */
   public synchronized void waiveGate(String project, String id, String reason, Actor actor) {
     if (actor != Actor.PMO) {
@@ -485,14 +558,7 @@ public class TicketGitService {
         throw new IllegalArgumentException(name + ": chưa tạo worktree");
       }
       requireCheckedOut(w);
-      Path wt = Path.of(w.worktree());
-      List<String> dirty = git.uncommitted(wt);
-      if (!dirty.isEmpty()) { // name the files: build output missing from .gitignore looks "all committed" to the PMO
-        throw new IllegalArgumentException(name + ": còn " + dirty.size() + " file chưa commit, commit hết (hoặc thêm vào"
-            + " .gitignore) rồi mới bỏ qua gate:\n" + String.join("\n", dirty.subList(0, Math.min(dirty.size(), 20)))
-            + (dirty.size() > 20 ? "\n…" : ""));
-      }
-      String head = git.head(wt);
+      String head = git.workTree(Path.of(w.worktree()), w.branch());
       dev = dev.with(w.withGate(head));
       heads.append(heads.isEmpty() ? "" : ", ").append(name).append('@').append(head, 0, 8);
     }
@@ -505,8 +571,9 @@ public class TicketGitService {
   }
 
   /**
-   * FR-27 / FR-30 / AC-05: the PMO's confirmation is this call. Pushes the commit that passed the gate and SA verification to the
-   * ticket branch of every changed repo (never a protected branch, never forced), then marks the ticket Done.
+   * FR-27 / FR-30 / AC-05: the PMO's confirmation is this call. The code that passed the gate and SA verification becomes the
+   * ticket's one commit in every changed repo, on the branch it was coded on, and is pushed there (never a protected branch,
+   * never forced); then the ticket is Done. A retry after a failed push only pushes: the commit is already there.
    */
   public synchronized View confirmPush(String project, String id, Actor actor) {
     if (actor != Actor.PMO) {
@@ -524,17 +591,23 @@ public class TicketGitService {
       Path wt = Path.of(w.worktree());
       String head = git.tip(wt, w.branch());
       String note = "";
-      if (head.equals(w.baseCommit()) || head.equals(w.pushedHead())) {
+      boolean dirty = !pending(w).isEmpty();
+      if (!dirty && (head.equals(w.baseCommit()) || head.equals(w.pushedHead()))) {
         continue; // nothing to push, or already pushed
       }
       if (w.pushedHead() != null && !s.task().repos().contains(w.repo())) {
         continue; // pushed in an earlier round and no longer part of the ticket: new commits on its branch are not this ticket's
       }
-      if (!head.equals(w.gateHead())) {
-        throw new IllegalArgumentException(w.repo() + ": commit hiện tại chưa qua quality gate và SA kiểm chứng; trả về Dev");
+      if (!gatePassed(w)) {
+        throw new IllegalArgumentException(w.repo() + ": code hiện tại chưa qua quality gate và SA kiểm chứng; trả về Dev");
       }
       if (!dev.direct() && rules.isProtected(project, w.branch())) {
         throw new IllegalArgumentException(w.repo() + ": không push vào branch được bảo vệ " + w.branch());
+      }
+      if (dirty) { // the ticket's one commit; the tree is the one the gate passed, so the gate holds for it
+        commitRepo(project, s, w.repo(), s.task().title(), actor);
+        head = git.tip(wt, w.branch());
+        dev = tasks.devState(project, tasks.stored(project, id)); // commitRepo cleared the scope approvals
       }
       try {
         if (!git.hasOrigin(wt)) {
@@ -560,7 +633,8 @@ public class TicketGitService {
       tasks.history(s, actor, w.repo(), "git.protected_branches, PMO xác nhận push",
           w.repo() + ": PMO xác nhận push " + head.substring(0, 8) + " → origin/" + w.branch() + note);
     }
-    dev.repos().stream().filter(w -> w.pushedHead() != null && w.pushedHead().equals(w.gateHead()) && !state.containsKey(w.repo()))
+    dev.repos().stream().filter(w -> w.pushedHead() != null && !state.containsKey(w.repo())
+            && git.tree(Path.of(w.worktree()), w.pushedHead()).equals(w.gateHead()))
         .forEach(w -> state.put(w.repo(), "PUSHED"));
     tasks.pushState(project, id, state);
     writeChanges(project, id);
@@ -750,18 +824,41 @@ public class TicketGitService {
       }
       return;
     }
-    if (!dirty.isEmpty()) {
-      throw new IllegalStateException(name + ": repo đang ở nhánh " + current + " với " + dirty.size()
-          + " file chưa commit; commit hoặc stash trước khi DevMap chuyển sang " + target);
-    }
-    tasks.list(project).stream()
-        // waiting for push needs only its branch ref, not the checkout
-        .filter(x -> !x.id().equals(id) && x.repos().contains(name) && x.branch().equals(current)
-            && (x.status() == TaskStatus.IMPLEMENT || x.status() == TaskStatus.VERIFY))
+    List<Task> owners = tasks.list(project).stream()
+        .filter(x -> !x.id().equals(id) && x.repos().contains(name) && x.branch().equals(current)).toList();
+    owners.stream().filter(x -> x.status() == TaskStatus.IMPLEMENT || x.status() == TaskStatus.VERIFY)
         .findFirst().ifPresent(x -> {
           throw new IllegalStateException(name + ": repo đang dùng cho " + x.id() + " (nhánh " + current + "); xong ticket đó trước");
         });
+    if (!dirty.isEmpty()) {
+      if (owners.isEmpty()) {
+        throw new IllegalStateException(name + ": repo đang ở nhánh " + current + " với " + dirty.size()
+            + " file chưa commit; commit hoặc stash trước khi DevMap chuyển sang " + target);
+      }
+      // a ticket waiting for the PMO (push, approval, pause) needs only its code, not the checkout: set aside, still uncommitted
+      git.park(main, current);
+      tasks.history(tasks.stored(project, owners.get(0).id()), Actor.DEVMAP, name, null, name + ": cất " + dirty.size()
+          + " file chưa commit của nhánh " + current + " (refs/devmap/parked) để " + id + " dùng repo; không commit");
+    }
     git.checkout(main, target, base);
+    git.unpark(main, target); // this ticket's code set aside earlier comes back on disk, uncommitted
+  }
+
+  /** A failed pull must not strand the ticket's uncommitted code in a stash: back on its branch, applied again. */
+  private RuntimeException restoreKept(Path main, String target, String base, String kept, RuntimeException failure) {
+    if (kept == null) {
+      return failure;
+    }
+    try {
+      if (!target.equals(git.currentBranch(main))) {
+        git.checkout(main, target, base);
+      }
+      git.applyStash(main, kept);
+      return failure;
+    } catch (RuntimeException e) {
+      return new IllegalStateException(failure.getMessage() + "; code chưa commit vẫn giữ trong git stash " + kept.substring(0, 8)
+          + " (" + e.getMessage() + ")", failure);
+    }
   }
 
   private boolean checkedOut(RepoWork w) {

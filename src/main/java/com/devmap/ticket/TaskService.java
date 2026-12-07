@@ -21,6 +21,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.function.UnaryOperator;
@@ -149,6 +150,12 @@ public class TaskService {
 
   // ponytail: one lock for all ticket writes; per-project locks if parallel agents ever contend
   public synchronized Created create(String project, String type, String code, String title, String request) {
+    return create(project, type, code, title, request, false, DevState.Options.NONE);
+  }
+
+  /** CR-05: the PMO's choices on the create form: direct (code on the base branch) and {@link DevState.Options}. */
+  public synchronized Created create(String project, String type, String code, String title, String request, boolean direct,
+      DevState.Options options) {
     Project p = project(project);
     ProjectConfig cfg = p.config();
     Path dir = Path.of(p.dataDir());
@@ -169,17 +176,55 @@ public class TaskService {
     String now = now();
     Task task = Task.fresh(id, type, name, reposOf(cfg, modules),
         cfg.branchPatterns().get(type).replace("{code}", id).replace("{slug}", slug), now);
+    if (options.risk() != null) {
+      task = task.withRisk(options.risk(), now);
+    }
+    if (options.pmoTest()) { // the PMO tests by hand: no smoke/integration step, so no env_unavailable block for it (AC-58)
+      task = task.withFlags(task.flags().withSkippedSteps(List.of(PMO_TESTS)), now);
+    }
 
     Path folder = dir.resolve("tasks").resolve(id + "-" + slug);
-    repo.writeTask(folder, task, "# " + name + "\n\n" + REQUEST_HEAD + req.text() + "\n");
+    String brief = cleaned.summary().isBlank() ? name : cleaned.summary();
+    repo.writeTask(folder, task, "# " + name + "\n\n## Tóm tắt\n\n" + brief + "\n\n" + REQUEST_HEAD + req.text() + "\n");
     repo.writeSpec(folder, new Spec(id, project, type, modules,
         cleaned.summary().isBlank() ? name : cleaned.summary(), cleaned.constraints(), "task.md"));
     int masked = req.count() + head.count();
     repo.writeDoc(folder, "history.md", "# Nhật ký – " + id + "\n\n");
+    if (direct || !options.equals(DevState.Options.NONE)) {
+      repo.writeDevState(folder, DevState.EMPTY.withDirect(direct).withOptions(options));
+    }
     history(new Stored(folder, task), Actor.PMO,
-        "Tạo ticket " + type + (masked > 0 ? ", đã che " + masked + " giá trị giống bí mật" : ""));
+        "Tạo ticket " + type + (masked > 0 ? ", đã che " + masked + " giá trị giống bí mật" : "") + describe(direct, options));
     changed(project, id);
     return new Created(task, masked);
+  }
+
+  /** CR-05: integration_test is the gate step name (QualityGate); skipping it by the PMO's choice keeps the gate from blocking. */
+  static final String PMO_TESTS = "integration_test";
+
+  private static String describe(boolean direct, DevState.Options o) {
+    List<String> out = new ArrayList<>();
+    if (direct) {
+      out.add("code thẳng trên nhánh nền");
+    }
+    if (o.risk() != null) {
+      out.add("PMO đặt mức " + o.risk());
+    }
+    if (o.manualStart()) {
+      out.add("PMO tự bấm triển khai");
+    }
+    if (o.pmoTest()) {
+      out.add("PMO tự test");
+    }
+    if (o.apiTest()) {
+      out.add("Dev viết test API curl/Postman");
+    }
+    return out.isEmpty() ? "" : " · tuỳ chọn: " + String.join(", ", out);
+  }
+
+  /** CR-05: the create-form options of a ticket. */
+  public DevState.Options options(String project, String id) {
+    return repo.readDevState(stored(project, id).folder()).options();
   }
 
   /**
@@ -322,8 +367,11 @@ public class TaskService {
 
   /** Leaving ANALYSIS: the level never stays below the hard rule (FR-103); the PMO may lower it again at the gate. */
   private Task raiseToFloor(String project, Stored s) {
-    RiskLevel.Floor f = floor(project, s);
     Task t = s.task();
+    if (repo.readDevState(s.folder()).options().risk() != null) {
+      return t; // CR-05: the PMO fixed the level on creation; only the PMO goes below the hard rule (FR-103)
+    }
+    RiskLevel.Floor f = floor(project, s);
     if (f.level().ordinal() <= t.riskLevel().ordinal()) {
       return t;
     }
@@ -344,6 +392,10 @@ public class TaskService {
       throw new IllegalArgumentException("Ticket đã " + t.status().code());
     }
     RiskLevel want = RiskLevel.parse(level == null ? "" : level);
+    if (actor != Actor.PMO && repo.readDevState(s.folder()).options().risk() != null) {
+      history(s, actor, null, "CR-05", "Giữ mức rủi ro " + t.riskLevel() + " PMO đặt khi tạo ticket; " + actor + " đề xuất " + want);
+      return t;
+    }
     RiskLevel.Floor f = floor(project, s);
     RiskLevel to = actor == Actor.PMO ? want : want.max(f.level());
     String why = (reason == null || reason.isBlank() ? "" : ", " + masker.mask(reason.strip()).text())
@@ -525,7 +577,7 @@ public class TaskService {
     int next = rest.indexOf("\n## ");
     String before = at < 0 ? verify.stripTrailing() : verify.substring(0, at).stripTrailing();
     String after = at < 0 || next < 0 ? "" : rest.substring(next);
-    StringBuilder sb = new StringBuilder(before).append("\n\n").append(head).append("\n\n");
+    StringBuilder sb = new StringBuilder(before).append("\n\n").append(head).append(" {#bo-qua}\n\n");
     steps.forEach(st -> sb.append("- ").append(st).append(st.contains(":") ? "" : ": PMO bỏ qua vì môi trường test không chạy được (AC-58)")
         .append('\n'));
     return sb.append(after).toString();
@@ -603,6 +655,26 @@ public class TaskService {
     return file;
   }
 
+  /**
+   * FR-150: the newest limit lessons, for the cached system prompt (stable until a lesson is added), and the older ones whose tags
+   * appear in text (the ticket's request or the PMO's question), for the session prompt.
+   */
+  public record Lessons(String recent, List<String> older) {
+  }
+
+  public Lessons lessons(String project, int limit, String text) {
+    List<String> lines = lessons(project).lines().filter(l -> l.startsWith("- ")).toList();
+    int from = Math.max(0, lines.size() - limit);
+    String recent = lines.isEmpty() ? "" : String.join("\n", lines.subList(from, lines.size())) + "\n";
+    String folded = DocFormat.fold(text == null ? "" : text);
+    List<String> older = lines.subList(0, from).stream().filter(l -> {
+      Matcher m = LESSON.matcher(l);
+      return m.matches() && m.group(1) != null && java.util.Arrays.stream(m.group(1).split(","))
+          .map(DocFormat::fold).anyMatch(t -> !t.isBlank() && folded.contains(t));
+    }).toList();
+    return new Lessons(recent, older);
+  }
+
   /** FR-114: the project's lessons.md, part of every agent's cached system prompt. */
   public String lessons(String project) {
     Path f = dir(project).resolve("lessons.md");
@@ -613,16 +685,34 @@ public class TaskService {
     }
   }
 
-  /** FR-114: SA adds one line to lessons.md for a bug after deploy or a code fault the PMO refused; it settles lesson_needed. */
+  /** FR-150: a lesson line "- date · ticket · [tag, tag] text"; group 1 = tags (may be null), group 2 = text. */
+  private static final Pattern LESSON = Pattern.compile("^- [^·]*·[^·]*· (?:\\[([^\\]]*)] )?(.*)$");
+
   public synchronized String addLesson(String project, String id, String text, Actor actor) {
+    return addLesson(project, id, text, List.of(), actor);
+  }
+
+  /**
+   * FR-114: SA adds one line to lessons.md for a bug after deploy or a code fault the PMO refused; it settles lesson_needed. FR-150:
+   * tags (tiền, phân quyền…) let a long list load only what concerns a ticket; a lesson already there is not added twice.
+   */
+  public synchronized String addLesson(String project, String id, String text, List<String> tags, Actor actor) {
     if (text == null || text.strip().length() < 10) {
       throw new IllegalArgumentException("Bài học cần một câu cụ thể: lỗi gì, vì sao lọt, lần sau kiểm gì");
     }
     Stored s = stored(project, id);
-    String line = "- " + now().substring(0, 10) + " · " + id + " · " + masker.mask(text.strip().replaceAll("\\s+", " "),
-        project(project).config().secrets()).text() + "\n";
+    String clean = masker.mask(text.strip().replaceAll("\\s+", " "), project(project).config().secrets()).text();
     String old = lessons(project);
-    Yaml.writeText(dir(project).resolve("lessons.md"), (old.isBlank() ? "# Bài học của dự án\n\n" : old) + line);
+    String same = old.lines().filter(l -> {
+      Matcher m = LESSON.matcher(l);
+      return m.matches() && DocFormat.fold(m.group(2)).equals(DocFormat.fold(clean));
+    }).findFirst().orElse(null);
+    String tagged = tags == null || tags.isEmpty() ? "" : "[" + String.join(", ", tags.stream().map(String::strip)
+        .filter(t -> !t.isEmpty()).map(t -> t.toLowerCase(java.util.Locale.ROOT)).distinct().toList()) + "] ";
+    String line = same != null ? same + "\n" : "- " + now().substring(0, 10) + " · " + id + " · " + tagged + clean + "\n";
+    if (same == null) {
+      Yaml.writeText(dir(project).resolve("lessons.md"), (old.isBlank() ? "# Bài học của dự án\n\n" : old) + line);
+    }
     check(project, id, "lesson_needed", null, actor);
     check(project, id, "lesson", line.strip(), actor);
     history(s, actor, null, "FR-114", "Thêm bài học vào lessons.md");
@@ -746,7 +836,8 @@ public class TaskService {
       throw new IllegalArgumentException("PMO chỉ sửa tay được " + TaskDocs.PMO_EDITABLE);
     }
     SecretMasker.Result masked = masker.mask(content == null ? "" : content, project(project).config().secrets());
-    String text = name.equals("verify.md") ? withSkipped(masked.text(), s.task().flags().skippedSteps()) : masked.text();
+    String text = DocFormat.normalize(name, name.equals("verify.md") ? withSkipped(masked.text(), s.task().flags().skippedSteps())
+        : masked.text());
     if (text.equals(repo.readDoc(s.folder(), name).orElse(null))) {
       return new Doc(name, text, repo.versionCount(s.folder(), name), true, masked.count());
     }
@@ -760,6 +851,30 @@ public class TaskService {
     history(s, actor, note + (masked.count() > 0 ? ", đã che " + masked.count() + " giá trị" : ""));
     changed(project, id);
     return new Doc(name, text, repo.versionCount(s.folder(), name), true, masked.count());
+  }
+
+  /** FR-143: a task.md from before FR-134 gets its "Tóm tắt" section (the cleaned request of spec.json); true when it changed. */
+  public synchronized boolean addTaskSummary(String project, String id) {
+    Stored s = stored(project, id);
+    String body = repo.readTaskBody(s.folder());
+    int at = body.indexOf(REQUEST_HEAD);
+    if (at < 0 || DocFormat.section("task.md", body, "tom-tat") != null) {
+      return false;
+    }
+    String brief = repo.readSpec(s.folder()).summary();
+    repo.writeTask(s.folder(), s.task(), body.substring(0, at) + "## Tóm tắt\n\n" + (brief == null || brief.isBlank()
+        ? s.task().title() : brief) + "\n\n" + body.substring(at));
+    return true;
+  }
+
+  /** FR-142: lint of the ticket's documents; index.json is refreshed on the way (FR-141). */
+  public List<DocLint.Issue> lint(String project, String id) {
+    Stored s = stored(project, id);
+    Map<String, String> docs = new java.util.TreeMap<>();
+    TaskDocs.ALL.forEach(n -> repo.readDoc(s.folder(), n).ifPresent(c -> docs.put(n, c)));
+    repo.writeIndex(s.folder());
+    var cfg = project(project).config();
+    return DocLint.lint(docs, cfg.docs().limits(), t -> masker.mask(t, cfg.secrets()).count());
   }
 
   public String version(String project, String id, String doc, int n) {
@@ -895,8 +1010,9 @@ public class TaskService {
   }
 
   /**
-   * D-72 / D-83: the PMO moves a stuck ticket by hand, with a reason, when a gate or push check cannot pass. Skips those checks on
-   * purpose but stays inside the table of CR-04 §7 (FR-130 (6)); side states keep their own actions.
+   * D-72 / D-92: the PMO moves a ticket by hand to any other state, with a reason (like Jira "change status"). Skips the table of
+   * CR-04 §7 and the gate/push checks on purpose: it is the PMO's way out, not a step of the flow. Into PAUSED keeps the state to
+   * resume to.
    */
   public synchronized Task forceStatus(String project, String id, String toCode, String reason, Actor actor) {
     if (actor != Actor.PMO) {
@@ -911,12 +1027,8 @@ public class TaskService {
     if (from == to) {
       throw new IllegalArgumentException("Ticket đã ở " + to.code());
     }
-    refuseOutsideTable(s, from, to, actor);
-    if (to == TaskStatus.PAUSED || to == TaskStatus.CANCELLED || from == TaskStatus.PAUSED || from == TaskStatus.CANCELLED) {
-      throw new IllegalArgumentException("Dùng Tạm dừng / Tiếp tục / Huỷ / Khôi phục cho " + from.code() + " → " + to.code());
-    }
     SecretMasker.Result why = masker.mask(reason.strip(), project(project).config().secrets());
-    Task updated = s.task().withStatus(to, now());
+    Task updated = s.task().withStatus(to, now()).withPrevious(to == TaskStatus.PAUSED ? from : null);
     repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
     updateQueue(dir(project), id, to);
     history(s, actor, "Đổi trạng thái bằng tay " + from.code() + " → " + to.code() + ", lý do: " + why.text());
@@ -984,7 +1096,7 @@ public class TaskService {
     return updated;
   }
 
-  /** AIR-13 / FR-31: SA verifies only code whose current commit passed the quality gate, with nothing left uncommitted. */
+  /** AIR-13 / FR-31: SA verifies only code that passed the quality gate as it is now (committed or not: Dev never commits). */
   private void requireGatePassed(String project, Stored s) {
     DevState dev = devState(project, s);
     List<String> problems = new ArrayList<>();
@@ -995,10 +1107,8 @@ public class TaskService {
         continue;
       }
       Path wt = Path.of(w.worktree());
-      if (w.gateHead() == null || !w.gateHead().equals(git.tip(wt, w.branch()))) {
-        problems.add(name + ": quality gate chưa đạt trên commit hiện tại");
-      } else if (!git.uncommitted(wt).isEmpty()) {
-        problems.add(name + ": còn thay đổi chưa commit");
+      if (w.gateHead() == null || !w.gateHead().equals(git.workTree(wt, w.branch()))) {
+        problems.add(name + ": quality gate chưa đạt trên code hiện tại");
       }
     }
     if (!problems.isEmpty()) {
@@ -1009,8 +1119,10 @@ public class TaskService {
   /** FR-27: Done only after the verified commit of every changed repo was pushed through "Xác nhận push". */
   private void requirePushed(String project, Stored s) {
     List<String> missing = devState(project, s).repos().stream()
-        .filter(w -> !git.tip(Path.of(w.worktree()), w.branch()).equals(w.baseCommit()))
-        .filter(w -> w.pushedHead() == null || !w.pushedHead().equals(w.gateHead()))
+        // changed = new commits, or code not committed yet (on disk or parked): the push makes its one commit
+        .filter(w -> !git.tip(Path.of(w.worktree()), w.branch()).equals(w.baseCommit())
+            || !git.workTree(Path.of(w.worktree()), w.branch()).equals(git.tree(Path.of(w.worktree()), w.baseCommit())))
+        .filter(w -> w.pushedHead() == null || !git.tree(Path.of(w.worktree()), w.pushedHead()).equals(w.gateHead()))
         .map(DevState.RepoWork::repo).toList();
     if (!missing.isEmpty()) {
       throw new IllegalArgumentException("Chưa push commit đã kiểm chứng ở " + missing + "; dùng \"Xác nhận push\"");
@@ -1164,7 +1276,7 @@ public class TaskService {
     return new DevState(dev.repos().stream().map(w -> Files.exists(Path.of(w.worktree())) ? w
         : known.stream().filter(r -> r.name().equals(w.repo()) && r.path() != null && !r.path().isBlank()).findFirst()
             .map(r -> w.withWorktree(r.dir().toString().replace('\\', '/'))).orElse(w)).map(this::healBase).toList(),
-        dev.approved(), dev.direct());
+        dev.approved(), dev.direct(), dev.options());
   }
 
   /**

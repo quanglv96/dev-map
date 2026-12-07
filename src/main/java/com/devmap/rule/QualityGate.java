@@ -34,7 +34,8 @@ public class QualityGate {
     }
   }
 
-  private static final int TAIL_LINES = 60;
+  /** The step keeps this much of the log (the end); evidence/ gets it, the agent a digest (ToolOutput, FR-151). */
+  private static final int TAIL_LINES = 2000;
   private static final int MAX_OWN_LINES = 200;
   /** A line naming a source file: a lint violation or compiler error of that file. */
   private static final Pattern FILE_REF = Pattern.compile("[\\w.-]+\\.(java|kt|kts|groovy|ts|tsx|js|jsx|mjs|cjs|vue|py|go)\\b");
@@ -147,16 +148,37 @@ public class QualityGate {
   }
 
   // ponytail: wrapper looked up in the service folder only, walk up to the repo root if a multi-module repo needs it
-  /** mvn/gradle → the repo's wrapper when it has one, so the gate runs on a machine without Maven/Gradle installed. */
+  /**
+   * mvn/gradle → the repo's wrapper when it has one, so the gate runs on a machine without Maven/Gradle installed. On Unix it
+   * goes through sh: a clone or worktree that lost the exec bit still runs it.
+   */
   static String withWrapper(String command, Path dir) {
     for (String tool : List.of("mvn", "gradle")) {
       String wrapper = tool + "w";
       String file = WINDOWS ? wrapper + (tool.equals("mvn") ? ".cmd" : ".bat") : wrapper;
       if (command.startsWith(tool + " ") && Files.exists(dir.resolve(file))) {
-        return (WINDOWS ? wrapper : "./" + wrapper) + command.substring(tool.length());
+        // .\ : cmd skips the current folder when NoDefaultCurrentDirectoryInExePath is set (Claude Code sets it)
+        return (WINDOWS ? ".\\" + wrapper : "sh ./" + wrapper) + command.substring(tool.length());
       }
     }
     return command;
+  }
+
+  private static final Pattern WRAPPER_CMD = Pattern.compile("^(?:sh )?(?:\\.[/\\\\])?(gradle|mvn)w(?:\\.bat|\\.cmd)?(\\s.*)?$");
+  /** The wrapper itself failed (jar/properties missing, distribution not downloadable), not the build it runs. */
+  private static final Pattern WRAPPER_BROKEN = Pattern.compile("GradleWrapperMain|org\\.gradle\\.wrapper|Could not install Gradle "
+      + "distribution|MavenWrapperMain|org\\.apache\\.maven\\.wrapper|maven-wrapper|distributionUrl", Pattern.CASE_INSENSITIVE);
+
+  /** ./gradlew -q test → gradle -q test; null when the command is not a wrapper. */
+  static String installedTool(String command) {
+    Matcher m = WRAPPER_CMD.matcher(command.trim());
+    return m.matches() ? m.group(1) + (m.group(2) == null ? "" : m.group(2)) : null;
+  }
+
+  private static final String NOT_FOUND = "Không tìm thấy lệnh trên máy chạy DevMap";
+
+  private static boolean notFound(Step st) {
+    return st.output().contains(NOT_FOUND);
   }
 
   private static final Pattern NPM_TEST = Pattern.compile("^npm (run )?test\\b.*");
@@ -189,6 +211,25 @@ public class QualityGate {
    */
   static Step command(String name, String configured, Path dir, int timeoutMinutes, Map<String, Set<Integer>> changed) {
     String command = noWatch(withWrapper(configured, dir), dir);
+    Step st = exec(name, command, dir, timeoutMinutes, changed);
+    String installed = installedTool(command);
+    if (st.passed() || installed == null || !notFound(st) && !WRAPPER_BROKEN.matcher(st.output()).find()) {
+      return st;
+    }
+    // a broken wrapper is an environment error, not the code's: the same command with the tool installed on this machine
+    String tool = installed.split(" ", 2)[0];
+    Step again = exec(name, installed, dir, timeoutMinutes, changed);
+    String why = "Wrapper của repo hỏng (" + command + "), ";
+    return notFound(again)
+        ? new Step(name, command, false, st.exitCode(), st.millis() + again.millis(), st.output() + "\n\n" + why
+            + "máy chạy DevMap cũng không có " + tool + " trong PATH. Sửa wrapper (" + (tool.equals("gradle")
+            ? "gradle/wrapper/gradle-wrapper.jar, gradle-wrapper.properties" : ".mvn/wrapper/maven-wrapper.properties")
+            + ") hoặc cài " + tool + ", rồi chạy lại gate")
+        : new Step(name, installed, again.passed(), again.exitCode(), st.millis() + again.millis(),
+            why + "đã chạy lại bằng " + tool + " cài sẵn:\n" + again.output());
+  }
+
+  private static Step exec(String name, String command, Path dir, int timeoutMinutes, Map<String, Set<Integer>> changed) {
     long t0 = System.currentTimeMillis();
     Path log = null;
     try {
@@ -209,9 +250,10 @@ public class QualityGate {
         return new Step(name, command, false, -1, System.currentTimeMillis() - t0,
             "Quá " + timeoutMinutes + " phút, đã dừng\n" + tail(log));
       }
-      // cmd: 9009, sh: 127 = command not found
-      String hint = p.exitValue() == 9009 || p.exitValue() == 127 ? "\nKhông tìm thấy lệnh trên máy chạy DevMap: cài công cụ "
-          + "(có trong PATH khi chạy devmap) hoặc sửa lệnh ở trang Quy tắc"
+      // cmd: 9009, sh: 127 = command not found; cmd /c can also say so with exit 1
+      boolean notFound = p.exitValue() == 9009 || p.exitValue() == 127
+          || p.exitValue() != 0 && tail(log).contains("is not recognized as an internal or external command");
+      String hint = notFound ? "\n" + NOT_FOUND + ": cài công cụ (có trong PATH khi chạy devmap) hoặc sửa lệnh ở trang Quy tắc"
           // npm run reports a missing ng/tsc as exit 1, so the code above does not see it
           : p.exitValue() != 0 && depsMissing(dir) ? "\nRepo chưa cài thư viện (không có node_modules): đây là lỗi môi trường, "
           + "không phải lỗi code. Chạy npm install trong repo rồi chạy lại gate" : "";

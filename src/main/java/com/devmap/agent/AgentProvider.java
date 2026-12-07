@@ -38,7 +38,12 @@ public interface AgentProvider {
     }
   }
 
-  record Result(boolean ok, String text, Usage usage) {
+  /** model, turns: FR-131, the model that answered and the number of agent turns (each turn re-reads the whole context). */
+  record Result(boolean ok, String text, Usage usage, String model, int turns) {
+
+    public Result(boolean ok, String text, Usage usage) {
+      this(ok, text, usage, "", 0);
+    }
   }
 
   /** Runs the session to the end, streaming steps to sink. Blocks; never throws for agent failures (ok=false instead). */

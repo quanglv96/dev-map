@@ -30,6 +30,7 @@ import com.devmap.ticket.TaskChanged;
 import com.devmap.ticket.TaskRepository;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
+import com.devmap.ticket.RiskLevel;
 import com.devmap.ticket.TaskStatus;
 import com.devmap.ticket.TicketGitService;
 import com.devmap.ticket.TicketGitService.RepoView;
@@ -54,6 +55,7 @@ import org.springframework.mock.env.MockEnvironment;
  * tools, gates, context and logs under test are exactly what a real agent gets. Runs synchronously.
  */
 class AgentServiceTest {
+  static final AgentPlugins PLUGINS = new AgentPlugins(String.join(",", AgentPlugins.ALL), String.join(",", AgentPlugins.ALL));
 
   @TempDir
   Path tmp;
@@ -124,9 +126,9 @@ class AgentServiceTest {
     SourceIndexer indexer = new SourceIndexer();
     graphs = new GraphService(projects, git, new GraphRepository(), indexer, masker, tasks, e -> { });
     AgentTools tools = new AgentTools(tasks, dev, graphs, git, projects, rules, masker, new VerifyFacts(dev, graphs, git, indexer),
-        new ProposalService(tasks, new ProposalRepository(), masker, projects, publish));
+        new ProposalService(tasks, new ProposalRepository(), masker, projects, publish), PLUGINS, new JavaLsp(List.of(), home, 1));
     ContextBuilder context = new ContextBuilder(tasks, graphs, new ConventionService(projects, new RuleRepository(), git, masker), rules,
-        projects, new RequestCleaner(), masker, dev);
+        projects, new RequestCleaner(), masker, dev, PLUGINS);
     agents = new AgentService(tasks, dev, graphs, git, projects, context, tools, fake, new ChatRepository(), masker, publish,
         new MockEnvironment(), home, Runnable::run);
     mcp = new McpServer(agents, tools);
@@ -140,9 +142,12 @@ class AgentServiceTest {
     return (res.path("isError").asBoolean() ? "ERR " : "") + res.path("content").get(0).path("text").asText();
   }
 
+  /** The PMO starts Dev by hand (manualStart), as these flows were written; CR-05 auto start has its own test. */
   String ticket(String code, String request) {
-    return tasks.create("shop", "FEAT", code, "", request).task().id();
+    return tasks.create("shop", "FEAT", code, "", request, false, MANUAL).task().id();
   }
+
+  static final com.devmap.ticket.DevState.Options MANUAL = new com.devmap.ticket.DevState.Options(true, false, false, null);
 
   String inputLog(String id, int no) {
     return agents.inputLog("shop", id, no);
@@ -189,7 +194,7 @@ class AgentServiceTest {
       assertThat(tool(c, "get_ticket_docs", Map.of("names", List.of("task.md")))).startsWith("ERR");
       assertThat(tool(c, "set_status", Map.of("to", "ready"))).startsWith("ERR").contains("PMO");
       assertThat(tool(c, "write_ticket_doc", Map.of("name", "summary.md", "content", "# Tóm tắt\n\nChốt: hoàn tiền tối đa 50%.\n")))
-          .contains("Đã ghi");
+          .contains("Đã ghi", "Lint: 4 lỗi").contains("thiếu mục \"Trạng thái {#trang-thai}\""); // FR-142: lint after every write
       return "Phạm vi: chỉ order-service.";
     });
     agents.ask("shop", id, "", "Phạm vi hoàn tiền là gì?", false);
@@ -204,7 +209,7 @@ class AgentServiceTest {
     assertThat(fake.calls.get(0).systemPrompt())
         .contains("[SYSTEM REQUIREMENT & AI EXECUTION INSTRUCTIONS]", "Controller → Service → Repository");
     for (Call c : fake.calls) {
-      assertThat(c.prompt()).contains("Phiên mới", "spec.json").doesNotContain("Chào em", "Cảm ơn", "ghp_", "nhé");
+      assertThat(c.prompt()).contains("Phiên mới", "spec.json").doesNotContain("Chào em", "Cảm ơn", "ghp_", "nhé", "format: 2");
     }
     assertThat(fake.calls.get(1).prompt()).contains("hoàn tiền tối đa 50%").doesNotContain("Phạm vi hoàn tiền là gì", "chỉ order-service");
     // the second session did not write summary.md: DevMap kept its Q&A there for the third (FR-38)
@@ -220,6 +225,170 @@ class AgentServiceTest {
     String log = inputLog(id, 2);
     assertThat(log).contains("System prompt", "### get_spec", "### set_status").doesNotContain("ghp_", "Chào em");
     assertThat(Files.readString(tasks.folder("shop", id).resolve("history.md"))).contains("Hỏi SA", "Trả lời câu #2");
+    // FR-131: one token line per call, components by name, never content
+    List<TokenLog.Entry> spent = new TokenLog().read(tmp.resolve("data/shop"));
+    assertThat(spent).hasSize(3).allSatisfy(e -> {
+      assertThat(e.ticket()).isEqualTo(id);
+      assertThat(e.role()).isEqualTo("SA");
+      assertThat(e.inputAll()).isEqualTo(450);
+      assertThat(e.parts()).containsKeys("system:prompt", "system:rules", "system:conventions", "doc:spec.json", "task", "pmo");
+    });
+    assertThat(spent.get(0).step()).isEqualTo("ask/new");
+    assertThat(spent.get(0).parts()).containsKeys("tool:get_spec", "tool:write_ticket_doc");
+    assertThat(Files.readString(tmp.resolve("data/shop/logs/tokens.jsonl"))).doesNotContain("hoàn tiền", "ghp_");
+    assertThat(agents.tokens("shop", id, null).total().calls()).isEqualTo(3);
+  }
+
+  /** FR-143 / AC-79: old documents move to the new format with the cheap model, a backup is kept, lint has no error after. */
+  /**
+   * FR-144 → FR-147, AC-76, AC-77: an answer loads summary.md and what the question names, not whole documents; the rest is listed
+   * for doc_get, which never resends what the session holds; a tight budget drops whole items and names them; never history.md.
+   */
+  @Test
+  void contextFollowsTheStepTableAndTheBudget() throws Exception {
+    String id = ticket("NYX-7", REQUEST);
+    tasks.writeDoc("shop", id, "analysis.md", com.devmap.ticket.DocLintTest.ANALYSIS, Actor.SA);
+    tasks.writeDoc("shop", id, "plan.md", com.devmap.ticket.DocLintTest.PLAN, Actor.SA);
+    tasks.writeDoc("shop", id, "summary.md", "## Trạng thái {#trang-thai}\nChờ PMO chốt.\n\n## Đã chốt {#da-chot}\n- Theo BR-1\n\n"
+        + "## Đang làm {#dang-lam}\n-\n\n## Còn mở {#con-mo}\n-\n", Actor.SA);
+    tasks.note("shop", id, Actor.PMO, "DONG-NHAT-KY-KHONG-DUOC-NAP");
+    tasks.forceStatus("shop", id, "wait_approval", "test", Actor.PMO);
+    assertThat(ContextBuilder.step(AgentSession.Role.SA, AgentSession.Mode.ASK, TaskStatus.WAIT_APPROVAL, true)).isEqualTo("sa.answer");
+
+    fake.scripts.add(c -> {
+      assertThat(c.prompt()).contains("Chờ PMO chốt", "AC-2 | Yêu cầu hoàn > 50%", "plan.md · Rủi ro", "R-1: Hoàn đồng thời",
+              "Mục chưa nạp", "analysis.md#br", "plan.md#giai-phap")
+          .doesNotContain("Mỗi lần hoàn trừ phí", "RefundService kiểm BR-1", "DONG-NHAT-KY", "Nhật ký");
+      assertThat(tool(c, "doc_get", Map.of("ids", List.of("AC-2", "plan.md#r")))).contains("đã có trong ngữ cảnh phiên này")
+          .doesNotContain("Từ chối");
+      assertThat(tool(c, "doc_get", Map.of("ids", List.of("BR-2")))).contains("Mỗi lần hoàn trừ phí 10.000đ");
+      assertThat(tool(c, "doc_get", Map.of("ids", List.of("BR-2")))).contains("đã có trong ngữ cảnh phiên này");
+      assertThat(tool(c, "doc_get", Map.of("ids", List.of("BR-99")))).contains("không có");
+      assertThat(tool(c, "doc_index", Map.of())).contains("- AC-2 * ·", "- analysis.md#br · ", "Business rule");
+      assertThat(tool(c, "get_ticket_docs", Map.of("names", List.of("history.md")))).startsWith("ERR").contains("FR-147");
+      assertThat(tool(c, "write_ticket_doc", Map.of("name", "summary.md", "section", "dang-lam", "content", "- Trả lời rủi ro R-1")))
+          .contains("Đã ghi", "Lint: đạt");
+      return "R-1: khoá theo đơn.";
+    });
+    agents.ask("shop", id, "sa", "Rủi ro của AC-2 là gì?", false);
+    assertThat(tasks.readDoc("shop", id, "summary.md").content()).contains("Chờ PMO chốt", "- Trả lời rủi ro R-1", "## Còn mở");
+    int budget = TokenLog.estimate(fake.calls.get(fake.calls.size() - 1).prompt()) - 40;
+
+    projects.update("shop", projects.get("shop").config().withDocs(new com.devmap.config.DocsConfig(null, null, null,
+        Map.of("sa.answer", budget))));
+    fake.scripts.add(c -> {
+      assertThat(c.prompt()).contains("Bỏ vì vượt ngân sách " + budget + " token: ").doesNotContain("R-1: Hoàn đồng thời");
+      assertThat(TokenLog.estimate(c.prompt())).isLessThanOrEqualTo(budget);
+      return "ok";
+    });
+    agents.ask("shop", id, "sa", "Rủi ro của AC-2 là gì?", false);
+    List<TokenLog.Entry> log = new TokenLog().read(tmp.resolve("data/shop"));
+    assertThat(log.get(log.size() - 1).parts().keySet()).anyMatch(k -> k.startsWith("dropped:")).noneMatch(k -> k.equals("budget:over"));
+    assertThat(log.get(log.size() - 2).parts()).containsKey("tool:doc_get"); // FR-145: fetches are in the token report
+  }
+
+  /**
+   * FR-148 → FR-150, FR-153: the static prompt is the same bytes between tickets; a new lesson changes it and the token log says so;
+   * a repeated lesson is not added; past the limit, older lessons join only a ticket whose request matches their tags; a sync session
+   * that weighs a Dev proposal runs on the cheap model, an analysis on the default one.
+   */
+  @Test
+  void staticPromptLessonsAndModelRouting() {
+    String a = ticket("NYX-21", REQUEST);
+    String b = ticket("NYX-22", "Thêm báo cáo đơn theo ngày ở order-service.");
+    fake.scripts.add(c -> "ok");
+    agents.ask("shop", a, "sa", "Phạm vi?", false);
+    fake.scripts.add(c -> "ok");
+    agents.ask("shop", b, "sa", "Phạm vi?", false);
+    assertThat(fake.calls.get(1).systemPrompt()).isEqualTo(fake.calls.get(0).systemPrompt());
+    assertThat(fake.calls).extracting(Call::model).containsOnlyNulls();
+
+    projects.update("shop", projects.get("shop").config().withDocs(new com.devmap.config.DocsConfig(null, null, null, null, null, 1)));
+    tasks.addLesson("shop", a, "Hoàn tiền phải trừ phí trước khi so với trần 50%", List.of("Hoàn tiền"), Actor.SA);
+    tasks.addLesson("shop", a, "Báo cáo phải lọc theo múi giờ của cửa hàng", List.of("báo cáo"), Actor.SA);
+    tasks.addLesson("shop", a, "báo cáo phải lọc theo múi giờ của cửa hàng", List.of("báo cáo"), Actor.SA); // same lesson
+    assertThat(tasks.lessons("shop").lines().filter(l -> l.startsWith("- "))).hasSize(2)
+        .first().asString().contains("· [hoàn tiền] Hoàn tiền phải trừ phí");
+    fake.scripts.add(c -> {
+      assertThat(c.systemPrompt()).contains("múi giờ").doesNotContain("trừ phí trước");
+      assertThat(c.prompt()).contains("Bài học cũ liên quan", "trừ phí trước"); // request is about "hoàn tiền"
+      return "ok";
+    });
+    agents.ask("shop", a, "sa", "Phạm vi?", false);
+    fake.scripts.add(c -> {
+      assertThat(c.prompt()).doesNotContain("trừ phí trước");
+      return "ok";
+    });
+    agents.ask("shop", b, "sa", "Phạm vi?", false);
+    List<TokenLog.Entry> log = new TokenLog().read(tmp.resolve("data/shop"));
+    assertThat(log.get(2).parts()).containsKey("static-changed:system:lessons");
+    assertThat(log.get(3).parts().keySet()).noneMatch(k -> k.startsWith("static-changed:"));
+
+    tasks.forceStatus("shop", a, "implement", "test", Actor.PMO);
+    fake.scripts.add(c -> "ok");
+    agents.trigger("shop", a, "sa", new AgentService.Trigger("ev-2", "DEV_PROPOSAL", "SA xem đề xuất", "Dev đề xuất đổi tên hàm",
+        List.of(), null, "Phân loại đề xuất."));
+    assertThat(fake.calls.get(fake.calls.size() - 1).model()).isEqualTo("sonnet");
+  }
+
+  /** AIR-03: Dev handed over while an SA session ran (verification skipped as SA was busy): when that session ends, SA verifies. */
+  @Test
+  void verificationSkippedWhileSaWasBusyStartsAfterThatSession() {
+    String id = ticket("NYX-8", REQUEST);
+    tasks.forceStatus("shop", id, "verify", "Dev đã bàn giao", Actor.PMO);
+    fake.scripts.add(c -> "Đã cập nhật plan.md theo PMO.");
+    fake.scripts.add(c -> {
+      assertThat(c.prompt()).contains("KIỂM CHỨNG");
+      return "Kiểm chứng xong.";
+    });
+    agents.trigger("shop", id, "sa", new AgentService.Trigger("ev-1", "PMO_CHANGE", "SA cập nhật theo PMO",
+        "PMO đồng ý thêm dependency test",
+        List.of(), null, "Cập nhật plan.md."));
+    assertThat(fake.calls).hasSize(2);
+    assertThat(fake.calls.get(0).prompt()).contains("Phiên tự kích hoạt");
+  }
+
+  @Test
+  void migrationConvertsBacksUpAndLints() throws Exception {
+    String id = ticket("NYX-9", REQUEST);
+    Path folder = tasks.folder("shop", id);
+    String oldAnalysis = "# Phân tích\n\nAC-1: hoàn 30% → 290.000đ\n";
+    Files.writeString(folder.resolve("analysis.md"), oldAnalysis);
+    Files.writeString(folder.resolve("plan.md"), "# Plan\n\nSửa RefundService.\n");
+    Files.writeString(folder.resolve("verify.md"), "# Kiểm chứng\n");
+    String task = Files.readString(folder.resolve("task.md"));
+    Files.writeString(folder.resolve("task.md"), task.replaceFirst("## Tóm tắt\n\n[^\n]*\n\n", ""));
+    assertThat(tasks.lint("shop", id)).extracting(com.devmap.ticket.DocLint.Issue::code).contains("FORMAT", "MISSING");
+
+    fake.scripts.add(c -> "```markdown\n" + com.devmap.ticket.DocFormat.body(com.devmap.ticket.DocLintTest.ANALYSIS) + "```");
+    fake.scripts.add(c -> com.devmap.ticket.DocFormat.body(com.devmap.ticket.DocLintTest.PLAN));
+    fake.scripts.add(c -> "Xin lỗi, không làm được"); // verify.md: not in the new format → kept, reported
+    List<DocMigration.Report> reports = new DocMigration(tasks, agents, fake, projects, new ChatRepository(), home).migrate("shop", id);
+
+    assertThat(fake.calls).hasSize(3).allSatisfy(c -> {
+      assertThat(c.mcpUrl()).isNull();
+      assertThat(c.model()).isEqualTo("haiku");
+      assertThat(c.systemPrompt()).contains("Định dạng tài liệu ticket", "Giữ nguyên mọi thông tin");
+    });
+    assertThat(fake.calls.get(0).prompt()).startsWith("File: analysis.md").contains("AC-1: hoàn 30%");
+    DocMigration.Report r = reports.get(0);
+    assertThat(r.migrated()).containsExactly("task.md", "analysis.md", "plan.md");
+    assertThat(r.error()).contains("verify.md");
+    assertThat(r.needsReview()).isTrue();
+    assertThat(Files.readString(folder.resolve("backup/format1/analysis.md"))).isEqualTo(oldAnalysis);
+    assertThat(com.devmap.ticket.DocFormat.format(Files.readString(folder.resolve("analysis.md")))).isEqualTo(2);
+    assertThat(Files.readString(folder.resolve("verify.md"))).isEqualTo("# Kiểm chứng\n");
+    assertThat(Files.readString(folder.resolve("task.md"))).contains("## Tóm tắt");
+    assertThat(Files.readString(folder.resolve("index.json"))).contains("\"AC-1\"", "plan.md#giai-phap");
+    assertThat(new TokenLog().read(tmp.resolve("data/shop"))).extracting(TokenLog.Entry::step)
+        .contains("migrate/analysis.md", "migrate/plan.md");
+
+    Files.delete(folder.resolve("verify.md"));
+    fake.calls.clear();
+    DocMigration.Report again = new DocMigration(tasks, agents, fake, projects, new ChatRepository(), home).migrate("shop", id).get(0);
+    assertThat(fake.calls).isEmpty(); // already migrated: nothing to do
+    assertThat(again.issues()).noneMatch(com.devmap.ticket.DocLint.Issue::error);
+    assertThat(again.needsReview()).isFalse();
   }
 
   /** D-70: a PMO-named folder outside the project is readable (search, ≤80 lines, masked), never its secret/hidden files. */
@@ -339,7 +508,7 @@ class AgentServiceTest {
       tool(c, "write_file", Map.of("repo", "order-service", "path", "src/main/java/com/shop/order/Extra.java",
           "content", "package com.shop.order;\n\nclass Extra {\n}\n"));
       assertThat(tool(c, "set_status", Map.of("to", "verify"))).startsWith("ERR").contains("gate"); // AIR-13
-      assertThat(tool(c, "commit", Map.of("repo", "order-service", "message", "add note"))).contains("NYX-3: add note");
+      assertThat(tool(c, "commit", Map.of("repo", "order-service", "message", "add note"))).startsWith("ERR"); // Dev never commits
       assertThat(tool(c, "run_quality_gate", Map.of())).contains("ĐẠT", "static (git status)");
       assertThat(tool(c, "set_status", Map.of("to", "verify"))).contains("verify");
       return "Xong, chuyển SA";
@@ -352,12 +521,12 @@ class AgentServiceTest {
       // FR-111: SA sees the real evidence names and can read them, no guessing or asking the PMO
       String gate = tasks.detail("shop", id).docs().stream().filter(d -> d.endsWith("-gate.md")).findFirst().orElseThrow();
       assertThat(facts).contains("Bằng chứng có sẵn", gate);
-      assertThat(tool(c, "get_ticket_docs", Map.of("names", List.of(gate)))).contains("Commit: order-service@");
+      assertThat(tool(c, "get_ticket_docs", Map.of("names", List.of(gate)))).contains("chưa commit): order-service@");
       assertThat(tool(c, "get_ticket_docs", Map.of("names", List.of("evidence/x-gate.md")))).startsWith("ERR");
       assertThat(tool(c, "git_diff", Map.of("repo", "order-service"))).contains("String note");
       String head = dev.view("shop", id).repos().stream().filter(r -> r.repo().equals("order-service")).findFirst()
           .orElseThrow().head();
-      assertThat(tool(c, "git_diff", Map.of("repo", "order-service", "commit", head.substring(0, 8)))).contains("add note", "String note");
+      assertThat(tool(c, "git_diff", Map.of("repo", "order-service", "commit", head.substring(0, 8)))).doesNotContain("String note");
       assertThat(tool(c, "git_diff", Map.of("repo", "order-service", "commit", "--output=x"))).startsWith("ERR");
       assertThat(tool(c, "git_diff", Map.of("repo", "order-service", "file", "src/main/java/com/shop/order/Extra.java")))
           .contains("class Extra").doesNotContain("String note");
@@ -396,12 +565,12 @@ class AgentServiceTest {
     agents.ask("shop", id, "", "Sửa theo verify.md", false);
     assertThat(tasks.readDoc("shop", id, "changes.md").content()).contains("PMO sửa tay");
     assertThat(Path.of(dev.view("shop", id).repos().get(0).worktree()).resolve("src/main/java/com/shop/order/Extra.java")).doesNotExist();
-    // Dev left its delete uncommitted: DevMap commits it for Dev, the PMO never types a message for it
+    // Dev never commits: its delete stays uncommitted until the PMO's push confirmation makes the ticket's one commit
     RepoView after = dev.view("shop", id).repos().get(0);
-    assertThat(after.uncommitted()).isEmpty();
-    assertThat(after.commits().get(0)).contains("NYX-3", "Extra.java");
+    assertThat(after.uncommitted()).contains("src/main/java/com/shop/order/Extra.java");
+    assertThat(after.commits()).noneMatch(c -> c.contains("Dev session"));
 
-    // a PMO hand edit sits next to Dev's edit: nothing is committed for Dev, the PMO's file is never swept in
+    // a PMO hand edit next to Dev's edit: both stay uncommitted, nothing is committed for Dev
     Files.writeString(wt.resolve("PMO2.md"), "sửa tay\n");
     fake.scripts.add(c -> {
       tool(c, "write_file", Map.of("repo", "order-service", "path", "src/main/java/com/shop/order/Extra2.java",
@@ -412,12 +581,36 @@ class AgentServiceTest {
     assertThat(dev.view("shop", id).repos().get(0).uncommitted()).contains("PMO2.md", "src/main/java/com/shop/order/Extra2.java");
   }
 
+  /** CR-05: a ticket that becomes Ready starts Dev by itself; one the PMO starts by hand (manualStart) waits. */
+  @Test
+  void readyTicketStartsDevUnlessPmoStartsByHand() throws Exception {
+    List<String> started = new ArrayList<>();
+    String manual = tasks.create("shop", "MAINT", "", "", "Dọn log ở order-service A", false,
+        new com.devmap.ticket.DevState.Options(true, false, false, RiskLevel.LIGHT)).task().id();
+    String auto = tasks.create("shop", "MAINT", "", "", "Dọn log ở order-service B", false,
+        new com.devmap.ticket.DevState.Options(false, false, true, RiskLevel.LIGHT)).task().id();
+    for (String id : List.of(manual, auto)) {
+      tasks.transition("shop", id, "analysis", Actor.SA);
+      tasks.writeDoc("shop", id, "plan.md", "- order-service: Log.java\n", Actor.SA);
+      fake.scripts.add(c -> {
+        started.add(c.prompt().contains(auto) ? auto : manual);
+        assertThat(c.prompt()).contains("api-tests.md", "curl");
+        return "ok";
+      });
+      assertThat(tasks.transition("shop", id, "wait_approval", Actor.SA).status()).isEqualTo(TaskStatus.READY);
+    }
+    assertThat(started).containsExactly(auto);
+    assertThat(tasks.detail("shop", auto).task().status()).isEqualTo(TaskStatus.IMPLEMENT);
+    assertThat(tasks.detail("shop", manual).task().status()).isEqualTo(TaskStatus.READY);
+    assertThat(agents.activity("shop").queueRunning()).isFalse(); // Dev did nothing: passed over, the line ended
+  }
+
   /** AC-04, FR-07, NFR-10: "Dev triển khai" – Dev works Ready MAINT tickets one by one in the PMO's order; every step is logged. */
   @Test
   void queueRunsMaintTicketsInPmoOrder() throws Exception {
     List<String> ids = new ArrayList<>();
     for (String n : List.of("1", "2")) {
-      String id = tasks.create("shop", "MAINT", "", "", "Dọn log ở order-service " + n).task().id();
+      String id = tasks.create("shop", "MAINT", "", "", "Dọn log ở order-service " + n, false, MANUAL).task().id();
       tasks.transition("shop", id, "analysis", Actor.SA);
       tasks.writeDoc("shop", id, "analysis.md", "- AC-1: Given log When dọn Then gọn\n", Actor.SA);
       tasks.writeDoc("shop", id, "plan.md", "- order-service: Maint" + n + ".java\n", Actor.SA);
@@ -435,7 +628,6 @@ class AgentServiceTest {
         }
         tool(c, "write_file", Map.of("repo", "order-service", "path", "src/main/java/com/shop/order/Maint" + n + ".java",
             "content", "package com.shop.order;\n\nclass Maint" + n + " {\n}\n"));
-        tool(c, "commit", Map.of("repo", "order-service", "message", "maint " + n));
         assertThat(tool(c, "run_quality_gate", Map.of())).contains("ĐẠT").doesNotContain("KHÔNG ĐẠT"); // unit tests in the gate
         assertThat(tool(c, "set_status", Map.of("to", "verify"))).contains("verify");
         return "ok";
@@ -450,9 +642,12 @@ class AgentServiceTest {
 
     assertThat(started).containsExactly(ids.get(1), ids.get(0));
     assertThat(ids).allSatisfy(id -> assertThat(tasks.detail("shop", id).task().status()).isEqualTo(TaskStatus.WAIT_CONFIRM));
-    // both wait for push from the one service repo: each keeps its own verified branch commit, whatever is checked out
+    // both wait for push from the one service repo, nothing committed: the first one's code was set aside (parked) when the second
+    // took the repo, and still counts as gated
     assertThat(ids).allSatisfy(id -> assertThat(dev.view("shop", id).repos().get(0).gatePassed()).isTrue());
-    assertThat(dev.view("shop", ids.get(0)).repos().get(0).head()).isNotEqualTo(dev.view("shop", ids.get(1)).repos().get(0).head());
+    assertThat(dev.view("shop", ids.get(1)).repos().get(0).uncommitted()).containsExactly("src/main/java/com/shop/order/Maint2.java");
+    assertThat(dev.view("shop", ids.get(0)).repos().get(0).uncommitted()).containsExactly("src/main/java/com/shop/order/Maint1.java");
+    assertThat(dev.view("shop", ids.get(0)).repos().get(0).commits()).isEmpty();
     AgentService.Activity a = agents.activity("shop");
     assertThat(a.queueRunning()).isFalse();
     assertThat(a.running()).isEmpty();
@@ -461,7 +656,7 @@ class AgentServiceTest {
 
     String log = Files.readString(tmp.resolve("data/shop/logs/audit.jsonl"));
     assertThat(log).contains("Dev triển khai hàng đợi", "\"actor\":\"DEV\"", "Công cụ write_file", "\"service\":\"order-service\"",
-        "scope + chặn file bí mật", "git.commit_template", "cổng duyệt PMO", "\"actor\":\"SA\"").doesNotContain("class Maint");
+        "scope + chặn file bí mật", "cổng duyệt PMO", "\"actor\":\"SA\"").doesNotContain("class Maint");
   }
 
   /**
@@ -492,7 +687,6 @@ class AgentServiceTest {
       assertThat(git.currentBranch(repos.resolve("order-service"))).isEqualTo(tasks.detail("shop", id).task().branch());
       tool(c, "write_file", Map.of("repo", "order-service", "path", "src/main/java/com/shop/order/Cleanup.java",
           "content", "package com.shop.order;\n\nclass Cleanup {\n}\n"));
-      tool(c, "commit", Map.of("repo", "order-service", "message", "cleanup"));
       tool(c, "run_quality_gate", Map.of());
       assertThat(tool(c, "set_status", Map.of("to", "verify"))).contains("verify");
       return "ok";

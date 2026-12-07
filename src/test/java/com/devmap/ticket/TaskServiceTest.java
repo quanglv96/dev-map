@@ -234,7 +234,7 @@ class TaskServiceTest {
     assertThatThrownBy(() -> tasks.transition("shop", id, "analysis", Actor.PMO)).hasMessageContaining("Khôi phục");
     assertThatThrownBy(() -> tasks.restoreCancelled("shop", id, Actor.SA)).isInstanceOf(PmoOnlyException.class);
     assertThat(tasks.restoreCancelled("shop", id, Actor.PMO).status()).isEqualTo(TaskStatus.ANALYSIS);
-    assertThat(tasks.readDoc("shop", id, "plan.md").content()).isEqualTo("p");
+    assertThat(DocFormat.body(tasks.readDoc("shop", id, "plan.md").content())).isEqualTo("p\n");
     assertThat(Files.readString(folder(id).resolve("history.md"))).contains("cancelled → analysis · PMO khôi phục");
 
     String done = tasks.create("shop", "FEAT", "SHOP-10", "xong", "x").task().id();
@@ -280,8 +280,14 @@ class TaskServiceTest {
     assertThatThrownBy(() -> tasks.forceStatus("shop", id, "analysis", "x", Actor.SA)).isInstanceOf(PmoOnlyException.class);
     assertThatThrownBy(() -> tasks.forceStatus("shop", id, "analysis", " ", Actor.PMO)).hasMessageContaining("lý do");
     assertThatThrownBy(() -> tasks.forceStatus("shop", id, "new", "x", Actor.PMO)).hasMessageContaining("đã ở new");
-    assertThatThrownBy(() -> tasks.forceStatus("shop", id, "ready", "x", Actor.PMO)).hasMessageContaining("ngoài bảng");
-    assertThatThrownBy(() -> tasks.forceStatus("shop", id, "paused", "x", Actor.PMO)).hasMessageContaining("Tạm dừng");
+    // D-92: any state, side states and moves outside the CR-04 table included
+    assertThat(tasks.forceStatus("shop", id, "cancelled", "x", Actor.PMO).status()).isEqualTo(TaskStatus.CANCELLED);
+    assertThat(tasks.forceStatus("shop", id, "analysis", "x", Actor.PMO).status()).isEqualTo(TaskStatus.ANALYSIS);
+    assertThat(tasks.forceStatus("shop", id, "done", "x", Actor.PMO).status()).isEqualTo(TaskStatus.DONE);
+    tasks.forceStatus("shop", id, "analysis", "x", Actor.PMO);
+    assertThat(tasks.forceStatus("shop", id, "paused", "x", Actor.PMO).previousStatus()).isEqualTo(TaskStatus.ANALYSIS);
+    assertThat(tasks.resume("shop", id, Actor.PMO).status()).isEqualTo(TaskStatus.ANALYSIS);
+    tasks.forceStatus("shop", id, "new", "x", Actor.PMO);
 
     tasks.forceStatus("shop", id, "analysis", "kẹt, token 10.0.0.12", Actor.PMO);
     assertThat(tasks.forceStatus("shop", id, "ready", "không cần chốt", Actor.PMO).status()).isEqualTo(TaskStatus.READY);
@@ -472,6 +478,28 @@ class TaskServiceTest {
     assertThat(moved.riskLevel()).isEqualTo(RiskLevel.STANDARD);
   }
 
+  /** CR-05: options chosen on the create form: direct branch, PMO's level kept against SA and the hard rule, PMO tests by hand. */
+  @Test
+  void createOptionsAreKept() throws Exception {
+    String id = tasks.create("shop", "FEAT", "O-1", "hai service", "x", true,
+        new DevState.Options(true, true, true, RiskLevel.LIGHT)).task().id();
+    Task t = tasks.detail("shop", id).task();
+    assertThat(t.riskLevel()).isEqualTo(RiskLevel.LIGHT);
+    assertThat(t.flags().skippedSteps()).containsExactly("integration_test");
+    DevState dev = new TaskRepository().readDevState(folder(id));
+    assertThat(dev.direct()).isTrue();
+    assertThat(tasks.options("shop", id)).isEqualTo(new DevState.Options(true, true, true, RiskLevel.LIGHT));
+    assertThat(Files.readString(folder(id).resolve("history.md"))).contains("PMO tự test", "code thẳng trên nhánh nền");
+
+    tasks.setRepos("shop", id, List.of("order-service", "payment-service"), Actor.SA); // floor would be STANDARD
+    tasks.transition("shop", id, "analysis", Actor.SA);
+    assertThat(tasks.setRisk("shop", id, "DEEP", null, Actor.SA).riskLevel()).isEqualTo(RiskLevel.LIGHT);
+    tasks.writeDoc("shop", id, "plan.md", "p", Actor.SA);
+    assertThat(tasks.transition("shop", id, "wait_approval", Actor.SA).status()).isEqualTo(TaskStatus.READY);
+
+    assertThat(tasks.options("shop", tasks.create("shop", "FEAT", "O-2", "a", "x").task().id())).isEqualTo(DevState.Options.NONE);
+  }
+
   /** FR-103 table: sensitive module → DEEP, contract/DB or two services → STANDARD, else LIGHT. */
   @Test
   void riskFloor() {
@@ -570,7 +598,7 @@ class TaskServiceTest {
     assertThat(Files.readString(fc)).contains("status: wait_approval", "risk_level: STANDARD");
     assertThat(Files.readString(folder(c).resolve("task.md.bak"))).isEqualTo(oldC);
     assertThat(new TaskRepository().readTaskBody(folder(a))).isEqualTo(bodyA);
-    assertThat(tasks.readDoc("shop", a, "analysis.md").content()).isEqualTo("- AC-1: giữ nguyên");
+    assertThat(DocFormat.body(tasks.readDoc("shop", a, "analysis.md").content())).isEqualTo("- AC-1: giữ nguyên\n");
     assertThat(Files.readString(folder(a).resolve("history.md"))).contains("Migration luồng CR-04", "task.md.bak");
     assertThat(tasks.migrate()).isZero();
     assertThat(tasks.detail("shop", b).task().approvalRound()).isEqualTo(1); // in_dev: the PMO had approved it
@@ -611,7 +639,7 @@ class TaskServiceTest {
     assertThat(Files.readString(folder(b).resolve("history.md"))).contains("D-1 đã Done: gỡ phụ thuộc");
 
     assertThat(TaskService.withSkipped("# V\n\n## Kết luận\nĐẠT\n", List.of("it")))
-        .contains("## Kết luận\nĐẠT", "## Bước đã bỏ qua\n\n- it: PMO bỏ qua");
+        .contains("## Kết luận\nĐẠT", "## Bước đã bỏ qua {#bo-qua}\n\n- it: PMO bỏ qua");
     String twice = TaskService.withSkipped(TaskService.withSkipped("# V\n", List.of("it")), List.of("it", "e2e"));
     assertThat(twice.split("## Bước đã bỏ qua", -1)).hasSize(2);
     assertThat(twice).contains("- e2e:");

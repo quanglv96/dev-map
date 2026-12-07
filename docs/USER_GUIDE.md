@@ -46,20 +46,28 @@ Trình duyệt tự mở và đăng nhập sẵn (token đổi mỗi lần chạ
 ## 4. Một ticket từ đầu đến cuối
 
 1. **Tạo ticket** (nút "Ticket mới" hoặc `devmap task new nyxhub --type FEAT --code NYX-231 --request "…"`). Viết tự nhiên; DevMap tự bỏ câu xã giao, che bí mật, tạo `spec.json`. Agent chỉ nhận `spec.json`, không nhận nguyên văn.
+   Khung **Tuỳ chọn chạy ticket** (chọn một lần, ticket không dừng hỏi lại):
+   - **Branch**: tạo và checkout branch ticket khi triển khai, hoặc code thẳng trên nhánh nền.
+   - **Mức rủi ro**: để SA đề xuất, hoặc đặt sẵn (Nhẹ = bỏ bước chốt giải pháp). Mức PMO đặt không bị agent hay luật cứng đổi.
+   - **Dev tự triển khai ngay khi sẵn sàng** (bật sẵn): chốt xong là Dev chạy, không phải bấm "Dev triển khai".
+   - **PMO tự test**: bỏ smoke/integration test; SA viết "Hướng dẫn PMO tự test" trong verify.md.
+   - **Bộ test API curl**: Dev viết `api-tests.md`, mỗi AC một lệnh curl; dán vào Postman bằng Import → Raw text, đặt biến `baseUrl`, `token`.
 2. **Nhắn trong room** (tab Room), ví dụ "Phân tích và gửi chốt". DevMap tự chọn SA hay Dev (hoặc gõ `@SA`, `@Dev`, `@all`); mỗi câu là một phiên agent mới, agent đọc tài liệu của ticket, không đọc lại room. SA viết `analysis.md` (AC), `plan.md` (việc theo repo, tên file) rồi chuyển "Chờ PMO chốt". Xem mục 11.
 3. **Chốt giải pháp** ở cột phải (hoặc "Yêu cầu phân tích lại"). Nhãn cạnh trạng thái cho biết "chốt lần đầu" (vào hàng đợi) hay "chốt lại · v<n>" (về thẳng Triển khai). Sau khi chốt, plan.md chỉ đổi qua đồng bộ tự động (mục 11), có thẻ và nút Hoàn tác.
-4. **Triển khai**: hỏi Dev (ở trạng thái Sẵn sàng vai mặc định là Dev). Dev pull nhánh nền vào worktree riêng của ticket, sửa code, chạy quality gate, commit `<mã>: …`, chuyển Kiểm chứng.
+4. **Triển khai**: hỏi Dev (ở trạng thái Sẵn sàng vai mặc định là Dev). Dev pull nhánh nền vào nhánh làm việc của ticket ngay trong repo service (branch ticket, hoặc nhánh repo đang checkout nếu chọn "Không tạo branch"), sửa code, chạy quality gate, chuyển Kiểm chứng. **Dev không commit**: code nằm chưa commit trên nhánh đó tới khi bạn xác nhận push. Sửa gì sau khi gate đạt thì phải chạy lại gate.
    - Sửa DB schema, dependency hay thư mục cấm: hiện thẻ duyệt, chỉ PMO duyệt được.
    - PMO có thể tự sửa/commit trong worktree (đường dẫn ở cột phải); phiên Dev sau được báo.
 5. **Kiểm chứng** tự chạy: SA đối chiếu AC với diff, ghi `verify.md`. Lệch phạm vi hoặc chữ ký bị đổi mà nơi gọi chưa kiểm → trả về Dev, Dev tự nhận danh sách lỗi. Đạt → "Chờ PMO xác nhận push".
-6. **Xác nhận push**: DevMap push đúng commit đã qua gate và kiểm chứng lên nhánh của ticket (không bao giờ vào nhánh bảo vệ). Ticket sang Done; ngữ cảnh phiên bị xoá, tài liệu giữ lại. Không muốn đưa class test lên remote: bỏ chọn **Push cả class test lên remote** ở Cấu hình dự án (`room.push_tests: false` trong `config.yml`); trên máy vẫn commit và chạy test như cũ, lúc push DevMap đẩy một commit cùng code nhưng file test giữ như ở nhánh nền.
+6. **Xác nhận push**: DevMap kiểm code đúng là code đã qua gate và kiểm chứng, **commit một lần duy nhất** (`<mã>: <tên ticket>`), rồi push lên nhánh làm việc của ticket (không bao giờ vào nhánh bảo vệ, trừ khi chọn "Không tạo branch"). Push lỗi bấm lại thì chỉ push, không commit thêm. Ticket chờ push mà repo cần cho ticket khác: DevMap cất code chưa commit của ticket đó sang một ref riêng (`refs/devmap/parked/…`) và trả lại khi quay về nhánh đó; xác nhận push vẫn commit được dù repo đang ở ticket khác. Ticket sang Done; ngữ cảnh phiên bị xoá, tài liệu giữ lại. Không muốn đưa class test lên remote: bỏ chọn **Push cả class test lên remote** ở Cấu hình dự án (`room.push_tests: false` trong `config.yml`); trên máy vẫn commit và chạy test như cũ, lúc push DevMap đẩy một commit cùng code nhưng file test giữ như ở nhánh nền.
 7. **Báo bug / Bổ sung logic** sau deploy: mở lại cùng mã (về Phân tích, cờ "Mở lại" +1), SA tự cập nhật logic đúng vào analysis.md trước khi giao Dev; tiến trình hiện ở tab Room.
 
-Sau khi chốt, ticket vào khung "Hàng đợi Dev" ở cột trái: xếp thứ tự (↑↓) rồi bấm **Dev triển khai**; Dev làm lần lượt, ticket sau bắt đầu khi ticket trước đã qua SA kiểm chứng. Bấm **Tạm dừng triển khai** (ở khung này hoặc trên trang ticket) thì phiên đang chạy vẫn làm xong và ticket kế tiếp chưa bắt đầu. Ticket nào lỗi hoặc bị trả về thì hàng đợi dừng. Muốn làm riêng một ticket: bấm ▶ ở dòng của ticket hoặc **Dev triển khai** trên trang ticket.
+Sau khi chốt, ticket vào khung "Hàng đợi Dev" ở cột trái: xếp thứ tự (↑↓) rồi bấm **Dev triển khai**; Dev làm lần lượt, ticket sau bắt đầu khi ticket trước đã qua SA kiểm chứng. Bấm **Tạm dừng triển khai** (ở khung này hoặc trên trang ticket) thì phiên đang chạy vẫn làm xong và ticket kế tiếp chưa bắt đầu. Ticket nào lỗi, bị trả về hoặc không bắt đầu được thì được bỏ qua chờ bạn xử lý, ticket kế tiếp vẫn chạy. Muốn làm riêng một ticket: bấm ▶ ở dòng của ticket hoặc **Dev triển khai** trên trang ticket.
 
 **Agent hết token** (tài khoản Claude chạm hạn mức 5 giờ/7 ngày): DevMap không tính là lỗi, không gắn cờ chặn. Room hiện thẻ "hẹn tự tiếp tục lúc HH:mm" (giờ làm mới hạn mức Claude Code báo, cộng 1 phút; không rõ giờ thì thử lại sau 30 phút) và đến giờ đó phiên tự chạy tiếp. Tạm dừng/huỷ ticket, hoặc một phiên khác của cùng vai chạy xong trước giờ hẹn, thì lịch hẹn bỏ. Lịch hẹn nằm trong bộ nhớ: tắt `devmap serve` trước giờ hẹn thì khi mở lại nhắn lại agent trong room.
 
 Tick "Quét toàn bộ dự án cho câu này" khi graph thiếu quan hệ: quét đúng một lần cho câu hỏi đó (có hộp báo số file trước khi chạy).
+
+**Đổi trạng thái bằng tay** (menu ⋯ trong room): PMO chuyển ticket sang bất kỳ trạng thái nào khác, kể cả Huỷ → Phân tích, Phân tích → Done, Tạm dừng. Bắt buộc ghi lý do; không chạy được khi agent đang chạy; không tự chạy agent.
 
 ## 5. Các màn hình khác
 
@@ -69,13 +77,14 @@ Tick "Quét toàn bộ dự án cho câu này" khi graph thiếu quan hệ: qué
 | Rule và coding convention | rule theo dự án/service (`.devrules.yml`: mẫu commit, branch bảo vệ, lệnh phân tích tĩnh và unit test, thư mục cấm); convention trích từ code, PMO sửa và duyệt |
 | Cấu hình dự án | repo, nhánh nền, service, quy ước mã ticket, mẫu branch, mẫu che bí mật và danh sách cho phép |
 | Nhật ký | mọi thao tác của PMO, SA, Dev và DevMap: thời gian, ticket, repo, service, rule áp dụng (`logs/audit.jsonl`) |
+| Trang đọc tài liệu (`localhost:7070/<dự án>/docs/<ticket>`, bấm tab "Tài liệu ↗" trong room hoặc link "Xem …" trên thẻ quyết định) | đọc mọi tài liệu của một ticket trên một tab riêng. Nav trái gộp thành 4 mục: **Tổng quan** (Yêu cầu PMO nhập ở đầu, rồi thẻ số liệu và biểu đồ, Tóm tắt, Spec, code theo repo kèm danh sách hàm đã sửa), **Phân tích**, **Kế hoạch & kiểm chứng** (plan + verify), **Nhật ký & thay đổi** (history + changes); các tài liệu khác (test, truy vết, bằng chứng…) nằm riêng bên dưới. Mục đang mở hiện mục lục dưới tên trong nav. Đầu mỗi tài liệu có nút Sửa (analysis, plan, summary) và so sánh version. Tab "Tài liệu ↗" trong room chỉ mở trang này, không còn danh sách trong room. In/PDF in trang đang mở. Tự cập nhật khi ticket đổi hoặc agent trả lời xong (chờ khi đang sửa), giữ nguyên chỗ đang đọc. Hàm đã sửa lấy từ diff bằng mẫu khai báo, chỉ thấy hàm có tiêu đề nằm trong vùng diff |
 
 Ở mỗi tin của agent: "Đầu vào agent" cho thấy đúng những gì agent đã nhận (đã che bí mật); dòng token cho biết số token và chi phí của câu đó; cột phải có tổng theo ticket và dự án.
 
 ## 6. Quality gate
 
 Gate chạy cho mọi service mà ticket chạm: kiểm tách lớp Controller → Service → Repository (chỉ chặn vi phạm trong file ticket sửa; vi phạm cũ được liệt kê để làm ticket riêng), lệnh phân tích tĩnh, unit test.
-Lệnh lấy từ rule của service (preset theo loại dự án). Nếu máy không có `mvn` trong PATH, sửa lệnh trong màn hình Rule, ví dụ `mvnw.cmd -q test`.
+Lệnh lấy từ rule của service (preset theo loại dự án). Lệnh `mvn …`/`gradle …` tự chạy qua wrapper của repo (`mvnw`/`gradlew`) nếu có; wrapper hỏng thì gate tự chạy lại bằng `mvn`/`gradle` cài sẵn. Máy không có cả hai thì gate báo file wrapper cần sửa hoặc công cụ cần cài.
 Kiểm bằng dòng lệnh: `devmap rules check nyxhub --repo order-service`.
 
 ## 7. Dòng lệnh
@@ -93,6 +102,8 @@ Kiểm bằng dòng lệnh: `devmap rules check nyxhub --repo order-service`.
 | `data init-sync <dự án> <remote>` / `data clone <remote> [folder gốc]` | bật đồng bộ cho một dự án ở máy đầu / lấy một dự án về máy mới |
 | `data export <dự án> [--out file.zip]` / `data import <file.zip> [--data]` | chuyển dữ liệu không qua git |
 | `ticket handoff <mã> [--project] [--yes]` / `ticket resume <mã>` | chuyển ticket đang làm sang máy khác / làm tiếp ở máy này (`ticket` = `task`) |
+| `tokens report <dự án> [--ticket <mã>] [--since yyyy-MM-dd]` | token của agent theo ticket, bước, vai, model; top 10 thành phần; tỷ lệ trúng cache (xem "Theo dõi token") |
+| `docs lint <dự án> [--ticket <mã>]` / `docs migrate <dự án> [--ticket <mã>]` | kiểm định dạng tài liệu ticket / chuyển tài liệu cũ sang định dạng mới (xem "Đọc tài liệu ticket") |
 
 ## 8. Cấu hình máy
 
@@ -105,6 +116,9 @@ Truyền bằng `-D` trước `-jar`, ví dụ `java -Ddevmap.agent.max-concurre
 | `devmap.agent.command` | `claude` (Windows: tự tìm `claude.exe`/`claude.cmd` trên PATH) | lệnh Claude Code |
 | `devmap.agent.model` | (mặc định của Claude Code) | model cho agent |
 | `devmap.agent.timeout-minutes` | 30 | thời gian tối đa một phiên |
+| `devmap.agent.plugins.sa` | `engineering,feature-dev,senior-partner,code-review,lsp-java` | plugin agent SA được dùng (xem D-89) |
+| `devmap.agent.plugins.dev` | `engineering,feature-dev,senior-partner,code-simplifier,code-review,lsp-java` | plugin agent Dev được dùng |
+| `devmap.lsp.java.command` | `jdtls` trên PATH | lệnh chạy Eclipse JDT.LS cho plugin lsp-java, nhiều phần tử thì cách bằng phẩy (ví dụ `C:/Python/python.exe,C:/jdtls/bin/jdtls`; Windows nên trỏ thẳng python.exe thật, không dùng `jdtls.bat` vì có lệnh `pause`). jdtls cần đúng bản Java nó yêu cầu: 1.60 chạy trên Java 21, bản snapshot mới cần Java 25 |
 
 ## 9. Dùng trên nhiều máy
 
@@ -141,7 +155,7 @@ Hai máy cùng sửa một file khi chưa đồng bộ: bản đã lên remote g
 
 1. Máy A, ticket đang Dev triển khai: **Chuyển sang máy khác** → thẻ liệt kê từng repo, branch, file chưa commit → **Xác nhận push và chuyển** (đây là PMO xác nhận push). DevMap commit file dở thành `NYX-231: WIP: chuyển sang máy khác`, push branch ticket ở mọi repo (không force, không push branch bảo vệ), ghi `handoff` vào task.md. Dòng lệnh: `devmap ticket handoff NYX-231`.
 2. Máy B: mở ticket → "Ticket được chuyển từ máy A…" → **Tiếp tục trên máy này**: fetch, checkout branch ticket đúng commit đó trong repo service, làm tiếp. Dòng lệnh: `devmap ticket resume NYX-231`.
-3. Ticket chọn "push thẳng vào nhánh nền" không chuyển được bằng WIP: commit xong rồi chuyển.
+3. Ticket chọn "Không tạo branch" không chuyển được bằng WIP: xác nhận push xong rồi chuyển. Đây là trường hợp duy nhất có commit WIP, nên ticket đã chuyển máy sẽ có hai commit.
 
 **Không dùng git**
 
@@ -184,7 +198,7 @@ Mỗi ticket là một **room** ba thành viên: PMO (bên phải), SA (xanh) v�
 **Đồng bộ tự động.** Agent không nói chuyện với nhau, chỉ qua tài liệu và sự kiện:
 - Dev phát hiện bug hay cần đổi giải pháp → SA tự đánh giá và cập nhật plan.md/analysis.md.
 - Thay đổi chỉ kỹ thuật → Dev làm tiếp; bạn thấy thẻ "SA đã cập nhật plan.md (v4) theo đề xuất của Dev" với **Xem diff** và **Hoàn tác**.
-- Thay đổi chạm AC, business rule, phạm vi hay thêm repo → luôn về bạn, kể cả khi agent nói là kỹ thuật: Dev dừng ở điểm an toàn (commit WIP cục bộ, không push), ticket về Phân tích, SA ghi "Ảnh hưởng tới code đang làm" (giữ / sửa / bỏ) rồi "Chờ PMO chốt · chốt lại". Có thông báo quan trọng ở khay.
+- Thay đổi chạm AC, business rule, phạm vi hay thêm repo → luôn về bạn, kể cả khi agent nói là kỹ thuật: Dev dừng ở điểm an toàn (code giữ nguyên, chưa commit, không push), ticket về Phân tích, SA ghi "Ảnh hưởng tới code đang làm" (giữ / sửa / bỏ) rồi "Chờ PMO chốt · chốt lại". Có thông báo quan trọng ở khay.
 - SA kiểm chứng không đạt → Dev tự nhận danh sách lỗi. Bạn tự commit code trong repo → SA tự ghi nhận và kiểm AC (DevMap kiểm mỗi phút).
 - SA và Dev bất đồng quá 2 vòng → dừng, thẻ trình bày hai quan điểm cho bạn quyết. Mỗi ticket tối đa 10 phiên tự kích hoạt mỗi giờ; vượt thì tạm dừng và báo bạn.
 - Tạm dừng đồng bộ: sự kiện vẫn được ghi lại, chạy khi bạn bật lại. Tắt DevMap giữa chừng cũng không mất sự kiện.
@@ -197,3 +211,44 @@ Mỗi ticket là một **room** ba thành viên: PMO (bên phải), SA (xanh) v�
 **Danh sách task** bên trái: mỗi dòng có mã, tên, trạng thái; dòng hoạt động hiện tại ("SA đang đánh giá đề xuất của Dev"); các cờ (⚑ Cần PMO quyết nổi bật nhất, ✉ đề xuất mở, ⏸ đồng bộ tạm dừng, ↻ thay đổi giữa chừng, ⧉ chạm cùng file, ↺ mở lại). Hộp token của dự án có dòng "Đồng bộ tự động: n phiên, x token" để bạn thấy chi phí của đồng bộ.
 
 Ticket cũ được chuyển sang trạng thái mới tự động khi DevMap khởi động ("SA phân tích" → Phân tích, "Đang triển khai" → Triển khai, "SA kiểm chứng" → Kiểm chứng, "Chờ PMO xác nhận" → Chờ PMO xác nhận push); tài liệu giữ nguyên.
+
+## 12. Theo dõi token
+- Mỗi lần SA/Dev chạy, DevMap ghi một dòng vào `logs/tokens.jsonl` trong folder dữ liệu. Dòng gồm ticket, vai, bước, model, số lượt, token vào/ra, đọc/ghi cache, chi phí quy USD và ước tính từng thành phần đầu vào. Chỉ có số, không có nội dung.
+- Xem ở **Cấu hình → Token** (lọc theo mã ticket, từ ngày) hoặc bằng lệnh `devmap tokens report <dự án>`.
+- Cách đọc:
+  - **Đọc cache** lớn là bình thường: mỗi lượt agent đọc lại toàn bộ ngữ cảnh, phần đã cache tính khoảng 1/10 giá.
+  - **Quy theo giá** là con số để so sánh chi phí: vào + 0,1 × đọc cache + 1,25 × ghi cache + 5 × ra.
+  - **Thành phần** là ước tính, dùng để biết phần nào nặng: system prompt, từng tài liệu, graph, kết quả từng công cụ.
+- Baseline và kết quả tối ưu: `docs/TOKEN_BASELINE.md`.
+
+## 13. Đọc tài liệu ticket
+Mỗi tài liệu có bộ mục cố định, mục đầu là **Tóm tắt** (3–5 dòng):
+
+| File | Mục |
+|---|---|
+| analysis.md | Tóm tắt · Phạm vi · Business rule (BR-n) · Tiêu chí nghiệm thu (AC-n) · Ca kiểm thử · Câu hỏi đã chốt (Q-n) |
+| plan.md | Tóm tắt · Ảnh hưởng · Giải pháp · Quyết định (D-n) · Việc theo repo (T-n) · Rủi ro (R-n) |
+| verify.md | Tóm tắt (có kết luận) · AC → test → kết quả · Thay đổi ngoài AC · Chỗ gọi đã kiểm |
+| summary.md | Trạng thái · Đã chốt · Đang làm · Còn mở (câu hỏi chờ bạn) |
+
+- Mỗi thứ chỉ viết ở một chỗ: nghiệp vụ trong analysis.md, giải pháp trong plan.md, bằng chứng trong verify.md. Chỗ khác ghi mã (ví dụ "theo BR-2"), muốn xem thì mở file gốc.
+- Ticket tạo trước bản này: chạy `devmap docs migrate <dự án>` một lần.
+  - DevMap dùng model rẻ chuyển từng tài liệu sang định dạng mới, bản cũ giữ trong `backup/format1/` của ticket.
+  - Ticket có dòng "CẦN PMO XEM LẠI" thì mở tab Tài liệu đối chiếu với bản cũ.
+- `devmap docs lint <dự án>` kiểm thiếu mục, mã sai, nội dung trùng, quá dài, bí mật chưa che.
+- Giới hạn độ dài (đơn vị token) đổi được trong `config.yml`:
+
+```yaml
+docs:
+  limits: { summary: 300, tom-tat: 120, ac: 60, br: 60, giai-phap: 800 }
+  migrate_model: haiku
+  # agent chỉ nhận các mục cần cho từng bước (vai.bước → danh sách theo thứ tự ưu tiên); bỏ trống là dùng mặc định
+  context: { sa.answer: [spec.json, summary.md, asked] }
+  budget: { sa.answer: 6000, dev.implement: 9000 }  # token tối đa của prompt mỗi phiên
+  models: { sync.DEV_PROPOSAL: sonnet, sa.answer: "" }  # model theo việc; "" = model mặc định
+  lessons_max: 40  # số bài học luôn gửi cho agent; bài cũ hơn chỉ gửi khi thẻ khớp ticket
+```
+
+Agent không nhận nguyên tài liệu: mỗi bước chỉ nạp các mục cần (ví dụ Dev triển khai nhận Giải pháp, Việc theo repo, AC), phần còn lại agent tự lấy khi cần. Vượt ngân sách thì DevMap bỏ bớt cả mục ở cuối danh sách và ghi tên mục bị bỏ trong nhật ký phiên. Nhật ký ticket (history.md) không bao giờ gửi cho agent.
+
+Kết quả test gửi cho agent chỉ gồm dòng tổng và các test fail; log đầy đủ nằm trong `evidence/` của ticket. Các phiên chỉ phân loại hoặc ghi nhận (SA xem đề xuất của Dev, Dev đọc phản hồi…) chạy model rẻ hơn; phân tích, viết code, kiểm chứng chạy model mạnh. Đổi trong `docs.models`.

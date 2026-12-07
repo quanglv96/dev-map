@@ -5,12 +5,25 @@ import java.util.List;
 
 /**
  * dev.json in a ticket folder: the worktree of each repo and what has been verified and pushed. TaskService reads it to keep
- * the gates honest: SA verification only after a passing quality gate on the current commit, Done only after the verified
- * commit was pushed. direct: PMO option, no ticket branch, the worktree is detached on the base branch and the push goes to it.
+ * the gates honest: SA verification only after a passing quality gate on the current code, Done only after the verified code
+ * was committed (once) and pushed. direct: PMO option, no ticket branch: code on the branch the repo has checked out, pushed there.
+ * options: what the PMO picked on the create form (CR-05).
  */
-public record DevState(List<RepoWork> repos, List<String> approved, boolean direct) {
+public record DevState(List<RepoWork> repos, List<String> approved, boolean direct, Options options) {
 
-  /** gateHead: commit the last passing gate ran on (null = not passed); pushedHead: commit pushed after PMO confirmation. */
+  /**
+   * CR-05: manualStart: Dev waits for the PMO's "Triển khai" instead of starting by itself once the ticket is Ready; pmoTest: the PMO
+   * tests by hand, no smoke/integration step, SA writes test steps for the PMO in verify.md; apiTest: Dev writes api-tests.md (curl
+   * per AC, Postman imports curl); risk: level the PMO fixed on creation (null = SA proposes), the hard-rule raise does not apply.
+   */
+  public record Options(boolean manualStart, boolean pmoTest, boolean apiTest, RiskLevel risk) {
+    public static final Options NONE = new Options(false, false, false, null);
+  }
+
+  /**
+   * gateHead: git tree of the code the last passing gate ran on, uncommitted files included (null = not passed); pushedHead:
+   * commit pushed after PMO confirmation.
+   */
   public record RepoWork(String repo, String worktree, String branch, String baseBranch, String baseCommit, String gateHead,
       String pushedHead, String pulledAt) {
 
@@ -31,11 +44,12 @@ public record DevState(List<RepoWork> repos, List<String> approved, boolean dire
     }
   }
 
-  public static final DevState EMPTY = new DevState(List.of(), List.of(), false);
+  public static final DevState EMPTY = new DevState(List.of(), List.of(), false, Options.NONE);
 
   public DevState {
     repos = repos == null ? List.of() : List.copyOf(repos);
     approved = approved == null ? List.of() : List.copyOf(approved);
+    options = options == null ? Options.NONE : options;
   }
 
   public RepoWork repo(String name) {
@@ -45,14 +59,18 @@ public record DevState(List<RepoWork> repos, List<String> approved, boolean dire
   DevState with(RepoWork work) {
     List<RepoWork> out = new ArrayList<>(repos.stream().filter(r -> !r.repo().equals(work.repo())).toList());
     out.add(work);
-    return new DevState(out, approved, direct);
+    return new DevState(out, approved, direct, options);
   }
 
   DevState withApproved(List<String> list) {
-    return new DevState(repos, list, direct);
+    return new DevState(repos, list, direct, options);
   }
 
   DevState withDirect(boolean value) {
-    return new DevState(repos, approved, value);
+    return new DevState(repos, approved, value, options);
+  }
+
+  DevState withOptions(Options value) {
+    return new DevState(repos, approved, direct, value);
   }
 }

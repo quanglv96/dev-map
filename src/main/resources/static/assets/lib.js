@@ -5,8 +5,13 @@ import DOMPurify from "../vendor/purify.es.js";
 /** Markdown → sanitized DOM; documents are written by agents, so never trust their HTML. */
 export function markdown(text) {
   const box = el("div", { class: "md" });
-  box.innerHTML = DOMPurify.sanitize(marked.parse(text ?? ""));
+  box.innerHTML = DOMPurify.sanitize(marked.parse(readable(text)));
   return box;
+}
+
+/** FR-134: the front matter and the {#id} of section headings are for DevMap and agents, not for the reader. */
+export function readable(text) {
+  return (text ?? "").replace(/^---\n[\s\S]*?\n---\n+/, "").replace(/^(#{1,6} .*?)\s*\{#[\w-]+\}\s*$/gm, "$1");
 }
 
 /** Unified diff with +/- lines colored. */

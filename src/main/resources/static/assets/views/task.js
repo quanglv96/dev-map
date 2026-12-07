@@ -1,12 +1,10 @@
-// A ticket: create form, Documents tab (versions + diff), right column with status and PMO decisions.
+// A ticket: create form, room tabs (the Documents tab opens the reader page), right column with status and PMO decisions.
 import { t } from "../i18n.js";
 import { STATUSES, WAITS_FOR_PMO, api, diffView, el, fill, markdown, showError } from "../lib.js";
 import { acProgress, actionButtons, displayKey, steps, tone } from "../flow.js";
 import { askAgent, placeChat, renderChat } from "./chat.js";
 import { renderConflicts, syncStatus } from "../sync.js";
 
-const EDITABLE = ["analysis.md", "plan.md", "summary.md"];
-const selectedDoc = new Map();
 const selectedTab = new Map();
 
 const base = (project, id) => `/api/projects/${encodeURIComponent(project)}/tasks/${encodeURIComponent(id)}`;
@@ -25,6 +23,14 @@ export function renderNewTask(mid, project, onCreated) {
     el("label", {}, el("span", {}, t("title")), el("input", { name: "title" })),
     el("label", {}, el("span", {}, t("request")), el("textarea", { name: "request", rows: 8, required: true })),
     el("label", { class: "check small" }, el("input", { type: "checkbox", name: "analyze", checked: true }), " ", t("autoAnalyze")),
+    // CR-05: decided once here, so the ticket does not stop later to ask
+    el("fieldset", {}, el("legend", {}, t("optTitle")),
+      el("label", {}, el("span", {}, t("optBranch")), el("select", { name: "branch" },
+        el("option", { value: "ticket" }, t("optBranchTicket")), el("option", { value: "direct" }, t("optBranchDirect")))),
+      el("label", {}, el("span", {}, t("optRisk")), el("select", { name: "risk" },
+        ["", "LIGHT", "STANDARD", "DEEP"].map((v) => el("option", { value: v }, v ? t(`risk.${v}`) : t("optRiskAuto"))))),
+      ["autoRun", "pmoTest", "apiTest"].map((n) => el("label", { class: "check small" },
+        el("input", { type: "checkbox", name: n, checked: n === "autoRun" }), " ", t(`opt.${n}`)))),
     status,
     el("button", { type: "submit", class: "primary" }, t("createTicket")));
   form.addEventListener("submit", async (event) => {
@@ -34,7 +40,8 @@ export function renderNewTask(mid, project, onCreated) {
       const created = await api(`/api/projects/${encodeURIComponent(project.name)}/tasks`, {
         method: "POST",
         body: { type: data.get("type"), code: data.get("code") ?? "", title: data.get("title"), request: data.get("request"),
-          analyze: data.get("analyze") === "on" }
+          analyze: data.get("analyze") === "on", branch: data.get("branch"), risk: data.get("risk"),
+          autoRun: data.get("autoRun") === "on", pmoTest: data.get("pmoTest") === "on", apiTest: data.get("apiTest") === "on" }
       });
       onCreated(created.task.id, created.maskedCount);
     } catch (err) {
@@ -44,110 +51,17 @@ export function renderNewTask(mid, project, onCreated) {
   mid.replaceChildren(el("h2", {}, t("createTicket")), form);
 }
 
-/** Documents tab: chips per document, Markdown view, editing with versions and diff (FR-09). */
-async function renderDocs(box, project, detail, selected, notice) {
-  const id = detail.task.id;
-  const names = [...detail.docs, ...EDITABLE.filter((n) => !detail.docs.includes(n))];
-  const current = selected ?? selectedDoc.get(id) ?? (detail.docs.includes("analysis.md") ? "analysis.md" : "task.md");
-  selectedDoc.set(id, current);
-  const chips = el("div", { class: "chips" }, names.map((n) => el("button", {
-    type: "button",
-    class: `chip${n === current ? " active" : ""}${detail.docs.includes(n) ? "" : " missing"}`,
-    onclick: () => renderDocs(box, project, detail, n)
-  }, n)));
-  const body = el("div", { class: "doc" });
-  box.replaceChildren(chips, notice ?? "", body);
-
-  let doc = null;
-  try {
-    doc = await api(`${base(project, id)}/doc?name=${encodeURIComponent(current)}`);
-  } catch {
-    // not written yet
-  }
-  const editable = EDITABLE.includes(current);
-  const show = (content) => current.endsWith(".md") && current !== "task.md" ? markdown(content) : el("pre", {}, content);
-  const tools = el("div", { class: "row" });
-  body.replaceChildren(tools, doc ? show(doc.content) : el("p", { class: "muted" }, t("noDoc")));
-
-  if (editable) {
-    tools.append(el("button", { type: "button", class: "link", onclick: () => edit() }, t("edit")));
-  }
-  if (doc && doc.versions > 0) {
-    const options = () => Array.from({ length: doc.versions }, (_, i) => el("option", { value: i + 1 }, `v${i + 1}`));
-    const from = el("select", {}, options());
-    const to = el("select", {}, options());
-    to.value = String(doc.versions);
-    const out = el("div");
-    tools.append(el("span", { class: "muted" }, ` ${t("versions")}:`), from,
-      el("button", { type: "button", class: "link", onclick: async () => {
-        const v = await api(`${base(project, id)}/doc/version?name=${current}&n=${from.value}`);
-        out.replaceChildren(show(v.content));
-      } }, t("view")),
-      el("span", { class: "muted" }, " ↔ "), to,
-      el("button", { type: "button", class: "link", onclick: async () => {
-        const d = await api(`${base(project, id)}/doc/diff?name=${current}&from=${from.value}&to=${to.value}`);
-        out.replaceChildren(diffView(d.diff || "(=)"));
-      } }, t("compare")));
-    body.append(out);
-  }
-
-  function edit() {
-    const area = el("textarea", { class: "editor", rows: 20, value: doc?.content ?? "" });
-    const status = el("div");
-    body.replaceChildren(area, status, el("div", { class: "row" },
-      el("button", { type: "button", class: "primary", onclick: async () => {
-        try {
-          const saved = await api(`${base(project, id)}/doc?name=${current}`, { method: "PUT", body: { content: area.value } });
-          const fresh = await api(base(project, id));
-          renderDocs(box, project, fresh, current,
-            saved.maskedCount > 0 ? el("p", { class: "warn" }, t("masked", { n: saved.maskedCount })) : null);
-        } catch (err) {
-          showError(status, err);
-        }
-      } }, t("save")),
-      el("button", { type: "button", class: "link", onclick: () => renderDocs(box, project, detail, current) }, t("cancel"))));
-  }
-}
+/** Link into the reader page (new browser tab), scrolled to one document. */
+const readerUrl = (project, id, name) =>
+  `/${encodeURIComponent(project)}/docs/${encodeURIComponent(id)}#doc-${name.replace(/[^\w-]/g, "-")}`;
 
 const short = (sha) => (sha ? sha.slice(0, 8) : "–");
 
-/** Commit one repo: secret files refused, forbidden/schema/dependency files need the PMO's explicit approval first (FR-32). */
-async function commitRepo(project, id, repo, message, status) {
-  const scope = await api(`${base(project, id)}/dev/scope?repo=${encodeURIComponent(repo)}`);
-  if (scope.secrets.length) {
-    throw new Error(t("secretFiles", { files: scope.secrets.join(", ") }));
-  }
-  const doCommit = async () => {
-    await api(`${base(project, id)}/dev/commit`, { method: "POST", body: { repo, message } });
-    rerender();
-  };
-  if (!scope.needApproval.length) {
-    await doCommit();
-    return;
-  }
-  const kind = (f) => scope.scope.forbidden.includes(f) ? t("forbidden") : scope.scope.schema.includes(f) ? t("dbSchema") : t("dependency");
-  status.replaceChildren(el("div", { class: "warn confirm-card" },
-    el("strong", {}, t("needApproval")),
-    el("ul", {}, scope.needApproval.map((f) => el("li", {}, el("code", {}, f), ` – ${kind(f)}`))),
-    el("button", { type: "button", class: "primary", onclick: async () => {
-      try {
-        await api(`${base(project, id)}/dev/approve`, { method: "POST", body: { repo, files: scope.needApproval } });
-        await doCommit();
-      } catch (err) {
-        showError(status, err);
-      }
-    } }, t("approveAndCommit")),
-    el("button", { type: "button", class: "link", onclick: () => status.replaceChildren() }, t("cancel"))));
-}
-
-/** "Code" tab: per repo branch, commits, files, gate result, diff and commit form (FR-26, FR-27). */
+/** "Code" tab: per repo branch, commits, files, gate result and diff (FR-26, FR-27); the one commit is made at "Xác nhận push". */
 function renderCode(box, project, detail, dev) {
   const id = detail.task.id;
-  const canCommit = detail.task.status === "implement";
   fill(box, dev.repos.map((r) => {
     const out = el("div");
-    const status = el("div");
-    const message = el("input", { placeholder: t("commitMessage", { code: id }) });
     return el("section", { class: "card" },
       el("div", { class: "row" },
         el("strong", { class: "grow" }, r.repo),
@@ -167,15 +81,7 @@ function renderCode(box, project, detail, dev) {
           const d = await api(`${base(project, id)}/dev/diff?repo=${encodeURIComponent(r.repo)}`);
           out.replaceChildren(diffView(d.diff.trim() || "(=)"));
         } }, t("diff"))),
-      canCommit && r.uncommitted.length ? el("div", { class: "row" }, message,
-        el("button", { type: "button", class: "secondary", onclick: async () => {
-          try {
-            await commitRepo(project, id, r.repo, message.value, status);
-          } catch (err) {
-            showError(status, err);
-          }
-        } }, t("commit"))) : null,
-      status, out);
+      out);
   }));
 }
 
@@ -384,12 +290,8 @@ function blockActions(project, task, error) {
   return buttons.length ? el("div", { class: "actions" }, buttons) : null;
 }
 
-/** Opens a document or a tab of the room (links of the cards: "Xem giải pháp", "Xem verify.md", "Trả lời"…). */
-const openDoc = (id, name) => () => {
-  selectedDoc.set(id, name);
-  selectedTab.set(id, "docs");
-  rerender();
-};
+/** Opens a document in the reader page, or a tab of the room (links of the cards: "Xem giải pháp", "Xem verify.md", "Trả lời"…). */
+const openDoc = (project, id, name) => () => window.open(readerUrl(project, id, name), "_blank", "noopener");
 const openTab = (id, name) => () => {
   selectedTab.set(id, name);
   rerender();
@@ -469,7 +371,7 @@ let flash = null; // one-time notice of the next render of this ticket (base bra
 
 /** FR-125: the one confirmation of the normal flow, listing what goes where; FR-126 a retry pushes only the repos not pushed. */
 async function confirmPush(project, task, dev, error) {
-  const todo = dev.repos.filter((r) => r.commits.length && task.pushState?.[r.repo] !== "PUSHED");
+  const todo = dev.repos.filter((r) => (r.commits.length || r.uncommitted.length) && task.pushState?.[r.repo] !== "PUSHED");
   const list = todo.map((r) => `• ${r.repo} → origin/${r.branch}`).join("\n");
   if (!confirm(t("pushConfirm", { id: task.id, list: list || t("nothingToPush") }))) {
     return;
@@ -507,7 +409,7 @@ async function decisionCard(project, detail, dev, docs, error) {
       el("h3", {}, t("card.approveTitle"), " · ", t("card.round", { n: (task.approvalRound ?? 0) + 1 }), v ? ` (v${v})` : ""),
       el("p", {}, t("card.riskRepos", { risk: t(`risk.${task.riskLevel}`), n: task.repos.length, repos: task.repos.join(", ") || "–" })),
       summaryLine(docs.analysis) ? el("p", {}, el("strong", {}, t("card.summary")), " ", summaryLine(docs.analysis)) : null,
-      el("div", { class: "row" }, link(`▸ ${t("card.viewPlan")}`, openDoc(id, "plan.md")), link(`▸ ${t("card.viewAc")}`, openDoc(id, "analysis.md")),
+      el("div", { class: "row" }, link(`▸ ${t("card.viewPlan")}`, openDoc(project, id, "plan.md")), link(`▸ ${t("card.viewAc")}`, openDoc(project, id, "analysis.md")),
         v > 1 ? link(`▸ ${t("card.compare", { n: v - 1 })}`, async () => {
           if (compare.childElementCount) {
             compare.replaceChildren();
@@ -531,12 +433,12 @@ async function decisionCard(project, detail, dev, docs, error) {
     pushed.length ? el("ul", { class: "small push-state" }, pushed.map(([repo, st]) =>
       el("li", { class: st.toLowerCase() }, `${pushLabel[st] ?? ""} ${repo}: ${t(`push.${st}`)}`))) : null,
     el("div", { class: "row" }, link(`▸ ${t("card.viewDiff")}`, openTab(id, "code")),
-      evidence ? link(`▸ ${t("card.viewEvidence")}`, openDoc(id, evidence)) : null,
-      link(`▸ ${t("card.viewVerify")}`, openDoc(id, "verify.md"))),
+      evidence ? link(`▸ ${t("card.viewEvidence")}`, openDoc(project, id, evidence)) : null,
+      link(`▸ ${t("card.viewVerify")}`, openDoc(project, id, "verify.md"))),
     buttons(pushed.some(([, st]) => st === "FAILED") ? t("push.retry") : t("act.done"), t("act.implement.wait_confirm")), slot);
 }
 
-/** FR-32: uncommitted forbidden/schema/dependency files wait for the PMO; the card shows on its own, Dev commits after approval. */
+/** FR-32: uncommitted forbidden/schema/dependency files wait for the PMO; the card shows on its own, the push commits them after approval. */
 async function scopeCard(project, id, dev, error) {
   const dirty = dev.repos.filter((r) => r.uncommitted.length);
   const scopes = await Promise.all(dirty.map((r) => api(`${base(project, id)}/dev/scope?repo=${encodeURIComponent(r.repo)}`).catch(() => null)));
@@ -628,7 +530,7 @@ function roomMenu(project, detail, dev, activity, boxes, risk, error) {
     closed ? null : [t(task.flags?.syncPaused ? "menu.syncResume" : "menu.syncPause"),
       call("/room/pause", { paused: !task.flags?.syncPaused })],
     closed ? null : [t("cancelTask"), () => cancelBox(boxes.form, project, task, error)],
-    [t("menu.history"), openDoc(task.id, "history.md")],
+    [t("menu.history"), openDoc(project, task.id, "history.md")],
     queued ? [t("implementPause"), () => window.dispatchEvent(new Event("queue-pause"))] : null,
     from === "implement" && !running && !queued ? [t("implement"), call("/implement")] : null,
     from === "implement" && dev.repos.length ? [t("runGate"), call("/dev/gate")] : null,
@@ -668,7 +570,7 @@ function cancelBox(box, project, task, error) {
     () => post(project, task.id, "/cancel", { reason: area.value }, error), error);
 }
 
-/** D-72: way out of a stuck ticket, limited to the moves of the CR-04 table; reason required, no agent started. */
+/** D-72 / D-92: way out of a stuck ticket, to any other status; reason required, no agent started. */
 function forceBox(box, project, task, error) {
   const pick = el("select", {}, STATUSES.filter((s) => s !== task.status).map((s) => el("option", { value: s }, t(`status.${s}`))));
   const area = el("textarea", { rows: 3, placeholder: t("forceReason") });
@@ -676,7 +578,7 @@ function forceBox(box, project, task, error) {
     () => post(project, task.id, "/status", { to: pick.value, reason: area.value }, error), error);
 }
 
-/** D-65: the gate fails outside the ticket and the PMO checked by hand; uncommitted work is committed first with the usual checks. */
+/** D-65: the gate fails outside the ticket and the PMO checked by hand; scope files are approved here, the push commits them later. */
 function waiveBox(box, project, task, dev, error) {
   const area = el("textarea", { rows: 3, placeholder: t("waiveReason") });
   const dirty = dev.repos.filter((r) => r.uncommitted.length);
@@ -685,7 +587,7 @@ function waiveBox(box, project, task, dev, error) {
   formBox(box, t("waiveGate"), t("waiveHint"), [area,
     dirty.length ? [el("p", { class: "warn small" }, t("waiveDirty")),
       el("ul", { class: "small" }, dirty.flatMap((r) => r.uncommitted.map((f) => el("li", {}, el("code", {}, `${r.repo}/${f}`)))))] : null,
-    pending], dirty.length ? t("waiveCommit") : t("waiveGate"), async () => {
+    pending], t("waiveGate"), async () => {
     try {
       const scopes = await Promise.all(dirty.map((r) => api(`${base(project, task.id)}/dev/scope?repo=${encodeURIComponent(r.repo)}`)));
       const secrets = scopes.flatMap((s) => s.secrets);
@@ -701,9 +603,6 @@ function waiveBox(box, project, task, dev, error) {
       }
       for (const n of needs) {
         await api(`${base(project, task.id)}/dev/approve`, { method: "POST", body: n });
-      }
-      for (const r of dirty) {
-        await api(`${base(project, task.id)}/dev/commit`, { method: "POST", body: { repo: r.repo, message: t("waiveCommitMessage", { files: r.uncommitted.join(", ") }) } });
       }
       selectedTab.set(task.id, "chat");
       return post(project, task.id, "/dev/waive-gate", { reason: area.value }, error);
@@ -809,7 +708,7 @@ export async function renderTask(mid, right, project, id, state) {
   const questions = pendingQuestions(summary);
   const names = [questions.length ? "questions" : null, "chat", "docs", dev.repos.length ? "code" : null].filter(Boolean);
   const saved = selectedTab.get(id);
-  const tab = names.includes(saved) ? saved : notice ? "docs" : questions.length ? "questions" : "chat";
+  const tab = names.includes(saved) && saved !== "docs" ? saved : questions.length ? "questions" : "chat";
   const show = (name) => {
     selectedTab.set(id, name);
     tabs.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
@@ -820,17 +719,21 @@ export async function renderTask(mid, right, project, id, state) {
       renderQuestions(body, project, detail, questions, () => show("chat"));
     } else if (name === "code") {
       renderCode(body, project, detail, dev);
-    } else if (name === "chat") {
-      return renderChat(body, project, detail, totals, actions);
     } else {
-      return renderDocs(body, project, detail, null, notice);
+      return renderChat(body, project, detail, totals, actions);
     }
     return null;
   };
   const tabs = el("div", { class: "tabs" }, names.map((name) => el("button", {
-    type: "button", class: `tab${name === "questions" ? " tab-questions" : ""}`, "data-tab": name, onclick: () => show(name)
+    type: "button", class: `tab${name === "questions" ? " tab-questions" : ""}`, "data-tab": name, onclick: () => {
+      if (name === "docs") { // only opens the reader page (own browser tab): documents, editing and versions live there
+        window.open(`/${encodeURIComponent(project)}/docs/${encodeURIComponent(id)}`, "_blank", "noopener");
+        return;
+      }
+      show(name);
+    }
   }, name === "questions" ? [t("questions"), " ", el("span", { class: "count" }, String(questions.length))]
-    : t(name === "code" ? "codeSection" : name))));
+    : name === "docs" ? `${t("docs")} ↗` : t(name === "code" ? "codeSection" : name))));
   const conflicts = el("div");
   const error = el("div", { role: "alert" });
   const boxes = { form: el("div"), review: el("div") };
@@ -859,7 +762,7 @@ export async function renderTask(mid, right, project, id, state) {
   // FR-123: unhandled decision and blocking cards first, then what the agents are doing, then the timeline
   fill(mid, roomHead(project, detail, dev, activity, boxes, error), stepBar(detail, activity),
     shownFlash, blockCard(project, detail, questions, activity, error), decision, scope, feedbackCard(project, detail.task, error),
-    error, boxes.form, boxes.review, renderHandoff(project, detail.task), conflicts, tabs, body, actionSlot);
+    error, boxes.form, boxes.review, renderHandoff(project, detail.task), conflicts, notice, tabs, body, actionSlot);
   body.scrollTop = bodyTop; // the tab scrolls on its own now: a refresh keeps where the PMO was reading
   if (mid.dataset.task !== id) {
     mid.dataset.task = id;

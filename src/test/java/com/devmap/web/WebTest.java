@@ -123,6 +123,10 @@ class WebTest {
     assertThat(setCookie).contains("SameSite=Strict");
     mvc.perform(get("/shop").cookie(new Cookie(TokenFilter.COOKIE, token.value())))
         .andExpect(status().isOk()).andExpect(forwardedUrl("/project.html"));
+    // reader page of one ticket: same login cookie, no token in the URL
+    mvc.perform(get("/shop/docs/FEAT-001-x").cookie(new Cookie(TokenFilter.COOKIE, token.value())))
+        .andExpect(status().isOk()).andExpect(forwardedUrl("/docs.html"));
+    mvc.perform(get("/shop/docs/FEAT-001-x")).andExpect(status().isUnauthorized());
   }
 
   /** NFR-08: only 127.0.0.1 and only Host localhost (DNS rebinding). */
