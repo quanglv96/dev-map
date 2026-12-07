@@ -138,8 +138,27 @@ class RuleServiceTest {
     assertThat(QualityGate.withWrapper("mvn -q test", dir)).isEqualTo("mvn -q test");
     boolean win = System.getProperty("os.name").toLowerCase().contains("win");
     Files.writeString(dir.resolve(win ? "mvnw.cmd" : "mvnw"), "");
-    assertThat(QualityGate.withWrapper("mvn -q test", dir)).isEqualTo((win ? "mvnw" : "./mvnw") + " -q test");
+    assertThat(QualityGate.withWrapper("mvn -q test", dir)).isEqualTo((win ? ".\\mvnw" : "sh ./mvnw") + " -q test");
     assertThat(QualityGate.withWrapper("mvnx test", dir)).isEqualTo("mvnx test");
+  }
+
+  /** A broken wrapper (jar missing) falls back to the installed tool, or says to fix the wrapper / install the tool. */
+  @Test
+  void brokenWrapperFallsBackToInstalledTool(@TempDir Path dir) throws Exception {
+    assertThat(QualityGate.installedTool("./gradlew -q test")).isEqualTo("gradle -q test");
+    assertThat(QualityGate.installedTool("sh ./mvnw verify")).isEqualTo("mvn verify");
+    assertThat(QualityGate.installedTool("gradlew.bat")).isEqualTo("gradle");
+    assertThat(QualityGate.installedTool("gradle test")).isNull();
+    boolean win = System.getProperty("os.name").toLowerCase().contains("win");
+    String err = "Error: Could not find or load main class org.gradle.wrapper.GradleWrapperMain";
+    Files.writeString(dir.resolve(win ? "gradlew.bat" : "gradlew"),
+        win ? "@echo " + err + "\r\n@exit /b 1\r\n" : "echo '" + err + "'\nexit 1\n");
+    QualityGate.Step st = QualityGate.command("unit_test", "gradle --version", dir, 2);
+    // gradle installed or not, the step never stops at the bare wrapper error
+    assertThat(st.output()).contains("Wrapper của repo hỏng");
+    if (!st.command().startsWith("gradle ")) { // no gradle on this machine
+      assertThat(st.output()).contains("gradle-wrapper.jar");
+    }
   }
 
   /** Maven checkstyle:check runs only when the repo declares Checkstyle, else sun_checks fails every old line. */

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DevMap</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script type="module" src="/assets/docs.js"></script>
+</head>
+<body class="reader">
+  <header class="topbar">
+    <a href="/" class="brand">DevMap</a>
+    <span class="dot" id="project-dot"></span>
+    <a id="back"></a>
+    <strong id="ticket-name"></strong>
+    <span class="spacer"></span>
+    <span id="live" class="small muted" role="status"></span>
+    <label class="small"><input type="checkbox" id="source"> <span data-i18n="reader.source"></span></label>
+    <button type="button" class="link small" id="print" data-i18n="reader.print"></button>
+    <label><span class="sr-only" data-i18n="language"></span><select id="lang"></select></label>
+  </header>
+  <div class="reader-cols">
+    <nav class="reader-nav" id="nav"></nav>
+    <main class="reader-main" id="main"></main>
+  </div>
+</body>
+</html>
