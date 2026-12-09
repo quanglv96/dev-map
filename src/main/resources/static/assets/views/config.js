@@ -2,6 +2,7 @@
 import { t } from "../i18n.js";
 import { api, el, showError } from "../lib.js";
 import { renderSyncSettings } from "../sync.js";
+import { renderJiraConfig } from "./jira.js";
 
 function serviceRow(s = { name: "", path: "", kind: "" }) {
   const row = el("tr", { class: "service" },
@@ -183,10 +184,12 @@ export function renderConfig(target, project, onSaved) {
   const sync = el("div");
   const refs = el("div");
   const tokens = el("div");
-  target.replaceChildren(el("h2", {}, t("projectConfig")), form, refs, sync, tokens,
+  const jira = el("div");
+  target.replaceChildren(el("h2", {}, t("projectConfig")), form, jira, refs, sync, tokens,
     el("p", {}, el("a", { href: `/api/projects/${encodeURIComponent(project.name)}/export`, download: `devmap-${project.name}.zip` },
       t("sync.export")), " ", el("small", { class: "muted" }, t("sync.exportHint"))));
   renderSyncSettings(sync, project.name).catch((err) => showError(sync, err));
   renderReferences(refs, project.name).catch((err) => showError(refs, err));
   renderTokens(tokens, project.name).catch((err) => showError(tokens, err));
+  renderJiraConfig(jira, project.name, c.repos.map((r) => r.name)).catch((err) => showError(jira, err));
 }

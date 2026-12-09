@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -167,7 +168,72 @@ public class QualityGate {
   private static final Pattern WRAPPER_CMD = Pattern.compile("^(?:sh )?(?:\\.[/\\\\])?(gradle|mvn)w(?:\\.bat|\\.cmd)?(\\s.*)?$");
   /** The wrapper itself failed (jar/properties missing, distribution not downloadable), not the build it runs. */
   private static final Pattern WRAPPER_BROKEN = Pattern.compile("GradleWrapperMain|org\\.gradle\\.wrapper|Could not install Gradle "
-      + "distribution|MavenWrapperMain|org\\.apache\\.maven\\.wrapper|maven-wrapper|distributionUrl", Pattern.CASE_INSENSITIVE);
+      + "distribution|MavenWrapperMain|org\\.apache\\.maven\\.wrapper|maven-wrapper|distributionUrl|gradle-wrapper\\.jar"
+      + "|no main manifest attribute|corrupt jarfile|Unable to access jarfile", Pattern.CASE_INSENSITIVE);
+  private static final Pattern DIST_VERSION = Pattern.compile("(?:gradle|apache-maven)-(\\d+(?:\\.\\d+)*)");
+
+  /** The version the repo's wrapper asks for (distributionUrl), or null. */
+  static String wrapperVersion(String tool, Path dir) {
+    Path props = dir.resolve(tool.equals("gradle") ? "gradle/wrapper/gradle-wrapper.properties" : ".mvn/wrapper/maven-wrapper.properties");
+    try {
+      Matcher m = DIST_VERSION.matcher(Files.readString(props));
+      return m.find() ? m.group(1) : null;
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  // ponytail: ~/.devmap/tools even when devmap.home points elsewhere; pass the home in if a PMO moves it
+  /** Where installed Gradle/Maven distributions are looked for: the wrappers' own download caches, then DevMap's tools folder. */
+  static List<Path> toolRoots() {
+    Path home = Path.of(System.getProperty("user.home"));
+    String gradleHome = System.getenv("GRADLE_USER_HOME");
+    return List.of(gradleHome == null ? home.resolve(".gradle/wrapper/dists") : Path.of(gradleHome, "wrapper", "dists"),
+        home.resolve(".m2/wrapper/dists"), home.resolve(".devmap/tools"));
+  }
+
+  /**
+   * The newest complete install of tool with the major version the wrapper asks for: the same major still runs the repo's build
+   * script, a newer minor also runs on a newer JDK (Gradle 7.2 does not start on JDK 19, 7.6 does). null = none, or no version.
+   */
+  static Path localInstall(String tool, String version, List<Path> roots) {
+    if (version == null) {
+      return null;
+    }
+    int major = parts(version)[0];
+    Pattern name = Pattern.compile((tool.equals("gradle") ? "gradle-" : "apache-maven-") + "(\\d+(?:\\.\\d+)*)");
+    String exe = tool + (WINDOWS ? (tool.equals("mvn") ? ".cmd" : ".bat") : "");
+    Path best = null;
+    int[] bestVersion = null;
+    for (Path root : roots) {
+      if (!Files.isDirectory(root)) {
+        continue;
+      }
+      // dists/gradle-7.2-all/<hash>/gradle-7.2/bin, dists/apache-maven-3.9.6/<hash>/bin (Maven wrapper 3.3+), tools/gradle-7.6.4/bin
+      try (var found = Files.find(root, 5, (p, a) -> a.isRegularFile() && p.getFileName().toString().equals(exe)
+          && p.getParent().getFileName().toString().equals("bin"))) {
+        for (Path p : found.toList()) {
+          int[] v = null;
+          for (Path d = p.getParent().getParent(); v == null && d != null && d.startsWith(root); d = d.getParent()) {
+            Matcher m = name.matcher(d.getFileName().toString());
+            v = m.matches() ? parts(m.group(1)) : null;
+          }
+          if (v != null && v[0] == major && (bestVersion == null || Arrays.compare(v, bestVersion) > 0)) {
+            best = p;
+            bestVersion = v;
+          }
+        }
+      } catch (IOException | UncheckedIOException e) {
+        // unreadable folder: try the next
+      }
+    }
+    return best;
+  }
+
+  /** "9.6.0" -> [9, 6, 0]; Runtime.Version.parse rejects a trailing .0, which Gradle/Maven versions have. */
+  private static int[] parts(String version) {
+    return Arrays.stream(version.split("\\.")).mapToInt(Integer::parseInt).toArray();
+  }
 
   /** ./gradlew -q test → gradle -q test; null when the command is not a wrapper. */
   static String installedTool(String command) {
@@ -216,17 +282,22 @@ public class QualityGate {
     if (st.passed() || installed == null || !notFound(st) && !WRAPPER_BROKEN.matcher(st.output()).find()) {
       return st;
     }
-    // a broken wrapper is an environment error, not the code's: the same command with the tool installed on this machine
+    // a broken wrapper is an environment error, not the code's: the same command with the tool installed on this machine,
+    // a distribution of the wrapper's major version first (wrapper cache, ~/.devmap/tools), else the one on PATH
     String tool = installed.split(" ", 2)[0];
-    Step again = exec(name, installed, dir, timeoutMinutes, changed);
+    Path local = localInstall(tool, wrapperVersion(tool, dir), toolRoots());
+    String exe = local == null ? tool : local.toString().contains(" ") ? "\"" + local + "\"" : local.toString();
+    String fallback = exe + installed.substring(tool.length());
+    Step again = exec(name, fallback, dir, timeoutMinutes, changed);
     String why = "Wrapper của repo hỏng (" + command + "), ";
     return notFound(again)
         ? new Step(name, command, false, st.exitCode(), st.millis() + again.millis(), st.output() + "\n\n" + why
-            + "máy chạy DevMap cũng không có " + tool + " trong PATH. Sửa wrapper (" + (tool.equals("gradle")
-            ? "gradle/wrapper/gradle-wrapper.jar, gradle-wrapper.properties" : ".mvn/wrapper/maven-wrapper.properties")
-            + ") hoặc cài " + tool + ", rồi chạy lại gate")
-        : new Step(name, installed, again.passed(), again.exitCode(), st.millis() + again.millis(),
-            why + "đã chạy lại bằng " + tool + " cài sẵn:\n" + again.output());
+            + "máy chạy DevMap cũng không có " + tool + " (PATH, ~/.devmap/tools, cache của wrapper). Sửa wrapper ("
+            + (tool.equals("gradle") ? "gradle/wrapper/gradle-wrapper.jar, gradle-wrapper.properties"
+                : ".mvn/wrapper/maven-wrapper.properties")
+            + ") hoặc cài " + tool + " (thêm vào PATH, hoặc giải nén bản phân phối vào ~/.devmap/tools), rồi chạy lại gate")
+        : new Step(name, fallback, again.passed(), again.exitCode(), st.millis() + again.millis(),
+            why + "đã chạy lại bằng " + exe + ":\n" + again.output());
   }
 
   private static Step exec(String name, String command, Path dir, int timeoutMinutes, Map<String, Set<Integer>> changed) {

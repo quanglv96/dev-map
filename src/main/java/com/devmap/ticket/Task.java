@@ -27,7 +27,8 @@ public record Task(
     String updated,
     Handoff handoff,
     Flags flags,
-    Feedback feedback) {
+    Feedback feedback,
+    String externalRef) {
 
   public static final List<String> TYPES = List.of("FEAT", "MAINT", "BUG");
 
@@ -178,7 +179,7 @@ public record Task(
       m.put(key, value);
     }
     return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, m, repos, branch,
-        version, reopened, created, updated, handoff, flags, feedback);
+        version, reopened, created, updated, handoff, flags, feedback, externalRef);
   }
 
   /** FR-100: the ticket shows in "Cần bạn": a gate waits for the PMO or a blocking flag is up. */
@@ -190,80 +191,86 @@ public record Task(
   Task withSelfFix(int n) {
     return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, n, pushState, checks, repos, branch,
         version, reopened,
-        created, updated, handoff, flags, feedback);
+        created, updated, handoff, flags, feedback, externalRef);
   }
 
   /** Group G: repo → PUSHED | FAILED of the current push round. */
   Task withPushState(Map<String, String> m) {
     return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, m, checks, repos, branch, version,
-        reopened, created, updated, handoff, flags, feedback);
+        reopened, created, updated, handoff, flags, feedback, externalRef);
   }
 
   /** A new ticket (FR-05): SA proposes the risk level while analysing, STANDARD until then. */
   static Task fresh(String id, String type, String title, List<String> repos, String branch, String now) {
     return new Task(id, type, title, TaskStatus.NEW, null, RiskLevel.STANDARD, 0, 0, Map.of(), Map.of(),
-        repos, branch, 0, 0, now, now, null, null, null);
+        repos, branch, 0, 0, now, now, null, null, null, null);
+  }
+
+  /** PROMPT_JIRA FR-176: the key of the ticket's top issue on Jira once pushed (null = not on Jira). */
+  Task withExternalRef(String key, String now) {
+    return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
+        repos, branch, version, reopened, created, now, handoff, flags, feedback, key);
   }
 
   /** Any status change: the feedback of the previous gate decision no longer applies once the ticket moves on. */
   Task withStatus(TaskStatus s, String now) {
     return new Task(id, type, title, s, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
-        repos, branch, version, reopened, created, now, handoff, flags, null);
+        repos, branch, version, reopened, created, now, handoff, flags, null, externalRef);
   }
 
   Task withPrevious(TaskStatus p) {
     return new Task(id, type, title, status, p, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
-        repos, branch, version, reopened, created, updated, handoff, flags, feedback);
+        repos, branch, version, reopened, created, updated, handoff, flags, feedback, externalRef);
   }
 
   Task withRisk(RiskLevel r, String now) {
     return new Task(id, type, title, status, previousStatus, r, approvalRound, selfFixAttempts, pushState, checks,
-        repos, branch, version, reopened, created, now, handoff, flags, feedback);
+        repos, branch, version, reopened, created, now, handoff, flags, feedback, externalRef);
   }
 
   Task withApprovalRound(int n) {
     return new Task(id, type, title, status, previousStatus, riskLevel, n, selfFixAttempts, pushState, checks,
-        repos, branch, version, reopened, created, updated, handoff, flags, feedback);
+        repos, branch, version, reopened, created, updated, handoff, flags, feedback, externalRef);
   }
 
   Task withFeedback(Feedback f) {
     return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
-        repos, branch, version, reopened, created, updated, handoff, flags, f);
+        repos, branch, version, reopened, created, updated, handoff, flags, f, externalRef);
   }
 
   Task withVersion(int v, String now) {
     return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
-        repos, branch, v, reopened, created, now, handoff, flags, feedback);
+        repos, branch, v, reopened, created, now, handoff, flags, feedback, externalRef);
   }
 
   Task withTitle(String t, String now) {
     return new Task(id, type, t, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
-        repos, branch, version, reopened, created, now, handoff, flags, feedback);
+        repos, branch, version, reopened, created, now, handoff, flags, feedback, externalRef);
   }
 
   Task withBranch(String b, String now) {
     return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
-        repos, b, version, reopened, created, now, handoff, flags, feedback);
+        repos, b, version, reopened, created, now, handoff, flags, feedback, externalRef);
   }
 
   Task withRepos(List<String> r, String now) {
     return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
-        r, branch, version, reopened, created, now, handoff, flags, feedback);
+        r, branch, version, reopened, created, now, handoff, flags, feedback, externalRef);
   }
 
   Task withHandoff(Handoff h, String now) {
     return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
-        repos, branch, version, reopened, created, now, h, flags, feedback);
+        repos, branch, version, reopened, created, now, h, flags, feedback, externalRef);
   }
 
   Task withFlags(Flags f, String now) {
     return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
-        repos, branch, version, reopened, created, now, handoff, f, feedback);
+        repos, branch, version, reopened, created, now, handoff, f, feedback, externalRef);
   }
 
   Task withReopened(int n) {
     return new Task(id, type, title, status, previousStatus, riskLevel, approvalRound, selfFixAttempts, pushState, checks,
-        repos, branch, version, n, created, updated, handoff, flags, feedback);
+        repos, branch, version, n, created, updated, handoff, flags, feedback, externalRef);
   }
 
   /** Group F DONE → ANALYSIS: same code, reopened +1; a new round, so the flags of the previous one are cleared. */
@@ -271,6 +278,6 @@ public record Task(
     Flags fresh = Flags.NONE.withOpenProposals(flags.openProposals()).withSyncPaused(flags.syncPaused())
         .withApprovedPlan(flags.approvedPlan());
     return new Task(id, type, title, TaskStatus.ANALYSIS, previousStatus, riskLevel, approvalRound, 0, Map.of(), Map.of(),
-        repos, branch, version, reopened + 1, created, now, handoff, fresh, null);
+        repos, branch, version, reopened + 1, created, now, handoff, fresh, null, externalRef);
   }
 }

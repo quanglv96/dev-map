@@ -117,11 +117,19 @@ public class AgentService {
   static final String REVISE = "PMO yêu cầu phân tích lại: phương án chưa được chốt. Đọc spec.json, summary.md, analysis.md, plan.md, "
       + "xem lại phương án, sửa analysis.md và plan.md nếu cần, rồi set_status wait_approval.";
   static final String IMPLEMENT = "Triển khai theo plan.md đã chốt";
-  static final String RESUME_DEV = "PMO cho tiếp tục sau khi tạm dừng. DevMap đã pull nhánh nền, code đang làm (chưa commit) vẫn "
-      + "giữ nguyên; làm tiếp plan.md từ đó, không làm lại phần đã có.";
+  static final String RESUME_DEV = "PMO cho tiếp tục sau khi tạm dừng. DevMap đã pull nhánh nền, code đang làm đã commit WIP trên "
+      + "nhánh ticket (hoặc còn trên đĩa nếu không commit được); làm tiếp plan.md từ đó, không làm lại phần đã có.";
+  static final String FINISH_REVIEW = "PMO đã kết thúc ticket (Done). Rà code của ticket: dùng git_diff xem thay đổi trên các repo, "
+      + "đối chiếu với spec.json và plan.md. Không sửa code. Cập nhật tài liệu cho khớp với code thật: summary.md (kết quả cuối: "
+      + "đã làm, chưa làm, khác plan ở đâu), plan.md (đánh dấu mục đã xong / chưa làm), ghi rủi ro hoặc việc còn lại nếu có. "
+      + "Trả lời PMO ngắn gọn: đã rà gì, sửa tài liệu nào, còn gì chưa xong.";
   static final String RESUME_SA = "PMO cho tiếp tục ticket. Đọc spec.json, summary.md, analysis.md, plan.md, làm tiếp phần phân tích "
       + "còn dở rồi set_status wait_approval.";
   static final String RETRY_DEV = "PMO cho chạy tiếp sau khi gỡ cờ chặn. Đọc summary.md, tests.md, làm tiếp từ code hiện có.";
+  static final String STALLED_DEV = "Task đứng: không có phiên nào chạy. PMO cho chạy tiếp. Đọc summary.md, tests.md, làm tiếp "
+      + "plan.md từ code hiện có, không làm lại phần đã có.";
+  static final String STALLED_SA = "Task đứng: không có phiên nào chạy. PMO cho chạy tiếp. Đọc spec.json, summary.md, analysis.md, "
+      + "plan.md rồi làm tiếp bước đang dở.";
   static final String RETRY_SA = "PMO cho chạy tiếp sau khi gỡ cờ chặn. Đọc spec.json, summary.md, analysis.md, plan.md rồi làm tiếp.";
   static final String FIX_ON_FEEDBACK = "DevMap phân loại góp ý là lỗi code. Sửa theo góp ý, thêm test hồi quy cho đúng lỗi này, "
       + "chạy quality gate rồi set_status verify.";
@@ -352,14 +360,35 @@ public class AgentService {
     return tasks.cancel(project, id, reason, Actor.PMO);
   }
 
-  /** Group H "Tạm dừng": agents stop safely; uncommitted code stays on disk, so nothing is lost, committed or pushed. */
+  /** Group H "Tạm dừng": agents stop safely, then Dev's code is committed as WIP on the ticket branch; nothing is pushed. */
   public Task pause(String project, String id) {
     TaskStatus from = tasks.detail(project, id).task().status();
     if (!from.isPausable()) {
       throw new IllegalArgumentException("Không tạm dừng được ticket đang " + from.code());
     }
-    halt(project, id, "PMO tạm dừng task");
+    int seconds = projects.get(project).config().room().safeStopSeconds();
+    stop(project, id, Role.SA, "PMO tạm dừng task", seconds);
+    stop(project, id, Role.DEV, "PMO tạm dừng task", seconds);
+    dev.commitWip(project, id, false, Actor.PMO);
     return tasks.pause(project, id, Actor.PMO);
+  }
+
+  /**
+   * PMO "Kết thúc task": Dev's code is committed as WIP (not pushed), the ticket is Done at once (reason required, no gate), then
+   * SA reviews the ticket's code against spec.json / plan.md and brings the documents in line with it. SA never changes code here.
+   */
+  public Task finish(String project, String id, String reason) {
+    requireIdle(project, id);
+    if (reason == null || reason.isBlank()) {
+      throw new IllegalArgumentException("Chưa ghi lý do đổi trạng thái");
+    }
+    dev.commitWip(project, id, true, Actor.PMO);
+    Task t = tasks.forceStatus(project, id, TaskStatus.DONE.code(), reason, Actor.PMO);
+    if (!t.repos().isEmpty()) {
+      dev.writeChanges(project, id);
+    }
+    submit(project, id, Role.SA, Mode.ASK, FINISH_REVIEW, false, null, false);
+    return t;
   }
 
   /**
@@ -707,6 +736,17 @@ public class AgentService {
     if (!busy(project, id)) {
       restart(project, id, t, RETRY_DEV, RETRY_SA);
     }
+    return t;
+  }
+
+  /**
+   * FR-211 "Chạy tiếp" for a stalled ticket (AI step, no session, nothing queued): the agent of its current step starts again from
+   * the documents and the code on disk.
+   */
+  public Task continueWork(String project, String id) {
+    requireIdle(project, id);
+    Task t = tasks.detail(project, id).task();
+    restart(project, id, t, STALLED_DEV, STALLED_SA);
     return t;
   }
 

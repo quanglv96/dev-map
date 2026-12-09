@@ -161,6 +161,38 @@ class RuleServiceTest {
     }
   }
 
+  /** Broken wrapper: the newest installed distribution of the wrapper's major version (7.2 asked → 7.6.4, not 8.x). */
+  @Test
+  void brokenWrapperPicksInstalledDistributionOfSameMajor(@TempDir Path dir) throws Exception {
+    boolean win = System.getProperty("os.name").toLowerCase().contains("win");
+    String exe = win ? "gradle.bat" : "gradle";
+    Path cache = dir.resolve("dists");
+    Path tools = dir.resolve("tools");
+    for (Path p : List.of(cache.resolve("gradle-7.2-all/abc/gradle-7.2"), tools.resolve("gradle-7.6.4"),
+        tools.resolve("gradle-8.14.3"))) {
+      Files.createDirectories(p.resolve("bin"));
+      Files.writeString(p.resolve("bin").resolve(exe), "");
+    }
+    Files.createDirectories(tools.resolve("gradle-7.9/bin")); // no executable: an unfinished unzip is skipped
+    Path repo = dir.resolve("repo");
+    Files.createDirectories(repo.resolve("gradle/wrapper"));
+    Files.writeString(repo.resolve("gradle/wrapper/gradle-wrapper.properties"),
+        "distributionUrl=https\\://services.gradle.org/distributions/gradle-7.2-all.zip\n");
+    String version = QualityGate.wrapperVersion("gradle", repo);
+    assertThat(version).isEqualTo("7.2");
+    assertThat(QualityGate.localInstall("gradle", version, List.of(cache, tools)))
+        .isEqualTo(tools.resolve("gradle-7.6.4/bin").resolve(exe));
+    assertThat(QualityGate.localInstall("gradle", "6.9", List.of(cache, tools))).isNull();
+    assertThat(QualityGate.localInstall("gradle", null, List.of(cache, tools))).isNull();
+    Path mvn = cache.resolve("apache-maven-3.9.6/0123abcd/bin").resolve(win ? "mvn.cmd" : "mvn"); // Maven wrapper 3.3+ layout
+    Files.createDirectories(mvn.getParent());
+    Files.writeString(mvn, "");
+    assertThat(QualityGate.localInstall("mvn", "3.8.1", List.of(cache, tools))).isEqualTo(mvn);
+    // trailing .0 (Runtime.Version.parse rejects it: "Invalid version string")
+    assertThat(QualityGate.localInstall("gradle", "8.0", List.of(cache, tools))).isEqualTo(tools.resolve("gradle-8.14.3/bin").resolve(exe));
+    assertThat(QualityGate.localInstall("mvn", "3.9.0", List.of(cache, tools))).isEqualTo(mvn);
+  }
+
   /** Maven checkstyle:check runs only when the repo declares Checkstyle, else sun_checks fails every old line. */
   @Test
   void checkstyleRunsOnlyWhenRepoDeclaresIt(@TempDir Path dir) throws Exception {

@@ -9,6 +9,8 @@ import com.devmap.sync.SyncService;
 import com.devmap.sync.SyncService.State;
 import com.devmap.sync.SyncService.Status;
 import com.devmap.sync.SyncService.SyncChanged;
+import com.devmap.telegram.AwayModeService;
+import com.devmap.telegram.AwayModeService.AwayChanged;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskChanged;
 import com.devmap.ticket.TaskService;
@@ -28,6 +30,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
@@ -73,6 +76,7 @@ public class TrayService implements TrayActions {
   private TraySnapshot snapshot;
   private int lastRunning;
   private long lastRefresh;
+  private AwayModeService away;
 
   public TrayService(ProjectService projects, TaskService tasks, AgentService agents, SyncService sync, SecretMasker masker,
       NotificationRepository settings, TrayNotifier notifier, LoginLinks links, StartupShortcut shortcut, Environment env) {
@@ -86,6 +90,12 @@ public class TrayService implements TrayActions {
     this.links = links;
     this.shortcut = shortcut;
     this.env = env;
+  }
+
+  /** FR-193, FR-207: away mode in the tray; while it is ON the PMO's pop-ups go to Telegram, not here. Optional for the tests. */
+  @Autowired(required = false)
+  public void setAway(AwayModeService away) {
+    this.away = away;
   }
 
   /** `devmap serve`. False = no tray on this machine: everything here stays idle and the server runs as usual (AC-24). */
@@ -146,6 +156,9 @@ public class TrayService implements TrayActions {
   }
 
   private void offer(Notice notice, LocalDateTime now, long millis) {
+    if (away != null && away.on()) {
+      return; // FR-207: notifications come back to the tray when away mode ends
+    }
     if (NotificationPolicy.allows(notice, settings.read(), now, focus.viewing(notice.project(), notice.ticket(), millis))) {
       batcher.offer(notice, millis);
     }
@@ -183,13 +196,19 @@ public class TrayService implements TrayActions {
     }
     List<String> names = projects.list().stream().map(Project::name).toList();
     return new TrayView(rows.size(), List.copyOf(rows.subList(0, Math.min(rows.size(), MAX_MENU_ROWS))), running, error, names,
-        names.stream().anyMatch(sync::enabled), NotificationPolicy.snoozed(settings.read(), now), shortcut.enabled(), shortcut.supported());
+        names.stream().anyMatch(sync::enabled), NotificationPolicy.snoozed(settings.read(), now), shortcut.enabled(), shortcut.supported(),
+        away == null || !away.configured() ? null : away.mode().name());
   }
 
   // ---------------------------------------------------------------- events (FR-64)
 
   @EventListener
   public void onTaskChanged(TaskChanged e) {
+    dirty = true;
+  }
+
+  @EventListener
+  public void onAway(AwayChanged e) {
     dirty = true;
   }
 
@@ -285,6 +304,18 @@ public class TrayService implements TrayActions {
       }
       dirty = true;
     });
+  }
+
+  @Override
+  public void awayStart() {
+    open("/?away=1");
+  }
+
+  @Override
+  public void awayOff() {
+    if (away != null) {
+      background("devmap-tray-away", () -> away.off(AwayModeService.OffReason.BUTTON));
+    }
   }
 
   @Override

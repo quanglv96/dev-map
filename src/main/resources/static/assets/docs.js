@@ -7,6 +7,7 @@ import { acProgress } from "./flow.js";
 import { changedFunctions, duration, historyStats, testStats } from "./docstats.js";
 import { GLOSSARY, HOME, REF, acStatus, compareVersions, formatted, objects, sections } from "./docview.js";
 import { api, diffView, el, fill, markdown, setFavicon, showError } from "./lib.js";
+import { jiraChip } from "./views/jira.js";
 
 applyI18n();
 mountLangSwitch(document.getElementById("lang"));
@@ -215,6 +216,9 @@ function decorate(box, name) {
       row.id = `obj-${m[1]}`;
     }
   });
+  if (name === "plan.md") {
+    jiraColumn(box);
+  }
   if (name === "analysis.md") {
     const status = acStatus(page?.docs["verify.md"]?.content ?? "");
     box.querySelectorAll("table").forEach((table) => {
@@ -270,6 +274,25 @@ function decorate(box, name) {
     }
   }
   return box;
+}
+
+/** PROMPT_JIRA FR-182: the Jira column of the T-n table as chips that open each sub-task; hidden while the integration is off. */
+function jiraColumn(box) {
+  box.querySelectorAll("table").forEach((table) => {
+    const col = [...table.querySelectorAll("thead th")].findIndex((th) => th.textContent.trim().toLowerCase() === "jira");
+    if (col < 0) {
+      return;
+    }
+    table.querySelectorAll("tr").forEach((r) => {
+      const cell = r.cells[col];
+      const key = cell?.textContent.trim();
+      if (!page?.jira?.enabled) {
+        cell?.remove();
+      } else if (cell?.tagName === "TD" && /^[A-Z][A-Z0-9_]+-\d+$/.test(key)) {
+        cell.replaceChildren(jiraChip(page.jira, key));
+      }
+    });
+  });
 }
 
 /** FR-154: the front matter as a header card in plain words; technical fields stay hidden. */
@@ -397,7 +420,7 @@ async function load(refresh = false) {
   const diffs = await Promise.all(dev.repos.map((r) => api(`${base}/dev/diff?repo=${encodeURIComponent(r.repo)}`)
     .then((d) => changedFunctions(d.diff)).catch(() => [])));
   const functions = Object.fromEntries(dev.repos.map((r, i) => [r.repo, diffs[i]]));
-  page = { task, detail, dev, stats, docs, functions, glossary: info.config.docs?.glossary };
+  page = { task, detail, dev, stats, docs, functions, glossary: info.config.docs?.glossary, jira: info.config.jira };
   await show(refresh);
 }
 

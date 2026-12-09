@@ -10,6 +10,19 @@ import org.junit.jupiter.api.Test;
 /** FR-151 / AC-80: the agent gets the totals and the failing tests, not the whole log. */
 class ToolOutputTest {
 
+  /** D-65: error lines identify a failure across runs, line/column numbers aside; noise is not an error. */
+  @Test
+  void errorsIgnoreLineNumbersAndNoise() {
+    String a = "[INFO] Compiling 3 source files\n[ERROR] /w/api/src/test/WithdrawBearServiceTest.java:[45,23] cannot find symbol\n"
+        + "[ERROR] com.shop.OrderTest.refund -- Time elapsed: 0.01 s <<< FAILURE!\n[INFO] BUILD FAILURE";
+    String b = a.replace("[45,23]", "[47,9]").replace("0.01", "0.3");
+    assertThat(ToolOutput.errors(a)).hasSize(2).isEqualTo(ToolOutput.errors(b));
+    assertThat(ToolOutput.errors("[INFO] BUILD FAILURE\nerror: compilation failed")).isEmpty();
+    String two = "[ERROR] /w/X.java:[1,5] cannot find symbol\n  symbol:   method one()\n"
+        + "[ERROR] /w/X.java:[2,5] cannot find symbol\n  symbol:   method two()\n";
+    assertThat(ToolOutput.errors(two)).hasSize(2);
+  }
+
   @Test
   void twoHundredLinesWithTwoFailuresGiveOnlyTheTwoFailures() {
     List<String> log = new ArrayList<>();

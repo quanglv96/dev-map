@@ -22,25 +22,51 @@ public record DevState(List<RepoWork> repos, List<String> approved, boolean dire
 
   /**
    * gateHead: git tree of the code the last passing gate ran on, uncommitted files included (null = not passed); pushedHead:
-   * commit pushed after PMO confirmation.
+   * commit pushed after PMO confirmation; gateFailures: error lines of the last failing gate ({@link
+   * com.devmap.rule.ToolOutput#errors}); waived: error lines the PMO waived (D-65), a later gate failing only on them passes.
    */
   public record RepoWork(String repo, String worktree, String branch, String baseBranch, String baseCommit, String gateHead,
-      String pushedHead, String pulledAt) {
+      String pushedHead, String pulledAt, List<String> gateFailures, List<String> waived) {
+
+    public RepoWork {
+      gateFailures = gateFailures == null ? List.of() : List.copyOf(gateFailures);
+      waived = waived == null ? List.of() : List.copyOf(waived);
+    }
+
+    public RepoWork(String repo, String worktree, String branch, String baseBranch, String baseCommit, String gateHead,
+        String pushedHead, String pulledAt) {
+      this(repo, worktree, branch, baseBranch, baseCommit, gateHead, pushedHead, pulledAt, null, null);
+    }
 
     RepoWork withWorktree(String path) {
-      return new RepoWork(repo, path, branch, baseBranch, baseCommit, gateHead, pushedHead, pulledAt);
+      return new RepoWork(repo, path, branch, baseBranch, baseCommit, gateHead, pushedHead, pulledAt, gateFailures, waived);
+    }
+
+    RepoWork withBranch(String path, String name) {
+      return new RepoWork(repo, path, name, baseBranch, baseCommit, gateHead, pushedHead, pulledAt, gateFailures, waived);
     }
 
     RepoWork withBase(String commit, String at) {
-      return new RepoWork(repo, worktree, branch, baseBranch, commit, null, pushedHead, at);
+      return new RepoWork(repo, worktree, branch, baseBranch, commit, null, pushedHead, at, gateFailures, waived);
     }
 
     RepoWork withGate(String head) {
-      return new RepoWork(repo, worktree, branch, baseBranch, baseCommit, head, pushedHead, pulledAt);
+      return new RepoWork(repo, worktree, branch, baseBranch, baseCommit, head, pushedHead, pulledAt, gateFailures, waived);
+    }
+
+    RepoWork withGate(String head, List<String> failures) {
+      return new RepoWork(repo, worktree, branch, baseBranch, baseCommit, head, pushedHead, pulledAt, failures, waived);
+    }
+
+    /** D-65: the PMO waived the last gate: its error lines stay waived for later gate runs of this ticket. */
+    RepoWork waive(String head) {
+      List<String> all = new ArrayList<>(waived);
+      gateFailures.stream().filter(f -> !all.contains(f)).forEach(all::add);
+      return new RepoWork(repo, worktree, branch, baseBranch, baseCommit, head, pushedHead, pulledAt, gateFailures, all);
     }
 
     RepoWork withPushed(String head) {
-      return new RepoWork(repo, worktree, branch, baseBranch, baseCommit, gateHead, head, pulledAt);
+      return new RepoWork(repo, worktree, branch, baseBranch, baseCommit, gateHead, head, pulledAt, gateFailures, waived);
     }
   }
 

@@ -8,6 +8,8 @@ import { onAgentEvent, tokens } from "./views/chat.js";
 import { renderGraph } from "./views/graph.js";
 import { mountSync, onSync, onSyncEvent, renderConflicts, syncStatus } from "./sync.js";
 import { reportFocus, trayActive } from "./tray.js";
+import { mountAway } from "./away.js";
+import { jiraChip } from "./views/jira.js";
 import { renderLog } from "./views/log.js";
 import { renderRules } from "./views/rules.js";
 import { decide, flagList, renderNewTask, renderTask } from "./views/task.js";
@@ -232,7 +234,8 @@ function row(x, r) {
   const line = activityLine(x);
   return el("li", { class: r.id === x.id ? "active" : "" },
     el("a", { href: `#task=${encodeURIComponent(x.id)}`, "data-task": x.id },
-      el("div", { class: "row" }, el("strong", {}, x.id), el("span", { class: "grow ellipsis", title: x.title }, x.title),
+      el("div", { class: "row" }, el("strong", {}, x.id), jiraChip(project?.config?.jira, x.externalRef),
+        el("span", { class: "grow ellipsis", title: x.title }, x.title),
         el("small", { class: `label ${tone(x, activity)}` }, t(displayKey(x, activity)))),
       line ? el("div", { class: "task-activity", title: line }, line) : null,
       el("div", { class: "row small muted" },
@@ -457,8 +460,9 @@ async function refreshTasks() {
 const EDITING = "textarea.editor, .reopen textarea, .confirm-card, .card input:not(:placeholder-shown), .chat-input:not(:placeholder-shown)";
 
 /** Another tab, the CLI or (later) an agent changed a ticket: refresh, but never under an open editor. */
+const events = new EventSource(`/api/events?project=${encodeURIComponent(name)}`);
+
 function listen() {
-  const events = new EventSource(`/api/events?project=${encodeURIComponent(name)}`);
   // 10.10: lost devmap serve: banner on top, decision buttons off until the stream is back (EventSource retries by itself)
   const offline = document.getElementById("offline");
   events.addEventListener("error", () => {
@@ -505,6 +509,7 @@ window.addEventListener("hashchange", render);
 
 try {
   await mountSync(name);
+  await mountAway(document.getElementById("away"), document.getElementById("away-banner"), events);
   project = await api(api$);
   if (project.error) {
     throw new Error(project.error);

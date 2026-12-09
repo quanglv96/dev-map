@@ -16,7 +16,7 @@ import picocli.CommandLine.Spec;
     description = "DevMap: PMO requirement -> SA/Dev agents -> traced code changes.",
     subcommands = {InitCommand.class, WorkspaceCommand.class, TaskCommand.class, IndexCommand.class, RulesCommand.class,
         PromptCommand.class, ServeCommand.class, DoctorCommand.class, SyncCommand.class, DataCommand.class, TokensCommand.class,
-        DocsCommand.class})
+        DocsCommand.class, JiraCommand.class})
 public class DevMapCommand implements Runnable {
 
   @Spec
@@ -43,8 +43,26 @@ public class DevMapCommand implements Runnable {
     if (code == 0 && isServe(cli.getParseResult())) {
       return; // the web server keeps the JVM alive until Ctrl+C
     }
+    if (code == 0 && changesData(cli.getParseResult())) {
+      ServeCommand.tellRunning("/api/away/activity"); // FR-206: the PMO is at the machine, away mode ends
+    }
     Core.close();
     System.exit(code);
+  }
+
+  /** Commands that only read or check. Every other command changes data and counts as the PMO being at the machine. */
+  private static final java.util.Set<String> READ_ONLY = java.util.Set.of("devmap", "list", "show", "status", "check", "doctor",
+      "prompt", "tokens", "report", "export", "lint", "test", "draft", "serve", "help");
+
+  private static boolean changesData(ParseResult parsed) {
+    if (parsed == null || parsed.subcommand() == null || parsed.isUsageHelpRequested() || parsed.isVersionHelpRequested()) {
+      return false;
+    }
+    ParseResult leaf = parsed;
+    while (leaf.subcommand() != null) {
+      leaf = leaf.subcommand();
+    }
+    return !leaf.isUsageHelpRequested() && !READ_ONLY.contains(leaf.commandSpec().name()) && leaf.commandSpec().subcommands().isEmpty();
   }
 
   private static boolean isServe(ParseResult parsed) {

@@ -154,6 +154,10 @@ public class AwtTrayNotifier implements TrayNotifier {
     resume.setEnabled(view.snoozed());
     snooze.add(resume);
     menu.add(snooze);
+    if (view.away() != null) {
+      menu.add("ON".equals(view.away()) ? item("Tắt chế độ ra ngoài", () -> actions.awayOff())
+          : item("PAIRING".equals(view.away()) ? "Ra ngoài (đang chờ mã)…" : "Ra ngoài (Telegram)…", () -> actions.awayStart()));
+    }
     if (view.canSync()) {
       menu.add(item("Đồng bộ ngay", () -> actions.syncNow()));
     }

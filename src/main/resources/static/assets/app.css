@@ -383,3 +383,26 @@ table.spec th { width: 160px; vertical-align: top; color: var(--muted); }
 .doc-compare .cmp-add strong { color: #15803d; }
 .doc-compare .cmp-del strong { color: #b91c1c; }
 .doc-compare .cmp-edit strong { color: #1d4ed8; }
+
+/* PROMPT_JIRA: issue key chips, the push/update cards, the config section */
+.chip-jira { display: inline-block; padding: 0 6px; border-radius: 10px; background: #e0e7ff; color: #3730a3; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.chip-jira:hover, .chip-jira:focus { background: #c7d2fe; outline: none; }
+.jira-tree { list-style: none; padding: 0; margin: 8px 0; }
+.jira-tree[aria-busy="true"] { opacity: .45; pointer-events: none; cursor: progress; }
+.jira-item { padding: 4px 0; border-bottom: 1px dashed var(--line); }
+.jira-item.subtask { padding-left: 24px; }
+.jira-item.story { padding-left: 12px; }
+.jira-item input { min-width: 0; }
+.jira-item textarea { width: 100%; }
+.jira-updates { list-style: none; padding: 0; }
+.jira-conflict pre { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px; max-height: 240px; overflow: auto; }
+.jira-config summary { cursor: pointer; padding: 8px 0; }
+
+/* Away mode over Telegram (FR-193, FR-199, FR-204) */
+.away-pill { padding: 2px 8px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+.away-pill.on { background: #dcfce7; color: #166534; }
+.away-banner { padding: 6px 16px; background: #e0f2fe; color: #075985; font-size: 14px; }
+.away-banner.warn { background: #fef3c7; color: #92400e; }
+.away-dialog { border: 1px solid #d1d5db; border-radius: 8px; padding: 20px 28px; min-width: 300px; text-align: center; }
+.away-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+.away-code { font-size: 40px; font-weight: 700; letter-spacing: 8px; font-variant-numeric: tabular-nums; margin: 12px 0; }

@@ -44,6 +44,10 @@ public class TicketGitService {
   }
 
   /** Published after base branches were pulled: the graph updates by git diff (FR-21, D-21). */
+  /** The PMO confirmed a push and this repo's branch reached origin (PROMPT_JIRA FR-184 links it to the Jira issue). */
+  public record Pushed(String project, String id, String repo, String branch, String remote) {
+  }
+
   public record BasePulled(String project) {
   }
 
@@ -126,8 +130,7 @@ public class TicketGitService {
         git.applyStash(main, kept);
       }
       String path = main.toString().replace('\\', '/');
-      w = w == null ? new RepoWork(name, path, target, rc.baseBranch(), null, null, null, null)
-          : new RepoWork(name, path, w.branch(), w.baseBranch(), w.baseCommit(), w.gateHead(), w.pushedHead(), w.pulledAt());
+      w = w == null ? new RepoWork(name, path, target, rc.baseBranch(), null, null, null, null) : w.withWorktree(path);
       dev = dev.with(w.withBase(base, now()));
       repo.writeDevState(s.folder(), dev); // per repo: a later repo failing must not leave this one pointing at a removed worktree
       if (moved != null) {
@@ -357,7 +360,7 @@ public class TicketGitService {
       throw new PmoOnlyException("Cần PMO duyệt trước khi commit: " + check.needApproval());
     }
     RepoWork w = work(project, s, repoName);
-    String text = rules.commitMessage(project, s.task().id(), message);
+    String text = withJiraRefs(project, s, repoName, rules.commitMessage(project, s.task().id(), message));
     if (checkedOut(w)) {
       git.commitAll(Path.of(w.worktree()), text);
     } else { // parked while another ticket has the repo: committed on the branch without checking it out
@@ -398,6 +401,40 @@ public class TicketGitService {
     return out;
   }
 
+  /**
+   * PMO "Tạm dừng" / "Kết thúc task": the code Dev left on the ticket branch becomes a WIP commit carrying the ticket code (same
+   * scope and secret checks as any commit), so nothing is left uncommitted while the ticket waits or once it is Done. A repo whose
+   * commit is refused keeps its files on disk and the reason goes to the history; code on the base branch itself (direct) is never
+   * committed here. The tree is unchanged, so a gate that passed still holds and the PMO's push later pushes these commits too.
+   */
+  public synchronized List<String> commitWip(String project, String id, boolean finish, Actor actor) {
+    if (actor != Actor.PMO) {
+      throw new PmoOnlyException("Chỉ PMO được " + (finish ? "kết thúc" : "tạm dừng") + " ticket");
+    }
+    Stored s = tasks.stored(project, id);
+    String why = finish ? "PMO kết thúc task" : "PMO tạm dừng";
+    DevState dev = tasks.devState(project, s);
+    List<String> out = new ArrayList<>();
+    for (RepoWork w : dev.repos()) {
+      Path wt = Path.of(w.worktree());
+      if (!Files.exists(wt) || !checkedOut(w) || git.uncommitted(wt).isEmpty()) {
+        continue;
+      }
+      if (dev.direct()) {
+        tasks.history(s, actor, w.repo(), why, w.repo() + ": code thẳng trên nhánh nền, không commit WIP; code vẫn trên đĩa");
+        continue;
+      }
+      try {
+        commitRepo(project, tasks.stored(project, id), w.repo(), finish ? "WIP: finished by PMO" : "WIP: paused by PMO", actor);
+        out.add(w.repo());
+      } catch (RuntimeException e) {
+        tasks.history(s, actor, w.repo(), why, w.repo() + ": chưa commit WIP được (" + e.getMessage()
+            + "), code vẫn trên đĩa, chưa commit");
+      }
+    }
+    return out;
+  }
+
   private static final String OUT = "\u0000OUT";
 
   /** Puts each step output back where its marker is: the FR-151 digest (tests.md) or the full log (evidence/). */
@@ -429,14 +466,18 @@ public class TicketGitService {
       Path wt = Path.of(w.worktree());
       String code = git.workTree(wt, w.branch()); // before the run: an edit made while the gate runs is not what passed
       List<QualityGate.Result> results = rules.runGate(project, w.repo(), wt, git.changedLines(wt, w.baseCommit()));
-      boolean passed = results.stream().allMatch(r -> r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())));
-      dev = dev.with(w.withGate(passed ? code : null));
+      List<String> failures = results.stream().flatMap(r -> r.steps().stream())
+          .filter(st -> !st.passed() && !skipped.contains(st.name())).flatMap(st -> errors(st).stream()).distinct().toList();
+      boolean passed = results.stream().allMatch(r -> r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())
+          || waived(st, w.waived())));
+      dev = dev.with(w.withGate(passed ? code : null, failures));
       all.addAll(results);
       md.append("\n## ").append(w.repo()).append(" – ").append(passed ? "ĐẠT" : "KHÔNG ĐẠT").append("\n\n");
       for (QualityGate.Result r : results) {
         md.append("### ").append(r.service()).append("\n\n| Bước | Lệnh | Kết quả | Thời gian |\n| --- | --- | --- | --- |\n");
         r.steps().forEach(st -> md.append("| ").append(st.name()).append(" | `").append(st.command()).append("` | ")
-            .append(st.passed() ? "đạt" : "không đạt (" + st.exitCode() + ")").append(" | ").append(st.millis()).append(" ms |\n"));
+            .append(st.passed() ? "đạt" : "không đạt (" + st.exitCode() + ")" + (waived(st, w.waived()) ? ", chỉ lỗi PMO đã bỏ qua" : ""))
+            .append(" | ").append(st.millis()).append(" ms |\n"));
         r.steps().stream().filter(st -> (!st.passed() || st.name().equals("layering")) && !st.output().isBlank())
             .forEach(st -> {
               outputs.add(st.output()); // FR-151: tests.md gets the digest, evidence/ the full log
@@ -469,6 +510,17 @@ public class TicketGitService {
       failed(project, id, all, skipped); // CR-04 FR-128: Dev fixes it by itself, no pop-up; past the limit it becomes a blocking flag
     }
     return all;
+  }
+
+  /** The step's error lines, keyed by step so the same line under another step is not waived. */
+  private static List<String> errors(QualityGate.Step st) {
+    return com.devmap.rule.ToolOutput.errors(st.output()).stream().map(e -> st.name() + ": " + e).toList();
+  }
+
+  /** D-65: a failed step whose every error line the PMO already waived; a step with no recognisable error line never is. */
+  private static boolean waived(QualityGate.Step st, List<String> waived) {
+    List<String> e = errors(st);
+    return !st.passed() && !e.isEmpty() && waived.containsAll(e);
   }
 
   /** Section 9 smoke test: no integration/smoke command configured for a STANDARD/DEEP ticket → listed as skipped in verify.md. */
@@ -538,6 +590,7 @@ public class TicketGitService {
    * D-65: the gate fails for a reason outside the ticket (build environment, token) and the PMO checked it by hand. The PMO
    * vouches for the current code of every repo instead of the gate, with a reason kept in tests.md and the audit log, and the
    * ticket goes to SA verification. The code is remembered by its tree, so push later commits and sends exactly what was waived.
+   * The error lines of the last gate stay waived: a later gate of this ticket failing only on them passes, a new error still fails.
    */
   public synchronized void waiveGate(String project, String id, String reason, Actor actor) {
     if (actor != Actor.PMO) {
@@ -559,7 +612,7 @@ public class TicketGitService {
       }
       requireCheckedOut(w);
       String head = git.workTree(Path.of(w.worktree()), w.branch());
-      dev = dev.with(w.withGate(head));
+      dev = dev.with(w.waive(head));
       heads.append(heads.isEmpty() ? "" : ", ").append(name).append('@').append(head, 0, 8);
     }
     repo.writeDevState(s.folder(), dev);
@@ -628,6 +681,7 @@ public class TicketGitService {
         continue;
       }
       state.put(w.repo(), "PUSHED");
+      events.publishEvent(new Pushed(project, id, w.repo(), w.branch(), git.remoteUrl(wt)));
       dev = dev.with(w.withPushed(head));
       repo.writeDevState(s.folder(), dev);
       tasks.history(s, actor, w.repo(), "git.protected_branches, PMO xác nhận push",
@@ -644,6 +698,18 @@ public class TicketGitService {
     }
     tasks.transition(project, id, TaskStatus.DONE.code(), actor);
     return view(project, id);
+  }
+
+  /**
+   * PROMPT_JIRA FR-177: a last line "Refs: LB-124" naming the Jira sub-tasks of this repo (the top issue when the ticket has none),
+   * while the project's Jira integration is on and the ticket is on Jira.
+   */
+  private String withJiraRefs(String project, TaskRepository.Stored s, String repoName, String text) {
+    if (!tasks.project(project).config().jira().enabled() || text.contains("\nRefs: ")) {
+      return text;
+    }
+    List<String> keys = com.devmap.jira.JiraStore.refs(s.folder(), repoName);
+    return keys.isEmpty() ? text : text + "\n\nRefs: " + String.join(", ", keys);
   }
 
   /** Local ref of the last test-free commit pushed to a ticket branch: the parent of the next one, so pushes stay fast-forward. */
@@ -665,8 +731,8 @@ public class TicketGitService {
     if (!prev.ok() || !git.run(wt, "merge-base", "--is-ancestor", base, parents.get(0)).ok()) {
       parents.add(base);
     }
-    String message = rules.commitMessage(project, s.task().id(), s.task().title()) + "\n\n"
-        + String.join("\n", git.log(wt, base, head));
+    String message = withJiraRefs(project, s, w.repo(), rules.commitMessage(project, s.task().id(), s.task().title()) + "\n\n"
+        + String.join("\n", git.log(wt, base, head)));
     return git.commitWithout(wt, head, base, parents, TicketGitService::isTestFile, message);
   }
 
@@ -766,7 +832,7 @@ public class TicketGitService {
       RepoWork w = dev.repo(hr.repo());
       String path = main.toString().replace('\\', '/');
       dev = dev.with(w == null ? new RepoWork(hr.repo(), path, hr.branch(), rc.baseBranch(), null, null, null, null)
-          : new RepoWork(w.repo(), path, hr.branch(), w.baseBranch(), w.baseCommit(), w.gateHead(), w.pushedHead(), w.pulledAt()));
+          : w.withBranch(path, hr.branch()));
       repo.writeDevState(s.folder(), dev);
       tasks.history(s, actor, hr.repo(), null, hr.repo() + ": làm tiếp trên máy " + machine + " từ " + hr.branch() + " @"
           + hr.commit().substring(0, 8));

@@ -231,6 +231,33 @@ class TicketGitServiceTest {
         .satisfies(r -> assertThat(r.gatePassed()).isTrue());
   }
 
+  /** D-65: a pre-existing error the PMO waived does not fail later gates of the ticket; a new error still does. */
+  @Test
+  void waivedErrorStaysWaivedButNewErrorFails() throws Exception {
+    Rules def = rules.projectDefault("shop");
+    rules.saveDefault("shop", new Rules("maven", def.git(), new Rules.Quality(true, true, List.of("git status"), true,
+        "java Broken.java", false, "", 2), def.scope()));
+    String id = readyTicket();
+    TicketGitService.View v = dev.start("shop", id, Actor.DEV);
+    Path order = Path.of(v.repos().stream().filter(r -> r.repo().equals("order-service")).findFirst().orElseThrow().worktree());
+    Files.writeString(order.resolve("Broken.java"), "class Broken { void a() { missingOne(); } }\n");
+
+    assertThat(dev.gate("shop", id, Actor.DEV)).anyMatch(r -> !r.passed());
+    dev.waiveGate("shop", id, "WithdrawBearServiceTest lỗi sẵn ở nhánh test", Actor.PMO);
+    tasks.forceStatus("shop", id, "implement", "SA trả lại", Actor.PMO);
+
+    Files.writeString(order.resolve("Broken.java"), "class Broken {\n  void a() { missingOne(); }\n}\n"); // same error, other line
+    dev.gate("shop", id, Actor.DEV);
+    assertThat(dev.view("shop", id).repos()).filteredOn(r -> r.repo().equals("order-service")).singleElement()
+        .satisfies(r -> assertThat(r.gatePassed()).isTrue());
+    assertThat(tasks.readDoc("shop", id, "tests.md").content()).contains("chỉ lỗi PMO đã bỏ qua");
+
+    Files.writeString(order.resolve("Broken.java"), "class Broken { void a() { missingOne(); missingTwo(); } }\n");
+    dev.gate("shop", id, Actor.DEV);
+    assertThat(dev.view("shop", id).repos()).filteredOn(r -> r.repo().equals("order-service")).singleElement()
+        .satisfies(r -> assertThat(r.gatePassed()).isFalse());
+  }
+
   @Test
   void protectedBranchesAreRefused() {
     Rules def = rules.projectDefault("shop");

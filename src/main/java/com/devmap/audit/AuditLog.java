@@ -1,6 +1,7 @@
 package com.devmap.audit;
 
 import com.devmap.secret.SecretMasker;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
@@ -23,7 +24,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class AuditLog {
 
-  public record Entry(String at, String actor, String ticket, String repo, String service, String rule, String action) {
+  /** source: FR-221, "telegram" when the PMO acted from Telegram, else null (the machine). */
+  public record Entry(String at, String actor, String ticket, String repo, String service, String rule, String action,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String source) {
   }
 
   /** Published by services that already have an event publisher (tickets, git, agents); written here. */
@@ -46,7 +49,8 @@ public class AuditLog {
 
   /** ticket, repo, service and rule may be null. */
   public void add(Path dataDir, String actor, String ticket, String repo, String service, String rule, String action) {
-    Entry e = new Entry(LocalDateTime.now().format(TIME), actor, ticket, repo, service, rule, masker.mask(action).text());
+    Entry e = new Entry(LocalDateTime.now().format(TIME), actor, ticket, repo, service, rule, masker.mask(action).text(),
+        ActionSource.current());
     try {
       String line = JSON.writeValueAsString(e) + "\n";
       synchronized (this) {

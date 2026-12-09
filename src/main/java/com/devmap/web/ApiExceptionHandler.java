@@ -1,5 +1,6 @@
 package com.devmap.web;
 
+import com.devmap.jira.JiraClient.JiraException;
 import com.devmap.ticket.PmoOnlyException;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -34,6 +35,12 @@ public class ApiExceptionHandler {
   @ExceptionHandler(NoSuchElementException.class)
   public ResponseEntity<Map<String, String>> notFound(NoSuchElementException e) {
     return error(HttpStatus.NOT_FOUND, e);
+  }
+
+  /** Jira refused or could not be reached: its message (401, 403, offline...) is what the PMO needs to see. */
+  @ExceptionHandler(JiraException.class)
+  public ResponseEntity<Map<String, String>> jira(JiraException e) {
+    return error(HttpStatus.BAD_GATEWAY, e);
   }
 
   @ExceptionHandler({UncheckedIOException.class, IllegalStateException.class})

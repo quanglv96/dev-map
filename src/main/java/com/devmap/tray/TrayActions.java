@@ -19,4 +19,12 @@ public interface TrayActions {
   int runningAgents();
 
   void exit();
+
+  /** FR-199 from the tray: the page with the pairing pop-up. */
+  default void awayStart() {
+  }
+
+  /** FR-206 "Tắt" from the tray. */
+  default void awayOff() {
+  }
 }

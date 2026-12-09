@@ -4,6 +4,8 @@ import { STATUSES, WAITS_FOR_PMO, api, diffView, el, fill, markdown, showError }
 import { acProgress, actionButtons, displayKey, steps, tone } from "../flow.js";
 import { askAgent, placeChat, renderChat } from "./chat.js";
 import { renderConflicts, syncStatus } from "../sync.js";
+import { jiraCard, jiraChip, menuItem as jiraMenuItem, statusHint } from "./jira.js";
+import { remindedLater } from "../away.js";
 
 const selectedTab = new Map();
 
@@ -31,6 +33,7 @@ export function renderNewTask(mid, project, onCreated) {
         ["", "LIGHT", "STANDARD", "DEEP"].map((v) => el("option", { value: v }, v ? t(`risk.${v}`) : t("optRiskAuto"))))),
       ["autoRun", "pmoTest", "apiTest"].map((n) => el("label", { class: "check small" },
         el("input", { type: "checkbox", name: n, checked: n === "autoRun" }), " ", t(`opt.${n}`)))),
+    jiraFields(project),
     status,
     el("button", { type: "submit", class: "primary" }, t("createTicket")));
   form.addEventListener("submit", async (event) => {
@@ -41,7 +44,9 @@ export function renderNewTask(mid, project, onCreated) {
         method: "POST",
         body: { type: data.get("type"), code: data.get("code") ?? "", title: data.get("title"), request: data.get("request"),
           analyze: data.get("analyze") === "on", branch: data.get("branch"), risk: data.get("risk"),
-          autoRun: data.get("autoRun") === "on", pmoTest: data.get("pmoTest") === "on", apiTest: data.get("apiTest") === "on" }
+          autoRun: data.get("autoRun") === "on", pmoTest: data.get("pmoTest") === "on", apiTest: data.get("apiTest") === "on",
+          jiraProject: data.get("jiraProject") ?? "", jiraParent: data.get("jiraParent") ?? "",
+          jiraTask: project.config.jira?.enabled ? data.get("jiraTask") === "on" : null }
       });
       onCreated(created.task.id, created.maskedCount);
     } catch (err) {
@@ -49,6 +54,30 @@ export function renderNewTask(mid, project, onCreated) {
     }
   });
   mid.replaceChildren(el("h2", {}, t("createTicket")), form);
+}
+
+/** Jira project and parent issue of the new ticket; only while the project's Jira integration is on. */
+function jiraFields(project) {
+  const cfg = project.config.jira;
+  if (!cfg?.enabled) {
+    return null;
+  }
+  const select = el("select", { name: "jiraProject" }, el("option", { value: cfg.projectKey }, cfg.projectKey));
+  // the list needs this machine's token; without it only the configured project is offered
+  api(`/api/projects/${encodeURIComponent(project.name)}/jira/projects`, { method: "POST", body: cfg })
+    .then((list) => fill(select, list.map((p) => el("option", { value: p.id, selected: p.id === cfg.projectKey }, `${p.id} · ${p.label}`))))
+    .catch(() => {});
+  const parent = el("input", { name: "jiraParent", placeholder: "LB-123", pattern: "[A-Za-z][A-Za-z0-9_]+-[0-9]+",
+    oninput: () => { select.disabled = Boolean(parent.value.trim()); } });
+  const create = el("input", { type: "checkbox", name: "jiraTask", checked: true, onchange: () => {
+    parent.disabled = !create.checked;
+    select.disabled = !create.checked || Boolean(parent.value.trim());
+  } });
+  return el("fieldset", {}, el("legend", {}, t("newJiraTitle")),
+    el("label", { class: "check small" }, create, " ", t("newJiraCreate")),
+    el("label", {}, el("span", {}, t("newJiraProject")), select),
+    el("label", {}, el("span", {}, t("newJiraParent")), parent),
+    el("small", { class: "muted" }, t("newJiraParentHint")));
 }
 
 /** Link into the reader page (new browser tab), scrolled to one document. */
@@ -510,7 +539,7 @@ function roomHead(project, detail, dev, activity, boxes, error) {
       el("option", { value: r, selected: r === task.riskLevel }, t(`risk.${r}`))));
   risk.addEventListener("change", () => post(project, task.id, "/risk", { level: risk.value }, error));
   return el("div", { class: "room-head" },
-    el("h2", { class: "grow" }, `${task.id} · ${task.title}`),
+    el("h2", { class: "grow" }, `${task.id} · ${task.title}`, " ", jiraChip(jiraConfig, task.externalRef)),
     el("span", { class: `label ${tone(task, activity)}` }, t(displayKey(task, activity))),
     risk,
     roomMenu(project, detail, dev, activity, boxes, risk, error));
@@ -529,6 +558,7 @@ function roomMenu(project, detail, dev, activity, boxes, risk, error) {
     !closed && dev.repos.length && !dev.direct && !running ? [t("handoff"), () => handoffReview(boxes.review, project, task, error)] : null,
     closed ? null : [t(task.flags?.syncPaused ? "menu.syncResume" : "menu.syncPause"),
       call("/room/pause", { paused: !task.flags?.syncPaused })],
+    closed || running ? null : [t("finishTask"), () => finishBox(boxes.form, project, task, error)],
     closed ? null : [t("cancelTask"), () => cancelBox(boxes.form, project, task, error)],
     [t("menu.history"), openDoc(project, task.id, "history.md")],
     queued ? [t("implementPause"), () => window.dispatchEvent(new Event("queue-pause"))] : null,
@@ -536,7 +566,8 @@ function roomMenu(project, detail, dev, activity, boxes, risk, error) {
     from === "implement" && dev.repos.length ? [t("runGate"), call("/dev/gate")] : null,
     from === "implement" ? [t("pullBase"), call("/dev/start")] : null,
     from === "implement" && dev.repos.length && !running ? [t("waiveGate"), () => waiveBox(boxes.form, project, task, dev, error)] : null,
-    running ? null : [t("forceStatus"), () => forceBox(boxes.form, project, task, error)]
+    running ? null : [t("forceStatus"), () => forceBox(boxes.form, project, task, error)],
+    task.status === "cancelled" ? null : jiraMenuItem(jiraConfig, project, task, error)
   ].filter(Boolean);
   const menu = el("details", { class: "menu" }, el("summary", { "aria-label": t("menu.more"), title: t("menu.more") }, "⋯"),
     el("div", { class: "menu-items", role: "menu" }, items.map(([label, run]) => el("button", {
@@ -568,6 +599,13 @@ function cancelBox(box, project, task, error) {
   const area = el("textarea", { rows: 3, placeholder: t("cancelReason") });
   formBox(box, t("cancelTask"), t("cancelHint"), area, t("cancelConfirm"),
     () => post(project, task.id, "/cancel", { reason: area.value }, error), error);
+}
+
+/** PMO closes the ticket as Done by hand: no gate, no push; then SA reviews the code and updates the documents. */
+function finishBox(box, project, task, error) {
+  const area = el("textarea", { rows: 3, placeholder: t("finishReason") });
+  formBox(box, t("finishTask"), t("finishHint"), area, t("finishTask"),
+    () => post(project, task.id, "/finish", { reason: area.value }, error), error);
 }
 
 /** D-72 / D-92: way out of a stuck ticket, to any other status; reason required, no agent started. */
@@ -669,11 +707,13 @@ function renderRight(right, project, detail, dev, repoNames, totals, ac, openCod
       el("dt", {}, t("versionHistory")), el("dd", {}, t("versionLine", { v: task.version, a: task.approvalRound ?? 0, r: task.reopened })),
       detail.queuePosition ? [el("dt", {}, t("queuePos")), el("dd", {}, String(detail.queuePosition))] : null,
       dev.repos.length ? [el("dt", {}, t("gateRow")), el("dd", {}, gateSummary(dev, openCode))] : null,
-      flagList(task).length ? [el("dt", {}, t("flags")), el("dd", {}, flagList(task))] : null),
+      flagList(task).length ? [el("dt", {}, t("flags")), el("dd", {}, flagList(task))] : null,
+      statusHint(jiraConfig, task)),
     error);
 }
 
 let pinned = null; // the decision card on screen: A / R shortcuts (10.9)
+let jiraConfig = null; // the project's jira: section (PROMPT_JIRA); null or off = no Jira anywhere in the room
 
 /** 10.9 A / R: approve or open the feedback box of the pinned decision; never while disconnected (10.10). */
 export function decide(yes) {
@@ -739,6 +779,11 @@ export async function renderTask(mid, right, project, id, state) {
   const boxes = { form: el("div"), review: el("div") };
   pinned = null;
   const decision = WAITS_FOR_PMO.includes(detail.task.status) ? await decisionCard(project, detail, dev, { analysis, verify }, error) : null;
+  if (decision instanceof Element && detail.task.status === "wait_confirm" && remindedLater(project, id)) {
+    decision.prepend(el("p", { class: "note" }, t("away.reminded"))); // §3.9 "Duyệt khi tôi quay lại" from Telegram
+  }
+  jiraConfig = info.config.jira;
+  const jira = jiraCard(jiraConfig, project, detail, error);
   const scope = await scopeCard(project, id, dev, error);
   const shownFlash = flash?.id === id ? el("p", { class: "card note" }, flash.text) : null;
   flash = null;
@@ -761,7 +806,7 @@ export async function renderTask(mid, right, project, id, state) {
   const bodyTop = oldBody ? oldBody.scrollTop : 0;
   // FR-123: unhandled decision and blocking cards first, then what the agents are doing, then the timeline
   fill(mid, roomHead(project, detail, dev, activity, boxes, error), stepBar(detail, activity),
-    shownFlash, blockCard(project, detail, questions, activity, error), decision, scope, feedbackCard(project, detail.task, error),
+    shownFlash, blockCard(project, detail, questions, activity, error), decision, jira, scope, feedbackCard(project, detail.task, error),
     error, boxes.form, boxes.review, renderHandoff(project, detail.task), conflicts, notice, tabs, body, actionSlot);
   body.scrollTop = bodyTop; // the tab scrolls on its own now: a refresh keeps where the PMO was reading
   if (mid.dataset.task !== id) {

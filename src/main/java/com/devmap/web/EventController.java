@@ -3,11 +3,14 @@ package com.devmap.web;
 import com.devmap.agent.AgentService.AgentProgress;
 import com.devmap.graph.GraphService.GraphChanged;
 import com.devmap.sync.SyncService.SyncChanged;
+import com.devmap.telegram.AwayModeService.AwayChanged;
 import com.devmap.ticket.TaskChanged;
 import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -32,7 +35,12 @@ public class EventController {
     return emitter;
   }
 
+  /**
+   * First of all listeners: AgentService's listener may start Dev synchronously (git checkout, pull) and may throw; the tabs must hear
+   * of a move made from Telegram or the CLI before that, and whatever happens after.
+   */
   @EventListener
+  @Order(Ordered.HIGHEST_PRECEDENCE)
   public void onTaskChanged(TaskChanged change) {
     send(change.project(), "task", change);
   }
@@ -51,6 +59,12 @@ public class EventController {
   @EventListener
   public void onSync(SyncChanged change) {
     send(change.status().project(), "sync", change);
+  }
+
+  /** FR-193: every tab shows the away mode; the page reads GET /api/away (the pairing code never travels over SSE). */
+  @EventListener
+  public void onAway(AwayChanged change) {
+    send(null, "away", java.util.Map.of("mode", change.mode()));
   }
 
   /** Writing is what reveals a closed tab, and the server drives it so a throttled background tab still counts as open. */

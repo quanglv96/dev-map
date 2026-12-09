@@ -104,6 +104,7 @@ Kiểm bằng dòng lệnh: `devmap rules check nyxhub --repo order-service`.
 | `ticket handoff <mã> [--project] [--yes]` / `ticket resume <mã>` | chuyển ticket đang làm sang máy khác / làm tiếp ở máy này (`ticket` = `task`) |
 | `tokens report <dự án> [--ticket <mã>] [--since yyyy-MM-dd]` | token của agent theo ticket, bước, vai, model; top 10 thành phần; tỷ lệ trúng cache (xem "Theo dõi token") |
 | `docs lint <dự án> [--ticket <mã>]` / `docs migrate <dự án> [--ticket <mã>]` | kiểm định dạng tài liệu ticket / chuyển tài liệu cũ sang định dạng mới (xem "Đọc tài liệu ticket") |
+| `jira status <dự án>` / `jira test <dự án>` / `jira refresh-meta <dự án>` / `jira draft <dự án> <mã>` / `jira push <dự án> <mã> [--yes]` | tích hợp Jira: trạng thái, kiểm kết nối, đọc lại metadata, xem cây sẽ đẩy, đẩy (hỏi y/N) (xem "Tích hợp Jira") |
 
 ## 8. Cấu hình máy
 
@@ -252,3 +253,77 @@ docs:
 Agent không nhận nguyên tài liệu: mỗi bước chỉ nạp các mục cần (ví dụ Dev triển khai nhận Giải pháp, Việc theo repo, AC), phần còn lại agent tự lấy khi cần. Vượt ngân sách thì DevMap bỏ bớt cả mục ở cuối danh sách và ghi tên mục bị bỏ trong nhật ký phiên. Nhật ký ticket (history.md) không bao giờ gửi cho agent.
 
 Kết quả test gửi cho agent chỉ gồm dòng tổng và các test fail; log đầy đủ nằm trong `evidence/` của ticket. Các phiên chỉ phân loại hoặc ghi nhận (SA xem đề xuất của Dev, Dev đọc phản hồi…) chạy model rẻ hơn; phân tích, viết code, kiểm chứng chạy model mạnh. Đổi trong `docs.models`.
+
+## 14. Tích hợp Jira
+Một chiều: DevMap tạo và sửa **nội dung** issue trên Jira. **Trạng thái issue bạn tự đổi trên Jira**; DevMap không chuyển trạng thái, không xoá issue. Agent SA/Dev không gọi Jira.
+
+**Bật cho một dự án** (Cấu hình dự án → Jira; mặc định tắt):
+1. Bật "Bật tích hợp Jira", nhập Jira URL.
+   - Cloud: email + API token (id.atlassian.com → Security → API tokens).
+   - Server/Data Center: Personal Access Token, để trống email.
+2. Bấm **Kiểm tra kết nối**: DevMap tự nhận Cloud hay Server/DC. Token lưu trong kho khóa của hệ điều hành (Windows: Trình quản lý thông tin xác thực), không ghi vào `config.yml`.
+3. **Tải danh sách project**, chọn project, bấm **Làm mới metadata** (đọc loại issue, component, trường bắt buộc).
+4. Ánh xạ loại issue (FEAT/MAINT/BUG/việc T-n/task lớn), repo → Component, mức rủi ro → label. Trường bắt buộc của công ty phải có giá trị mặc định thì mới lưu được.
+5. Chỉnh ngưỡng chia task, nhãn tuần, thời điểm hiện thẻ (`Khi SA phân tích xong` hoặc `Khi PMO chốt giải pháp`), rồi **Lưu**.
+6. **Đẩy thử** tạo một issue "[DevMap] Issue thử" (chỉ mang nhãn đã cấu hình, như nhãn tuần) để kiểm; bạn tự xoá nó trên Jira.
+
+Máy khác (sau đồng bộ) có sẵn cấu hình nhưng không có token: tab Jira và thẻ báo "Chưa có token trên máy này", nhập lại token ở máy đó.
+
+**Đẩy một ticket**
+- Lúc **tạo ticket** (Jira bật) có thêm mục Jira: chọn **Project Jira** của ticket (mặc định project trong Cấu hình) và nhập **Mã ticket cha** nếu việc đã có issue trên Jira (ví dụ `LB-123`).
+  Có ticket cha thì mọi việc `T-n` của ticket thành **Sub-task** của issue đó (không có `T-n` thì chính ticket là một Sub-task), đẩy vào project của ticket cha; DevMap không sửa issue cha.
+- Đến lúc đã chọn, room hiện thẻ vàng **Đẩy lên Jira** với cây issue DevMap dựng từ bảng `T-n` của plan.md và bảng AC của analysis.md (không gọi AI):
+  - 1 repo, ít việc: một issue.
+  - Từ 2 repo, hoặc từ 4 việc `T-n`, hoặc tổng ước lượng > 2 ngày: issue cha + mỗi `T-n` một Sub-task.
+  - Từ 4 service hoặc nhiều nhóm tính năng: Epic → Story theo nhóm → Sub-task.
+- Sửa trên thẻ: đổi tiêu đề, **Gộp lên trên**, **Tách**, **Bỏ** một mục, sửa mô tả issue cha. Bấm **Đẩy lên Jira** hoặc **Bỏ qua** (ticket đi tiếp không có key; muốn đẩy sau thì menu ⋯ → Đẩy lên Jira).
+- Sau khi đẩy: chip key cạnh mã ticket (danh sách, đầu room), cột Jira trong bảng `T-n` của tài liệu. Bấm chip để mở issue.
+- Branch chưa tạo thì dùng key issue cha làm tên; commit có dòng `Refs: <key>` để Jira tự liên kết.
+- Lỗi giữa chừng: thẻ ghi mục nào lỗi, vì sao; **Thử lại** chỉ gửi phần còn thiếu, không tạo trùng. Mất mạng: thẻ "Có thay đổi chưa gửi Jira", DevMap tự gửi lại mỗi phút.
+
+**Kế hoạch đổi sau khi đẩy**: thẻ **Cập nhật Jira** liệt kê việc mới (tạo), việc sửa (cập nhật), việc bỏ (chỉ comment "Không còn trong phạm vi", không xoá). Bỏ chọn mục không muốn gửi. Issue đã bị ai đó sửa trên Jira thì DevMap hiện hai bản cạnh nhau để bạn chọn, không tự ghi đè.
+
+**Gợi ý trạng thái**: cột phải của room hiện "Jira nên là: In Progress" theo trạng thái ticket; bảng gợi ý sửa được trong Cấu hình. Chỉ để nhắc, bạn tự đổi trên Jira.
+
+**Nhãn tuần**: mặc định `Week_{w}` theo tuần ISO 8601 (thứ Hai là đầu tuần; `{ww}` hai chữ số, `{yyyy}` năm của tuần), tính theo ngày bấm Đẩy. Khi cập nhật ở tuần sau: giữ nhãn cũ hoặc thêm nhãn tuần mới; nhãn cũ không bao giờ bị xoá.
+
+Nội dung gửi lên đã qua lớp lọc bí mật, không có code, kết quả truy vấn hay đường dẫn trên máy. Muốn plan.md tách task tốt: mỗi `T-n` một repo, test độc lập, dẫn AC, không quá ~1 ngày, ghi phụ thuộc (`devmap docs lint` cảnh báo khi thiếu).
+
+## 15. Chế độ ra ngoài qua Telegram
+
+Khi không ngồi ở máy, bật **Ra ngoài**: DevMap gửi lên Telegram các việc cần bạn (câu hỏi, chốt giải pháp, duyệt kết quả, việc bị chặn,
+task đứng), bạn trả lời và quyết ngay trên Telegram. Câu trả lời trên Telegram chính là câu trả lời của bạn, xử lý y hệt trên máy.
+Quay lại máy và thao tác bất kỳ (gửi tin room, bấm nút quyết định, tạm dừng, sửa tài liệu…) thì chế độ tự tắt.
+
+**Cài một lần** (Trang chủ → *Cấu hình máy → Telegram*):
+
+1. Trên Telegram, chat với **@BotFather** → `/newbot` → đặt tên → nhận **bot token** (dạng `123456:ABC…`). Dán vào ô Bot token → Lưu.
+   Token nằm trong kho khóa của hệ điều hành (cần Git Credential Manager như với Jira), không nằm trong file nào.
+2. Mở chat với bot vừa tạo, bấm **Start**. Trên DevMap bấm **Lấy chat ID**, rồi gửi một tin bất kỳ cho bot trong 2 phút; DevMap hiện chat
+   ID và tên tài khoản, bạn xác nhận. (Hoặc nhập chat ID tay.)
+3. **Gửi thử** để kiểm tra. Lỗi thường gặp: token sai; chưa bấm Start với bot; máy không ra được Internet (DevMap dùng proxy hệ thống).
+4. (Tuỳ chọn) Đặt **PIN** 6–8 số để bật từ xa bằng `/away <PIN>`. DevMap chỉ lưu dạng hash.
+5. Chỉnh mức gửi từng loại (Ngay / Bản tin / Tắt), chu kỳ bản tin, ngưỡng task đứng, giờ yên lặng, tên máy hiển thị.
+
+**Bật chế độ**, một trong hai cách:
+
+- **Mã trên máy**: bấm **Ra ngoài** trên thanh trên cùng (hoặc menu khay, hoặc phím tắt, mặc định `Alt+Shift+O`). Popup hiện mã 6 số và
+  đồng hồ đếm ngược; bot gửi yêu cầu lên Telegram (không kèm mã). Nhập mã vào chat với bot. Sai 3 lần hoặc quá 5 phút thì huỷ.
+- **Từ xa**: gửi `/away <PIN>` cho bot. Tin chứa PIN bị xoá ngay. Trên máy hiện dải "được bật từ Telegram lúc …" để bạn biết nếu không
+  phải mình bật. Sai PIN 5 lần trong 30 phút thì khoá bật từ xa 30 phút.
+  Máy ngủ hoặc tắt thì không bật từ xa được; bật "Giữ máy không ngủ khi DevMap chạy" nếu cần. Khi chế độ bật, DevMap luôn giữ máy thức.
+
+**Trên Telegram**: mỗi tin bắt đầu bằng `🔴/🟡/⚪ [dự án] mã · tên`. Bấm nút để chọn (nhiều lựa chọn thì có ‹ ›). "Không chốt",
+"Không đồng ý", "Trả lời khác", "Bỏ qua bước" mở form: nhập nội dung → xem lại → Gửi / Sửa / Huỷ (form hết hạn sau 30 phút).
+Trả lời (reply) vào một tin của bot để gửi vào room của task đó. Lệnh: `/pending`, `/task`, `/ask MÃ nội dung`, `/back`, `/help`.
+
+**Không làm được từ Telegram**: duyệt kết quả và push code (nút "Duyệt khi tôi quay lại" chỉ ghi nhắc; mở ticket trên máy sẽ thấy thẻ duyệt
+đầu tiên kèm dòng nhắc), huỷ task, đổi mức rủi ro, đổi cấu hình, xoá. Muốn push từ Telegram: bật "Cho phép push từ Telegram", khi đó phải
+nhập PIN trong form trước khi push.
+
+**Tắt chế độ**: thao tác trên máy, `/back`, nút **Tắt** trên thanh trên, hoặc menu khay. Các tin còn nút trên Telegram được sửa thành
+"Đã chuyển về máy tính".
+
+**Bảo mật**: chat với bot Telegram **không mã hoá đầu cuối**. DevMap chỉ gửi tóm tắt, mã AC, tên repo; không gửi code, diff, log, kết quả
+truy vấn DB, đường dẫn máy, nội dung `.env`; mọi chữ đều qua lớp che bí mật. Chỉ chat riêng của admin được xử lý; tin từ chat khác bị bỏ qua.
+Nhật ký bảo mật xem ở cuối thẻ Telegram. Nhiều máy cùng dùng một bot: chỉ máy đang giữ khoá đồng bộ phản hồi và gửi tin.

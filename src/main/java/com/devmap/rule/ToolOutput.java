@@ -47,6 +47,41 @@ public final class ToolOutput {
     return sb.toString().strip();
   }
 
+  private static final Pattern SOURCE_ERROR = Pattern.compile(
+      "(?i)\\berror\\b.*\\.(java|kts?|tsx?|jsx?|py|go|cs)\\b|\\.(java|kts?|tsx?|jsx?|py|go|cs)\\b.*\\berror\\b");
+
+  /**
+   * D-65: what identifies a failure across gate runs: compile/lint error lines naming a source file and failing test lines, with
+   * numbers (line, column, time) blanked so the same error still matches after the file moved. Empty = nothing recognisable.
+   */
+  public static List<String> errors(String output) {
+    if (output == null) {
+      return List.of();
+    }
+    List<String> lines = output.lines().toList();
+    List<String> out = new ArrayList<>();
+    for (int i = 0; i < lines.size(); i++) {
+      String l = lines.get(i);
+      if (!SOURCE_ERROR.matcher(l).find() && !(FAILED.matcher(l).find() && !l.contains(" -- in "))) {
+        continue;
+      }
+      StringBuilder e = new StringBuilder(l.strip());
+      // javac/maven "cannot find symbol" names the symbol on the lines after: two such errors in one file are not the same error
+      for (int j = i + 1; j < Math.min(lines.size(), i + 6) && !SOURCE_ERROR.matcher(lines.get(j)).find(); j++) {
+        if (DETAIL.matcher(lines.get(j)).find()) {
+          e.append(" | ").append(lines.get(j).strip());
+        }
+      }
+      String key = e.toString().replaceAll("\\d+(\\.\\d+)?", "#");
+      if (!out.contains(key)) {
+        out.add(key);
+      }
+    }
+    return out;
+  }
+
+  private static final Pattern DETAIL = Pattern.compile("^\\s*(symbol|location|required|found|reason)\\s*:");
+
   /** Each failing test: its line, then the message and up to 10 stack lines, until the next log line or blank line. */
   private static List<String> failures(List<String> lines) {
     List<String> out = new ArrayList<>();

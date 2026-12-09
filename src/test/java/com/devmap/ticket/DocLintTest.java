@@ -52,9 +52,9 @@ public class DocLintTest {
       - D-1: Lưu tổng đã hoàn trên Order.
 
       ## Việc theo repo {#t}
-      | Mã | Repo | File | AC |
-      |---|---|---|---|
-      | T-1 | order-service | RefundService | AC-1, AC-2 |
+      | Mã | Repo | File | Mô tả | AC | Phụ thuộc | Ước lượng |
+      |---|---|---|---|---|---|---|
+      | T-1 | order-service | RefundService | Chặn hoàn vượt giá đơn | AC-1, AC-2 | Không | 4h |
 
       ## Rủi ro {#r}
       - R-1: Hoàn đồng thời hai lần; khoá theo đơn.

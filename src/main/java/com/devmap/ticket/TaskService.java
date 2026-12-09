@@ -1,5 +1,6 @@
 package com.devmap.ticket;
 
+import com.devmap.audit.ActionSource;
 import com.devmap.audit.AuditLog;
 import com.devmap.config.Project;
 import com.devmap.config.ProjectConfig;
@@ -1079,6 +1080,40 @@ public class TaskService {
     return updated;
   }
 
+  /** PROMPT_JIRA FR-176: Jira keys into the T-n table of plan.md; DevMap's bookkeeping, so no new plan version and no agent sync. */
+  public synchronized void writePlanKeys(String project, String id, java.util.Map<String, String> keys) {
+    Stored s = stored(project, id);
+    String plan = repo.readDoc(s.folder(), "plan.md").orElse(null);
+    String next = PlanItems.withJiraKeys(plan, keys);
+    if (next != null && !next.equals(plan)) {
+      repo.writeDoc(s.folder(), "plan.md", next);
+      changed(project, id);
+    }
+  }
+
+  /**
+   * PROMPT_JIRA FR-176 / FR-177: records the key of the ticket's top issue on Jira. While no repo has the branch yet, the branch takes
+   * the key in place of the ticket code (the project's pattern otherwise unchanged); a branch already created keeps its name.
+   * renameBranch false: the key is a parent shared with other tickets, so the branch keeps the ticket code.
+   */
+  public synchronized Task setExternalRef(String project, String id, String key, boolean renameBranch, Actor actor) {
+    Stored s = stored(project, id);
+    if (key == null || key.equals(s.task().externalRef())) {
+      return s.task();
+    }
+    Task updated = s.task().withExternalRef(key, now());
+    String note = "Jira: issue " + key;
+    String branch = s.task().branch();
+    if (renameBranch && branch != null && branch.contains(id) && devState(project, s).repos().isEmpty()) {
+      updated = updated.withBranch(branch.replace(id, key), now());
+      note += ", branch đổi thành " + updated.branch();
+    }
+    repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
+    history(s, actor, note);
+    changed(project, id);
+    return updated;
+  }
+
   /**
    * SA names the ticket in full English after the feature it changes, only when the PMO left the title blank (the title is still the
    * first sentence of the request). A title the PMO typed stays.
@@ -1215,11 +1250,12 @@ public class TaskService {
   /** history.md of the ticket plus the project audit log (NFR-10); repoName and rule may be null. */
   void history(Stored s, Actor actor, String repoName, String rule, String text) {
     String clean = masker.mask(text).text();
-    repo.appendDoc(s.folder(), "history.md", "- " + now() + " · " + actor + " · " + clean + "\n");
+    String source = ActionSource.current() == null ? "" : " · source: " + ActionSource.current(); // FR-221, data only
+    repo.appendDoc(s.folder(), "history.md", "- " + now() + " · " + actor + " · " + clean + source + "\n");
     events.publishEvent(new AuditLog.Event(s.folder().getParent().getParent(), actor.name(), s.task().id(), repoName, null, rule, clean));
   }
 
-  void changed(String project, String id) {
+  public void changed(String project, String id) {
     events.publishEvent(new TaskChanged(project, id));
   }
 
@@ -1294,7 +1330,7 @@ public class TaskService {
     }
     String fork = git.mergeBase(wt, base, git.tip(wt, w.branch()));
     return new DevState.RepoWork(w.repo(), w.worktree(), w.branch(), w.baseBranch(), fork == null ? base : fork, w.gateHead(),
-        w.pushedHead(), w.pulledAt());
+        w.pushedHead(), w.pulledAt(), w.gateFailures(), w.waived());
   }
 
   Stored stored(String project, String id) {

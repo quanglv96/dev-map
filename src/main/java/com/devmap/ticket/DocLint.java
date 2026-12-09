@@ -67,6 +67,9 @@ public final class DocLint {
       structure(name, content, out);
       ids(name, content, defined, out);
       lengths(name, content, limits, out);
+      if (name.equals("plan.md")) {
+        workItems(content, out);
+      }
     });
     references(sorted, defined, out);
     duplicates(sorted, out);
@@ -144,6 +147,50 @@ public final class DocLint {
       String kind = o.id().substring(0, o.id().indexOf('-'));
       if (kind.equals("AC") || kind.equals("BR")) {
         over(name, o.id(), TokenLog.estimate(o.text()), limit(limits, kind.toLowerCase(java.util.Locale.ROOT)), out);
+      }
+    }
+  }
+
+  /**
+   * PROMPT_JIRA FR-173: each T-n is one repo and one function or one logic, has a description, cites at least one AC, takes about half
+   * a day at most and states its dependencies, so it can
+   * become a Jira sub-task that is tested on its own. Warnings: an old plan still works, SA fixes it on its next write.
+   */
+  private static void workItems(String content, List<Issue> out) {
+    PlanItems.Table t = PlanItems.table(content);
+    if (t.items().isEmpty()) {
+      return;
+    }
+    boolean table = !t.columns().isEmpty();
+    if (table && !t.columns().contains("deps")) {
+      out.add(new Issue("warn", "plan.md", "T_DEPS", "bảng T-n thiếu cột \"Phụ thuộc\" (ghi T-n phải xong trước, hoặc \"Không\")"));
+    }
+    if (table && !t.columns().contains("desc")) {
+      out.add(new Issue("warn", "plan.md", "T_DESC",
+          "bảng T-n thiếu cột \"Mô tả\" (hàm/logic làm gì, đầu vào, đầu ra; thành mô tả task Jira)"));
+    }
+    if (table && !t.columns().contains("estimate")) {
+      out.add(new Issue("warn", "plan.md", "T_ESTIMATE", "bảng T-n thiếu cột \"Ước lượng\" (ví dụ 4h, 1d)"));
+    }
+    for (PlanItems.Item i : t.items()) {
+      if (table && (i.repo().isBlank() || i.repo().matches(".*(,|;|\\+| và | and ).*"))) {
+        out.add(new Issue("warn", "plan.md", "T_REPO", i.id() + " phải thuộc đúng một repo (tách theo repo)"));
+      }
+      if (i.files().split("[,;+]").length > 1) {
+        out.add(new Issue("warn", "plan.md", "T_SPLIT",
+            i.id() + " gộp nhiều hàm/file (" + i.files() + "): tách mỗi hàm hoặc logic một T-n"));
+      }
+      String title = i.title().isBlank() ? i.text() : i.title();
+      if (title.strip().split("\\s+").length < 6 || title.matches("(?iu)\\W*(dòng|line|l)\\s*\\d+.*")) {
+        out.add(new Issue("warn", "plan.md", "T_TITLE", i.id() + " tên việc \"" + title.strip()
+            + "\" quá cụt: viết thành câu đọc riêng vẫn hiểu (làm gì, ở đâu, để làm gì), không dẫn số dòng; đây là tên task Jira"));
+      }
+      if (i.acs().isEmpty()) {
+        out.add(new Issue("warn", "plan.md", "T_AC", i.id() + " chưa dẫn AC nào (mỗi việc phải kiểm được bằng ít nhất một AC)"));
+      }
+      if (i.estimateDays() != null && i.estimateDays() > 1) {
+        out.add(new Issue("warn", "plan.md", "T_ESTIMATE",
+            i.id() + " ước lượng ~" + i.estimateDays() + " ngày, nên tách mỗi hàm/logic một việc ≤ 0,5 ngày"));
       }
     }
   }

@@ -36,9 +36,7 @@ public class ProjectRepository {
         Files.writeString(conventions, "# Coding convention – " + config.project() + "\n\nChưa thu thập.\n");
       }
       // FR-51: config.yml is synced between machines, so it never holds this machine's repo paths
-      Yaml.write(dir.resolve(CONFIG), new ProjectConfig(config.project(), config.color(), config.ticketCode(), config.ticketPattern(),
-          config.branchPatterns(), config.repos().stream().map(r -> r.withPath(null)).toList(), config.environments(),
-          config.scanFullProject(), config.secrets(), config.room(), config.docs()));
+      Yaml.write(dir.resolve(CONFIG), config.withRepos(config.repos().stream().map(r -> r.withPath(null)).toList()));
       writeProjectMd(dir.resolve("project.md"), config);
     } catch (IOException e) {
       throw new UncheckedIOException("Không ghi được folder dữ liệu " + dir + ": " + e.getMessage(), e);

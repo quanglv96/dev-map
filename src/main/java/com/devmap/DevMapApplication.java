@@ -8,6 +8,8 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class DevMapApplication {
 
   public static void main(String[] args) {
+    // PROMPT_JIRA §4: Jira calls go through the system's HTTP proxy (read once, when the default ProxySelector loads)
+    System.setProperty("java.net.useSystemProxies", "true");
     DevMapCommand.run(args);
   }
 }

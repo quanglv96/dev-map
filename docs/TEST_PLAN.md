@@ -352,7 +352,8 @@ Bước 1: máy trạng thái, mức rủi ro, bất biến, migration. Agent gi
 | `TaskServiceTest.hardRuleRaisesRiskLevel`, `TaskServiceTest.riskFloor` | AC-53, FR-103, bất biến 7 |
 | `TaskServiceTest.rejectionNeedsFeedbackAndIsRouted`, `AgentServiceTest.reanalysisBeforeApprovalStartsSa` | AC-54: góp ý bắt buộc, lỗi code → `implement`, hiểu sai → `analysis`, "Đổi" |
 | `TaskServiceTest.everyPairOutsideTheTableIsRefused`, `RoomFlowTest.loopStopsAfterTwoRoundsAndHourlyCapPauses` | AC-55, FR-130 (1), (6): mọi cặp ngoài bảng, mọi vai, có dòng log; SA ↔ Dev nhiều vòng không đổi `status` |
-| `TaskServiceTest.pauseAndResume`, `RoomFlowTest.pauseWhileImplementingKeepsWipAndResumePullsBase` | AC-62, bất biến 3 |
+| `TaskServiceTest.pauseAndResume`, `RoomFlowTest.pauseWhileImplementingKeepsWipAndResumePullsBase` | AC-62 (commit WIP khi tạm dừng, D-100), bất biến 3 |
+| `RoomFlowTest.finishMakesDoneThenSaReviewsCodeAndDocs` | D-100: PMO "Kết thúc task" → Done, SA rà code và cập nhật tài liệu |
 | `TaskServiceTest.pmoCancelsAndRestores`, `RoomFlowTest.cancelThenRestoreKeepsEverything` | AC-63 |
 | `TaskServiceTest.raisingLightBeforeApprovalGoesToTheGate`, `RoomFlowTest.raisingLightWhileImplementingStopsDevAndAsksApproval` | AC-64 |
 | `RoomFlowTest.pmoEditWhileWaitingForApprovalVerifiesAgain` | AC-65 |
@@ -495,3 +496,86 @@ Kiểm tay:
 Kiểm tay:
 - [ ] Chạy gate có test fail ở repo mẫu: tests.md và câu trả lời của `run_quality_gate` chỉ có test fail; file `evidence/…-gate.md` có log đầy đủ (AC-80).
 - [ ] Báo cáo token (`devmap tokens report shop`) sau khi chạy lại 5 ticket mẫu: tỷ lệ trúng cache từ lần gọi thứ hai trong dự án ≥ 70% (AC-75); có dòng theo model `sonnet`.
+
+## Tích hợp Jira (PROMPT_JIRA: FR-161 → FR-186, AC-83 → AC-98)
+
+Jira giả lập bằng `FakeJira` (HttpServer trong test), trả lời theo đặc tả REST v3 (Cloud) và v2 (Server/DC). Token giả, lưu bằng một kho khóa trong bộ nhớ.
+
+| Test | Kiểm |
+| --- | --- |
+| `JiraPushServiceTest.offMeansNothingAndCardsNeverCallJira` | **AC-83**: tích hợp tắt → không thẻ, không request. **AC-97**: đọc thẻ và gợi ý trạng thái không gọi Jira |
+| `JiraPushServiceTest.configChecksAndKeepsTheTokenOffDisk` | **AC-84**: kiểm tra kết nối đúng/sai; trường bắt buộc chưa ánh xạ chặn lưu; token không có trong `config.yml`, folder dữ liệu, `~/.devmap` |
+| `JiraPushServiceTest.detectsServer` | FR-162: tự nhận Server/DC qua `serverInfo` |
+| `JiraPushServiceTest.newMachineWithoutToken` | **AC-85**: `config.yml` từ máy khác, không token → "Chưa có token trên máy này", không đẩy được |
+| `JiraDraftBuilderTest.oneItemIsOneIssue` | **AC-86**: LIGHT, một `T-n` → một issue, không Sub-task |
+| `JiraDraftBuilderTest.splitsIntoSubtasks`, `descriptionInAdfAndWiki` | **AC-87** (bản nháp): cha + 5 Sub-task, Component, label, AC từng mục; ADF (Cloud) / wiki (Server) |
+| `JiraPushServiceTest.cloudPushSplitsLinksAndWritesKeysBack` | **AC-87 / AC-90**: Cloud: Story + 5 Sub-task (hàng loạt) + liên kết *blocks*; key ghi vào task.md, cột Jira của plan.md, jira.json; branch đổi theo key; commit có `Refs:` |
+| `JiraDraftBuilderTest.largeTicketGetsAnEpic`, `JiraPushServiceTest.serverEpicUsesEpicLinkAndWiki`, `cloudEpicUsesParent` | **AC-88**: vượt ngưỡng → Epic → Story theo nhóm → Sub-task; Server dùng Epic Link + Epic Name, Cloud dùng `parent` |
+| `JiraPushServiceTest.pmoEditsTheTreeOrSkips` | **AC-89**: gộp, đổi tên, bỏ → Jira nhận đúng cây đã sửa; Bỏ qua không gửi gì; menu ⋯ dựng lại thẻ |
+| `JiraPushServiceTest.retrySendsOnlyWhatIsMissing`, `findsIssuesByLabelBeforeCreating` | **AC-91**: lỗi sau 3/5 Sub-task → Thử lại chỉ tạo 2; đẩy lại không tạo trùng; mất `jira.json` vẫn tìm thấy issue theo label |
+| `JiraPushServiceTest.waitsOnRateLimitAndQueuesWhenOffline` | **AC-92**: 429 chờ `Retry-After`; mất mạng → hàng đợi, có mạng thì gửi |
+| `JiraPushServiceTest.updateCardAfterThePlanChanged` | **AC-93**: thêm/sửa/bỏ một `T-n` → 3 mục cập nhật; mục bỏ chỉ được comment |
+| `JiraPushServiceTest.neverOverwritesAnIssueEditedOnJira` | **AC-94**: issue bị sửa trên Jira không bị ghi đè; Giữ bản Jira / Dùng bản DevMap / Bỏ qua |
+| `JiraPushServiceTest.noForbiddenOperationExists`, `noForbiddenRequest` (sau mọi test) | **AC-95**: không có hàm và không có request chuyển trạng thái hay xoá; agent không có công cụ Jira |
+| `JiraDraftBuilderTest.draftHasNoSecretsCodeOrPaths`, `JiraPushServiceTest.requestsCarryNoSecrets` | **AC-96**: token giả, đường dẫn máy, khối code không có trong bản nháp và request |
+| `JiraDraftBuilderTest.weekLabel`, `JiraPushServiceTest.weekLabelsOnPushAndUpdate` | **AC-98**: tuần ISO (`{w}`, `{ww}`, `{yyyy}`, ranh giới năm), định dạng có khoảng trắng bị từ chối; `parent_only`; cập nhật tuần sau giữ/thêm nhãn, không xoá |
+| `JiraDraftBuilderTest.readsTheWorkItemTable`, `lintWarnsAboutLooseWorkItems` | FR-173: đọc bảng `T-n`, ghi cột Jira; lint cảnh báo thiếu phụ thuộc, ước lượng, repo, AC, việc quá lớn |
+| `JiraPushServiceTest.prLinkOnlyWhenTurnedOn`, `aiTitlesAreAskedOnce` | FR-184: remote link chỉ khi bật; FR-167: tiêu đề AI gọi một lần, giữ lại |
+
+Kiểm tay với Jira thật (PMO, dùng project thử, không dùng project thật đang chạy):
+- [ ] Cloud: nhập URL, email, API token → Kiểm tra kết nối hiện đúng tài khoản; token sai báo lỗi dễ hiểu.
+- [ ] Server/DC (nếu công ty dùng): PAT, loại tự nhận Server/DC.
+- [ ] Mở Trình quản lý thông tin xác thực của Windows: có mục `git:https://jira.<dự án>.devmap.invalid`; `config.yml` không có token, email.
+- [ ] Tải danh sách project, Làm mới metadata: loại issue và component đúng như trên Jira. **Trường bắt buộc của công ty** hiện ra và chặn lưu khi chưa chọn giá trị.
+- [ ] Đẩy thử → mở link, issue "[DevMap] Issue thử" chỉ có nhãn đã cấu hình (nhãn tuần). **Tự xoá issue này trên Jira.**
+- [ ] Ticket 1 repo, 1 `T-n` → đẩy → một issue; chip key ở danh sách, đầu room; mở được issue.
+- [ ] Ticket 2 repo, ≥ 4 `T-n` → issue cha + Sub-task; trên Jira kiểm Component, label, nhãn tuần, **chiều liên kết "blocks / is blocked by"** đúng: `T-1` blocks `T-2`.
+- [ ] Ticket vượt ngưỡng Epic: Epic → Story → Sub-task. Server/DC: **Epic Link** trỏ đúng Epic, Epic Name có giá trị. Cloud: Story nằm dưới Epic.
+- [ ] Mô tả hiển thị đúng định dạng (tiêu đề, bảng AC); không có code, đường dẫn máy.
+- [ ] Sửa issue trên Jira, đổi plan, duyệt lại → thẻ Cập nhật Jira hiện so sánh hai bản, không ghi đè khi chưa chọn.
+- [ ] Bỏ một `T-n` → issue cũ chỉ có comment "Không còn trong phạm vi", **không bị xoá, không đổi trạng thái**.
+- [ ] Rút mạng khi đẩy → thẻ "Có thay đổi chưa gửi Jira"; cắm lại → trong ~1 phút tự gửi.
+- [ ] **Workflow**: DevMap không chuyển trạng thái; gợi ý "Jira nên là" khớp tên trạng thái trong workflow của công ty (sửa bảng trong Cấu hình nếu khác).
+- [ ] Bật link PR, xác nhận push: issue cha có link branch.
+- [ ] Tắt tích hợp: không còn thẻ, chip, gợi ý, menu Jira.
+- [ ] Tạo ticket chọn project Jira khác project cấu hình → issue tạo trong project đã chọn (FR-187, test `ticketProjectOverridesTheConfiguredOne`).
+- [ ] Tạo ticket có mã cha (issue có sẵn) → mỗi `T-n` là Sub-task dưới issue cha, issue cha không bị sửa; branch giữ mã ticket (FR-188, test `parentIssueTakesEveryItemAsSubtask`).
+- [ ] Mã cha là Sub-task hoặc không tồn tại → thẻ báo lỗi, không tạo gì (test `badParentIsRefused`).
+- [ ] Tạo ticket bỏ chọn "Tạo task Jira" (mặc định chọn) → SA xong không hiện thẻ Đẩy lên Jira, room ghi chú lý do; menu ⋯ → Đẩy lên Jira hiện lại thẻ (test `untickedAtCreationStartsSkipped`).
+
+## Chế độ ra ngoài qua Telegram (PROMPT_TELEGRAM: FR-187 → FR-222, AC-99 → AC-113)
+
+Tự động: `TelegramFlowTest` (17 test) chạy với Telegram Bot API giả lập (`FakeTelegram`, server HTTP trong JDK) và các service thật của
+ticket, room, agent (agent kịch bản, không gọi LLM). Bảng AC → test ở `docs/CHANGE-TELEGRAM.md` mục 5.
+
+Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotFather, Telegram trên điện thoại):
+
+- [ ] **K-T1 (AC-99)** Dán token sai → báo "Bot token sai…". Token đúng → "Đã lưu". Lấy chat ID: gửi "hi" cho bot → hiện đúng chat ID và
+      @username. Gửi thử → nhận tin có tên máy. Mở `~/.devmap/telegram.yml`, `~/.devmap/logs/*`: không có token, không có PIN.
+- [ ] **K-T2 (AC-100)** Chế độ tắt: tạo câu hỏi/cổng chốt ở một ticket → điện thoại không nhận gì. Gửi "hi" → một dòng "đang tắt…".
+- [ ] **K-T3 (AC-101)** Bấm Ra ngoài: popup có mã, tin trên điện thoại không có mã. Nhập sai 3 lần → popup báo, về tắt. Làm lại, nhập đúng →
+      popup "Đã kết nối Telegram", tin mã biến mất khỏi chat, việc đang chờ được gửi. Để quá 5 phút → huỷ.
+- [ ] **K-T4 (AC-102)** `/away <PIN>` → bật, tin PIN biến mất, máy có dải "được bật từ Telegram lúc …". Sai 5 lần → khoá 30 phút, máy có
+      cảnh báo. Tắt công tắc PIN, chế độ tắt: `/away` không có phản hồi.
+- [ ] **K-T5 (AC-103)** Tắt DevMap, gửi `/away <PIN>`, bật lại DevMap → không bật chế độ.
+- [ ] **K-T6 (AC-104)** Đang bật, chỉ mở và cuộn trang ticket → vẫn bật. Gửi một tin trong room trên máy → tắt; tin còn nút trên điện thoại
+      đổi thành "Đã chuyển về máy tính"; đúng một dòng "Đã tắt chế độ ra ngoài vì bạn thao tác trên máy."; không có bản tóm tắt.
+      Chạy `devmap task new …` trong terminal khi đang bật → tắt.
+- [ ] **K-T7 (AC-105)** Trả lời một câu hỏi bằng nút và "Không chốt" kèm góp ý từ điện thoại → trên máy: room hiện như tin của PMO, không
+      có chữ Telegram; trạng thái và phiên SA giống thao tác trên máy; `history.md` có `source: telegram`. Mở sẵn 3 tab DevMap (trang chủ,
+      trang dự án, trang ticket) rồi bấm "✅ Chốt" trên điện thoại → cả 3 tab tự đổi sang Sẵn sàng/Triển khai, không cần F5.
+- [ ] **K-T8 (AC-106)** Reply vào tin của ticket A → vào room A. `/ask <mã B> …` → vào room B. `/task` → chọn dự án, ticket, Hỏi SA.
+- [ ] **K-T9 (AC-107)** Ticket có câu hỏi 9 phương án (hoặc dự án nhiều ticket ở `/task`) → 2 trang có ‹ ›. Chọn → tin đổi, nút biến mất,
+      không quay vòng chờ. Form Không chốt: góp ý ngắn bị từ chối, có bước xem lại; để 30 phút → tự huỷ.
+- [ ] **K-T10 (AC-108)** Chốt trên máy trước rồi bấm nút Chốt trên điện thoại (bật lại chế độ bằng `/away`) → "Đã thay đổi, xem lại",
+      không đổi gì. Khi chế độ vẫn bật (chốt bằng `devmap` không qua trình duyệt, hoặc agent chuyển trạng thái), trong vòng vài giây tin
+      chốt cũ trên điện thoại tự đổi thành "Đã được xử lý" và mất nút.
+- [ ] **K-T11 (AC-109)** Ticket ở Phân tích, dừng agent (tắt mạng hoặc kill tiến trình claude) → sau ngưỡng có tin "Task đứng" với chẩn đoán;
+      "Chạy tiếp" → agent chạy lại; "Bỏ qua 1 giờ" → không báo lại trong 1 giờ.
+- [ ] **K-T12 (AC-110)** Ticket chờ duyệt kết quả: không có nút push; "Duyệt khi tôi quay lại" → mở ticket trên máy thấy dòng nhắc trên thẻ duyệt.
+      Bật "Cho phép push từ Telegram" → có nút push, sai PIN không push.
+- [ ] **K-T13 (AC-111)** Câu hỏi của SA có token giả, đường dẫn `D:\…`, đoạn code → tin trên điện thoại đã che/lược.
+- [ ] **K-T14 (AC-112)** Hai máy cùng bot, cùng dự án đồng bộ: máy chỉ xem không phản hồi `/away`, không gửi tin; tin luôn có tên máy.
+- [ ] **K-T15 (AC-113)** 4 sự kiện cùng ticket trong 1 phút → 1 tin; đổi trạng thái vào bản tin 30 phút; đặt giờ yên lặng → tin không kêu.
+- [ ] Khay (Windows): menu có "Ra ngoài (Telegram)…" / "Tắt chế độ ra ngoài"; khi bật, popup khay không hiện; tắt thì popup trở lại.
+- [ ] Máy không ngủ khi chế độ bật (`powercfg /requests` thấy yêu cầu SYSTEM của powershell); tắt chế độ thì hết.

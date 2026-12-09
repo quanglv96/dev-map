@@ -13,7 +13,7 @@ Mỗi file chỉ gồm các mục `## Tên {#mã}` dưới đây, đúng thứ t
 
 Đối tượng có mã, mỗi đối tượng là một dòng bảng bắt đầu bằng mã:
 - `AC-n`, `BR-n`, `Q-n`: chỉ định nghĩa trong analysis.md.
-- `D-n`, `T-n`, `R-n`: chỉ định nghĩa trong plan.md. Mỗi `T-n` ghi repo, file/class và các AC nó làm.
+- `D-n`, `T-n`, `R-n`: chỉ định nghĩa trong plan.md. `T-n` là một dòng bảng `| Mã | Repo | File/class/hàm | Việc | Mô tả | AC | Phụ thuộc | Ước lượng |` (thêm cột `Nhóm` khi cần): một repo, **một hàm (thêm hoặc sửa) hoặc một logic** (một business rule, một nhánh xử lý, một kiểm tra hợp lệ, một câu truy vấn), không gộp nhiều hàm hay nhiều logic vào một dòng; cột Việc là tên task Jira, phải là một câu đọc riêng vẫn hiểu (người không xem code cũng biết sẽ làm gì, ở đâu, để làm gì), ví dụ "Trả lỗi 400 khi body yêu cầu hoàn tiền rỗng thay vì để NullPointerException" chứ không viết cụt "Xử lý body null", không dẫn số dòng ("Dòng 96 đổi sang ClientException" → "Ném ClientException thay cho RuntimeException khi payment-service trả 4xx trong RefundClient"); cột Mô tả 1–3 câu nói hàm/logic đó làm gì, đầu vào, đầu ra, BR áp dụng (DevMap dùng làm mô tả task Jira); dẫn AC, ước lượng ≤ ~0,5 ngày (ví dụ `2h`, `4h`), phụ thuộc ghi mã `T-n` hoặc "Không". Cột `Jira` do DevMap tự ghi, không sửa.
 - File khác chỉ ghi mã (ví dụ "theo BR-2, D-1"), không chép lại nội dung.
 
 Viết cho người bận rộn đọc:

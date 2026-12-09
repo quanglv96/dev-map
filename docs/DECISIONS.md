@@ -333,6 +333,11 @@ PMO yêu cầu (đợt góp ý 2026-10-31):
 - **Thông báo hệ điều hành**: hiện khi trang không được focus (trước đây chỉ khi tab bị ẩn), gồm cả khi agent ghi câu hỏi mới cho PMO; thông báo cần PMO quyết định/trả lời ở lại tới khi bấm, bấm vào mở ticket (tab Câu hỏi mở mặc định).
 - **Ghi file trên Windows**: lỗi "Không ghi được …chat.json.tmp -> chat.json" do Windows không cho thay một file đang có người mở (UI đọc chat.json trong lúc agent ghi từng bước). Mỗi lần ghi dùng file tạm riêng, thử thay vài lần, rồi ghi đè tại chỗ; các hàm đọc JSON/YAML dùng `Files.readAllBytes` (giữ file rất ngắn).
 - **Gate chạy được trên máy thiếu công cụ** (log Dev FEAT-001): lệnh `mvn …`/`gradle …` tự đổi sang `mvnw`/`gradlew` khi service có wrapper; lệnh không tìm thấy (mã 9009/127) kèm gợi ý cài công cụ hoặc sửa lệnh ở trang Quy tắc. Gate chạy với `CI=true` để test runner không ở chế độ watch. Wrapper gọi bằng đường dẫn tường minh (`.\gradlew` trên Windows vì `NoDefaultCurrentDirectoryInExePath` làm `cmd` bỏ qua thư mục hiện tại; `sh ./gradlew` trên Unix để không phụ thuộc bit thực thi). Wrapper hỏng (thiếu `gradle-wrapper.jar`/`maven-wrapper.properties`, không tải được bản phân phối, không tìm thấy) thì gate tự chạy lại cùng lệnh bằng `gradle`/`mvn` cài sẵn; máy không có thì báo rõ file wrapper cần sửa hoặc công cụ cần cài.
+  Bản dự phòng ưu tiên bản phân phối cài sẵn **cùng major** với `distributionUrl` của wrapper, lấy bản mới nhất, tìm trong cache của
+  wrapper (`~/.gradle/wrapper/dists` hoặc `$GRADLE_USER_HOME`, `~/.m2/wrapper/dists`) và `~/.devmap/tools`; không có mới dùng
+  `gradle`/`mvn` trên PATH. Cùng major thì vẫn chạy được build script của repo, còn minor mới hơn thì chạy được trên JDK mới hơn
+  (repo đặt Gradle 7.2 không khởi động được trên JDK 19; Gradle 7.6 thì được, Gradle 8 dễ vỡ plugin Spring Boot 2.x). Không sửa repo,
+  không cần cấu hình theo repo; muốn thêm bản nào thì giải nén vào `~/.devmap/tools`.
 - **Preset `node`** (khác CLAUDE.md §5.9 "ESLint cho JS/TS"): `npm run lint --if-present`, `npm run build --if-present`, `npm run test --if-present -- --watch=false` thay cho `npx eslint .`/`npm test`. Repo chưa có cấu hình ESLint vẫn được kiểm biên dịch, không phải thêm file vào repo; ESLint chạy khi repo có script `lint`. Repo không có test nào thì PMO tắt `unit_test` cho service đó ở trang Quy tắc.
 - **`git_diff` có tham số `commit`**: Dev/SA xem đúng một commit (commit PMO, commit mới của nhánh nền) qua `git show`, mã commit chỉ nhận 7–40 ký tự hex, file bí mật bị bỏ như diff thường. Phiên code thẳng trên nhánh nền ghi rõ ở đầu ngữ cảnh thay vì tên branch ticket; công cụ `commit` trả cả tên nhánh.
 
@@ -446,6 +451,7 @@ Gate có thể lỗi vì môi trường máy chạy DevMap (token, công cụ, c
 - Nút "Bỏ qua gate" ở mục các bước Dev (ticket in_dev, Dev không đang chạy). Bắt buộc ghi lý do; chỉ PMO; mọi repo của ticket phải có worktree và đã commit hết.
 - DevMap ghi commit hiện tại của từng repo như commit đã qua gate (`gateHead`), nên push sau này đẩy đúng commit PMO đã duyệt; commit thêm sau đó vẫn phải qua gate. Lý do ghi vào `tests.md` (SA đọc khi kiểm chứng) và nhật ký (NFR-10), rồi tự mở phiên SA kiểm chứng.
 - Prompt Dev: gate lỗi vì môi trường thì không sửa, báo PMO sửa lệnh gate hoặc bỏ qua gate.
+- Bỏ qua một lần là đủ cho lỗi đó: mỗi lần gate rớt, DevMap nhớ các dòng lỗi (lỗi biên dịch/lint có tên file nguồn kèm dòng `symbol:`, test fail; bỏ số dòng/cột/thời gian) vào `dev.json` (`gateFailures`). PMO bỏ qua thì các dòng đó vào `waived`. Lần gate sau của ticket (Dev sửa tiếp, SA trả lại, vòng bug) rớt chỉ vì các lỗi đã bỏ qua thì tính là đạt, `tests.md` ghi "chỉ lỗi PMO đã bỏ qua"; có thêm lỗi mới, hoặc bước rớt mà không nhận ra dòng lỗi nào, thì vẫn rớt.
 
 ## D-66 PMO huỷ task: trạng thái "Đã huỷ" (`cancelled`)
 SRS chỉ có đường Done qua "Xác nhận push". Ticket bị bỏ hoặc SA kết luận không cần sửa code thì không có cách kết thúc. Tách thành trạng thái riêng để không lẫn với ticket đã làm xong.
@@ -761,3 +767,143 @@ Bug: PMO không chuyển được ví dụ `CANCELLED → ANALYSIS`, `ANALYSIS �
   - Phân tích, viết code, kiểm chứng dùng model mặc định của Claude Code (model mạnh).
   - `room.verify_model` cho ticket DEEP vẫn được ưu tiên.
   - Giá trị rỗng trong config.yml tắt một tuyến mặc định. Báo cáo token đã tách theo model.
+
+## D-97 PROMPT_JIRA: tích hợp Jira theo dự án, một chiều (FR-161 → FR-186)
+
+- **Phiên bản API đã dùng** (đối chiếu file OpenAPI chính thức của Atlassian, tải ngày 07/12/2026, vì trang tài liệu không đọc được bằng công cụ tự động):
+  - Cloud: `swagger-v3.v3.json` (REST v3, bản `1001.0.0-SNAPSHOT`). Endpoint: `GET /rest/api/3/myself`, `GET /rest/api/3/serverInfo`,
+    `GET /rest/api/3/project/search?action=create`, `GET /rest/api/3/issue/createmeta/{key}/issuetypes[/{id}]` (bản cũ `/issue/createmeta` đã deprecated),
+    `GET /rest/api/3/search/jql` (bản `/rest/api/3/search` đang bị gỡ), `POST /rest/api/3/issue`, `POST /rest/api/3/issue/bulk` (tối đa 50),
+    `POST /rest/api/3/issueLink`, `PUT /rest/api/3/issue/{key}`, `GET /rest/api/3/issue/{key}`, `POST …/comment`, `POST …/remotelink`, `GET /rest/api/3/field`,
+    `GET /rest/api/3/project/{key}/components`. Mô tả dạng ADF.
+  - Server/Data Center: `jira_software_dc_11003_swagger.v3.json` (Jira Software DC 11.3). Cùng các endpoint dưới `/rest/api/2`, tìm kiếm bằng
+    `GET /rest/api/2/search`, danh sách project bằng `GET /rest/api/2/project`, mô tả dạng wiki markup, xác thực Bearer PAT.
+  - Liên kết *blocks*: `outwardIssue` = issue chặn, `inwardIssue` = issue bị chặn (theo mô tả "comment thêm vào issue outward" của Atlassian). **Cần PMO kiểm với Jira thật.**
+- **Token**: kho khóa của hệ điều hành qua `git credential` (Git Credential Manager → Windows Credential Manager / macOS Keychain / libsecret), cùng cơ chế
+  D-44 đã dùng cho git, không thêm thư viện. Tên mục `jira.<dự án>.devmap.invalid` (host giả, không trùng remote thật). Gọi không tương tác
+  (`GCM_INTERACTIVE=never`, `GCM_PROVIDER=generic`). Máy có `credential.helper` trống hoặc `store` (lưu chữ thường) bị từ chối lưu token.
+  Email Cloud lưu cùng token (trường username), không ghi vào `config.yml`.
+- **Thẻ suy ra từ trạng thái, không bám sự kiện**: mỗi lần room đọc thẻ, DevMap dựng lại bản nháp từ tài liệu và so với `jira.json`.
+  - "Đẩy lên Jira": `push_after: analysis` → ticket đã rời Phân tích; `approval` → PMO đã chốt; và chưa có gì trên Jira, chưa bấm Bỏ qua.
+  - "Cập nhật Jira": dấu (hash) của từng mục lúc dựng khác dấu đã lưu khi đẩy. Không hiện khi ticket đang Phân tích (SA đang viết dở).
+  - Ưu điểm: máy B (sau đồng bộ folder dữ liệu) thấy đúng thẻ, không có sự kiện nào bị lỡ.
+- **Chống trùng**: mỗi mục có một label riêng: `devmap-<mã>-T<n>` (theo SRS), thêm `devmap-<mã>-main` (issue cha), `devmap-<mã>-epic`,
+  `devmap-<mã>-G-<nhóm>` (Story theo nhóm). Trước khi tạo, DevMap kiểm `jira.json` rồi tìm theo label. `jira.json` được ghi sau mỗi issue tạo xong.
+- **PMO sửa cây**: gộp (một issue mang mọi label `T<n>` của các mục gộp, `jira.json` trỏ các `T-n` về cùng key), tách (mục mới `T-3.2`, không có dấu gốc
+  nên không bao giờ bị đề xuất comment "không còn trong phạm vi"), bỏ (ghi vào `dropped`, không đề xuất tạo lại khi cập nhật).
+  Server làm sạch lại mọi chữ từ trình duyệt (lọc bí mật, bỏ code, đường dẫn) và tự gắn lại label hệ thống, loại issue.
+- **Dấu nội dung (FR-181)**: `sent` = hash của tiêu đề + chữ trong mô tả (bỏ khoảng trắng, ký hiệu định dạng), tính trên đúng bản đã gửi; Jira
+  có thể thêm thuộc tính vào ADF nhưng chữ giữ nguyên. Chọn "Giữ bản Jira" thì DevMap lấy bản Jira làm mốc, không đề xuất lại cho tới khi plan đổi tiếp.
+- **Hàng đợi khi mất mạng**: phần đã duyệt lưu ở `jira.json.pending`; bộ hẹn giờ mỗi phút (khi `devmap serve` chạy) gửi lại. 429 chờ `Retry-After` (tối đa 3 lần, tối đa 120 giây).
+- **Ghi key về** (FR-176): `external_ref` trong task.md; cột `Jira` thêm vào bảng `T-n` của plan.md, ghi thẳng file (không tạo phiên bản plan mới, không kích hoạt
+  đồng bộ agent: đây là sổ sách của DevMap). SA viết lại cả plan thì cột mất, lần cập nhật sau ghi lại; chip trong trang tài liệu đọc từ cột này.
+- **Branch và commit (FR-177)**: branch chưa tạo ở repo nào thì mã ticket trong tên branch được thay bằng key issue cha. Commit thêm dòng cuối
+  `Refs: <key sub-task của repo>` (không có sub-task thì key issue cha), chỉ khi tích hợp đang bật.
+- **Ngưỡng Epic**: "số service" tính bằng số repo khác nhau mà các `T-n` chạm (mỗi repo coi là một service). "Nhiều nhóm tính năng" = ≥ 2 giá trị cột Nhóm.
+- **Issue cha trong chế độ Epic** là Epic: `external_ref` = key Epic, Story theo nhóm dùng loại issue của ticket.
+- **Tiêu đề AI (FR-167)**: model rẻ (`docs.migrate_model`, mặc định haiku), không công cụ, một lần cho mọi tiêu đề chưa có; kết quả giữ ở `jira.json.titles`
+  nên không gọi lại. Dấu so sánh cập nhật tính trên tiêu đề theo mẫu, nên câu chữ AI khác nhau không tạo cập nhật giả.
+- **Link PR (FR-184)**: DevMap không tạo PR, nên link là branch đã push (`https://<host>/<repo>/tree/<branch>`, GitLab `/-/tree/`), `globalId`
+  `devmap:<repo>:<branch>` để gọi lại chỉ cập nhật link cũ.
+- **Server/DC**: danh sách project là các project tài khoản thấy được (API v2 không lọc theo quyền tạo); project không tạo được issue sẽ báo lỗi ở bước metadata.
+  Epic Link / Epic Name tự dò qua `GET /rest/api/2/field` (`gh-epic-link`, `gh-epic-label`), Epic Name lấy tiêu đề Epic.
+- **Lọc nội dung (FR-172)**: bỏ khối ``` (code, kết quả truy vấn), đường dẫn máy (`C:\…`, `\máy\…`, `/home/…`, `/Users/…`…), rồi qua lớp lọc bí mật của dự án.
+- **Metadata** lưu tạm ở `~/.devmap/jira-meta/<dự án>.json` (của máy, không đồng bộ). Lưu cấu hình đang bật cần metadata của đúng project để kiểm trường bắt buộc.
+- **Không có hàm** chuyển trạng thái hay xoá trong `JiraClient` (test AC-95 quét bằng reflection và quét mọi request của bộ test). Issue `devmap-test` do PMO tự xoá.
+- Khác với CLAUDE.md (commit nhỏ theo bước, prefix `JIRA:`): theo yêu cầu của PMO ngày 17/11/2026, chưa commit cho tới khi PMO kiểm và duyệt, rồi gộp một commit.
+
+## D-98 Jira: project và ticket cha chọn theo từng ticket (bổ sung D-97)
+
+- **Vì sao**: mỗi ticket chạm repo khác nhau, thuộc project Jira khác nhau; có khi việc đã có issue cha trên Jira (Epic/Story do BA tạo).
+- **Lúc tạo ticket** (chỉ khi Jira bật): chọn **Project Jira** (danh sách project tài khoản có quyền tạo, mặc định `project_key` của cấu hình;
+  máy chưa có token thì chỉ có project mặc định) và **Mã ticket cha** tuỳ chọn (dạng `KEY-123`). Sai định dạng thì từ chối trước khi tạo ticket.
+- **Lưu ở `tasks/<mã>/jira.json`** (`project`, `parent`), không thêm trường vào task.md: đây là dữ liệu Jira của ticket, đồng bộ cùng folder dữ liệu.
+  `jira.json` chỉ có hai trường này không làm thẻ "Đẩy lên Jira" hiện sớm; menu ⋯ → Đẩy lên Jira giờ ghi `asked: true`
+  (file cũ do menu tạo, không có `project`/`parent`, vẫn tính là đã yêu cầu).
+- **Có ticket cha**: project lấy theo tiền tố của mã cha (Sub-task phải cùng project với cha), bỏ qua project đã chọn. Bản nháp chế độ `subtask`:
+  - mỗi `T-n` một Sub-task dưới issue cha, **không áp ngưỡng chia / Epic** (Sub-task không lồng được);
+  - plan.md chưa có `T-n`: chính ticket là một Sub-task (ref `ticket`, label `devmap-<mã>-ticket`).
+  - Issue cha **không bao giờ bị tạo hay sửa**: trên thẻ hiện là "issue cha có sẵn", không có dấu nội dung nên không vào thẻ Cập nhật Jira.
+  - Trước khi đẩy, DevMap đọc issue cha: không có / không đọc được → báo lỗi; là Sub-task → từ chối.
+  - `external_ref`: key Sub-task của ticket nếu có (và đổi tên branch như D-97), không thì key issue cha **nhưng không đổi tên branch**
+    (nhiều ticket chung một cha sẽ trùng branch). Commit `Refs:` dùng Sub-task của repo, rồi Sub-task của ticket, rồi issue cha.
+- **Project khác project cấu hình**: metadata tạo issue đọc mới mỗi lần đẩy/cập nhật (không ghi đè cache của project mặc định), kiểm loại issue và
+  trường bắt buộc **chỉ cho các loại issue lần đẩy này dùng**. Ánh xạ loại issue, component, giá trị mặc định dùng chung cấu hình dự án;
+  component không có trong project đích thì bỏ qua (như D-97).
+
+## D-99 Jira: mô tả task, chỉ nhãn đã cấu hình, chia task theo hàm/logic (bổ sung D-97)
+- **Mô tả task**: bảng `T-n` có thêm cột `Mô tả` (1–3 câu: hàm/logic làm gì, đầu vào, đầu ra, BR). Cột này thành mục `## Mô tả` đầu mô tả
+  Sub-task, rồi `## Thông tin` (việc, repo, file/class/hàm, ước lượng, phụ thuộc) và AC. Thẻ "Đẩy lên Jira" cho sửa mô tả mọi issue, không chỉ cha.
+  Trước đây tiêu đề cột "Mô tả" được hiểu là "Việc"; nay là cột riêng.
+- **Nhãn**: DevMap không tự gắn `devmap`, `devmap-<mã>`, `devmap-<mã>-T<n>` nữa; chỉ gắn nhãn PMO cấu hình: nhãn tuần (mặc định `Week_{w}`)
+  và nhãn rủi ro khi PMO điền (mặc định rỗng). Hệ quả: bỏ bước tìm issue theo label trước khi tạo (FR-175); chống trùng chỉ dựa vào
+  `jira.json` (lưu sau mỗi issue / mỗi lô). Nếu DevMap chết đúng giữa lúc Jira trả key và lúc lưu, Thử lại có thể tạo trùng, PMO xoá tay.
+- **Chia nhỏ**: mỗi `T-n` là một hàm (thêm/sửa) hoặc một logic (business rule, nhánh, kiểm tra hợp lệ, truy vấn), ước lượng ≤ ~0,5 ngày.
+  Prompt SA và `docs-format.md` ghi quy tắc; lint cảnh báo `T_SPLIT` (cột File/class/hàm có nhiều mục), `T_DESC` (thiếu cột Mô tả),
+  `T_ESTIMATE` (> 1 ngày).
+- **Tiền tố tiêu đề** `jira.title_prefix` (mặc định `[BE]`, `""` = không thêm): đứng trước tiêu đề mọi issue DevMap tạo, không lặp lại khi
+  PMO sửa tiêu đề; khi bật tiêu đề AI, model nhận tiêu đề không có tiền tố, DevMap gắn lại sau.
+
+## D-100 Tạm dừng / Kết thúc task commit WIP; "Kết thúc task" kèm SA rà code
+- **Tạm dừng**: sau khi SA/Dev dừng an toàn, code chưa commit của từng repo thành một commit WIP mang mã ticket trên nhánh ticket
+  (`WIP: paused by PMO`), cùng kiểm tra scope và file bí mật như mọi commit; **không push**. Đúng AC-62 của CR-04 ("có commit WIP"),
+  trước đây code để nguyên chưa commit. Repo bị từ chối commit (file bí mật, scope chưa duyệt) hoặc ticket code thẳng trên nhánh nền:
+  không commit, code vẫn trên đĩa, lý do ghi vào nhật ký; tạm dừng vẫn thực hiện. Cây code không đổi nên gate đã đạt vẫn giữ; khi PMO
+  xác nhận push, các commit WIP được push cùng.
+- **Kết thúc task** (menu ⋯, chỉ PMO, bắt buộc lý do): code chưa commit thành commit WIP (`WIP: finished by PMO`) theo đúng quy tắc
+  của tạm dừng ở trên, không push; rồi ticket chuyển Done ngay như "Đổi trạng thái" (bỏ qua gate, push), cập nhật
+  changes.md, rồi tự mở một phiên SA rà code (git_diff, đối chiếu spec.json, plan.md) và cập nhật summary.md, plan.md cho khớp code thật.
+  SA không sửa code, không push.
+
+## D-101 Chế độ "Ra ngoài" qua Telegram bot (PROMPT_TELEGRAM: FR-187 → FR-222, AC-99 → AC-113)
+Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.devmap.telegram`.
+- **Telegram Bot API (đã đọc core.telegram.org/bots/api)**: mọi phản hồi là `{ok, result}` hoặc `{ok:false, error_code, description,
+  parameters.retry_after}`; 429 chờ đúng `retry_after` rồi gửi lại (tối đa 3 lần). `getUpdates` long polling 20 giây; `offset=-1`
+  trả về update mới nhất và quên mọi update trước, offset kế tiếp = id đó + 1 (FR-197). Update chỉ được lưu 24 giờ phía Telegram.
+  `callback_data` 1–64 byte nên nút chỉ mang `r:<12 ký tự>` trỏ tới bản ghi trong DevMap. `answerCallbackQuery` luôn được gọi (text
+  ≤ 200 ký tự). `ForceReply` có `input_field_placeholder` ≤ 64 ký tự. Trả lời tin dùng `reply_parameters` (thay `reply_to_message_id`).
+  `deleteMessage`: bot xoá được tin đến trong chat riêng, chỉ trong 48 giờ. `setMyCommands`: lệnh 1–32 ký tự chữ thường. Gửi bằng
+  `parse_mode=HTML`, mọi nội dung escape `& < >`. Sửa tin không đổi nội dung ("message is not modified") bị bỏ qua.
+- **Một luồng long polling, không webhook** (DevMap chạy localhost). Chỉ nghe khi cần: `ON`, `PAIRING`, PIN đang bật, hoặc đang
+  "Lấy chat ID". Mỗi lần bắt đầu nghe lại (kể cả lúc khởi động) đều bỏ tin cũ, nên lệnh gửi trong lúc không nghe không bao giờ được thực hiện.
+- **Tương đương với máy (FR-220)**: router gọi đúng service controller gọi (`Orchestrator.transition`, `AgentService.reject/pause/
+  resume/clearFlag/skipStep`, `RoomService.send/decide/priority`, `ProposalService.pmoAnswered` + `AgentService.ask` như tab Câu hỏi,
+  `JiraPushService.push/skip`). Kênh được đánh dấu bằng `ActionSource` (ThreadLocal) trong lúc gọi: `history.md` thêm ` · source: telegram`
+  ở cuối dòng, `audit.jsonl` thêm trường `source` (FR-221). Giao diện không đọc hai chỗ này nên room không có nhãn Telegram.
+- **"Phiên bản trạng thái" của nút (§4, FR-222)** = khoá của việc chờ (`PendingItems.Item.key`): cổng chốt gồm `approval_round` +
+  version, câu hỏi gồm hash nội dung câu, cờ gồm thời điểm `since`, đề xuất gồm id. Bấm nút: phiên còn sống, chưa quá 24 giờ, việc
+  đó còn chờ; không thì "Đã thay đổi, xem lại" / "Đã được xử lý" và bỏ nút. Service vẫn tự từ chối chuyển trạng thái sai như trên máy.
+- **Tự tắt khi PMO thao tác trên máy (FR-206)**: `AwayActivityFilter` = mọi request ghi thành công dưới `/api/projects/**` (trừ
+  `sync/pull` trang tự gửi khi mở); lệnh CLI thay đổi dữ liệu gọi `POST /api/away/activity` của server đang chạy (token trong `serve.url`).
+  Xem, cuộn, đổi tab, báo focus không phải request ghi nên không tắt. Thao tác của PMO từ Telegram không đi qua HTTP nên không tắt.
+- **Khoá đồng bộ nhiều máy (FR-198)**: máy "giữ khoá" = không có dự án nào bật đồng bộ, hoặc giữ khoá mềm của ít nhất một dự án đồng
+  bộ. Máy không giữ khoá không gọi `getUpdates` (tránh hai máy giành update của cùng bot), không bật được chế độ, không gửi tin.
+  Dự án đang chỉ xem trên máy này: không có việc chờ, thao tác từ Telegram bị từ chối như request bị 423.
+- **Câu hỏi có phương án (FR-209)**: summary.md không có cấu trúc phương án, nên DevMap tách `a) … b) …` / `(1) … (2) …` trong câu
+  hỏi thành nút; `sa.md` thêm một câu yêu cầu SA viết phương án dạng này. Không tách được thì chỉ có "Trả lời khác ✏️".
+- **Gộp trong 1 phút (FR-213)**: việc mới của một ticket đợi đủ 60 giây; một việc → một tin có nút; nhiều việc → một tin liệt kê, mỗi
+  việc một nút "Mở: …" gửi riêng tin có nút của việc đó. Ngoại lệ: câu hỏi của agent và hai cổng PMO (chốt giải pháp, duyệt kết quả)
+  gửi ngay, mỗi việc một tin đủ nội dung và nút: lúc vào `wait_approval` Jira cũng hỏi "Đẩy task lên Jira?" cùng lúc, nếu gộp thì thẻ
+  chốt chỉ còn một dòng tiêu đề sau nút "Mở:" và PMO không thấy tóm tắt/rủi ro/AC. Đổi trạng thái mặc định vào bản tin (30 phút); không có gì thì không gửi.
+  Giờ yên lặng (mặc định tắt): chỉ gửi mức Ngay với `disable_notification`, bản tin để sau giờ yên lặng.
+- **Đồng bộ hai chiều Telegram ↔ máy**: (1) mỗi trang chỉ mở **một** EventSource, `away.js` nghe sự kiện `away` trên chính kết nối
+  của trang (HTTP/1.1 cho 6 kết nối mỗi host: hai SSE mỗi tab thì 3 tab là hết, mọi `fetch` treo và trang không cập nhật trạng thái
+  PMO vừa chốt trên Telegram); (2) `EventController.onTaskChanged` chạy trước mọi listener khác (`@Order(HIGHEST_PRECEDENCE)`), vì
+  listener của `AgentService` có thể khởi động Dev đồng bộ (checkout, pull) hoặc ném lỗi; (3) việc chờ đã được xử lý ở nơi khác (trên
+  máy mà chế độ chưa tắt, agent, CLI) thì ở lần quét kế tiếp tin Telegram của việc đó tự đổi thành "Đã được xử lý" và bỏ nút.
+- **Khay**: menu thêm "Ra ngoài (Telegram)…" (mở trang với popup mã) / "Tắt chế độ ra ngoài"; tooltip ghi trạng thái. Khi `ON` khay
+  không bật popup (việc đi Telegram), về `OFF` thì popup trở lại (FR-207).
+- **Giữ máy không ngủ (FR-196)**: một tiến trình con không cần quyền admin (Windows `SetThreadExecutionState` qua PowerShell,
+  macOS `caffeinate -w`, Linux `systemd-inhibit`), tự kết thúc khi DevMap tắt.
+- **Task đứng (FR-211)**: `StallWatchdog` mỗi 5 phút; "hoạt động cuối" = muộn nhất của `updated` trong task.md và tin room không phải
+  thẻ DevMap. Mỗi đợt đứng có một thẻ cảnh báo trong room (để thấy trên máy khi `OFF`). "Chạy tiếp" = `AgentService.continueWork`
+  (agent của bước hiện tại chạy lại với câu hỏi "Task đứng…").
+- **Lưu trữ**: `~/.devmap/telegram.yml` (theo máy, không đồng bộ); bot token trong kho khóa của hệ điều hành (`OsKeyStore`, tách từ
+  `JiraSecrets`, host giả `telegram-bot.devmap.invalid`); PIN chỉ lưu `pbkdf2$120000$salt$hash`; nhật ký bảo mật
+  `~/.devmap/logs/telegram-security.log` (không bao giờ có mã, PIN, token, nội dung tin).
+- **Lệch / giới hạn** (`ponytail:`): (1) đếm sai PIN, khoá 30 phút, "Duyệt khi tôi quay lại", nút và form chỉ giữ trong bộ nhớ: khởi
+  động lại DevMap thì mất (khởi động lại cũng làm mọi nút cũ hết hiệu lực vì phiên mới); (2) "AC thay đổi so với lần trước" chưa so
+  diff, tin chốt liệt kê mã AC hiện có; (3) "số test" ở tin duyệt kết quả chưa có, chỉ có AC đạt n/m theo verify.md; (4) tin chỉ chứa
+  thông tin của máy đang giữ khoá; máy khác không báo gì; (5) phím tắt Ra ngoài chỉ có tác dụng khi đang mở trang DevMap.
+- **Trùng mã**: phần Jira chưa commit (TEST_PLAN mục Jira) đang dùng "FR-187, FR-188" cho chọn project/ticket cha khi tạo ticket;
+  PROMPT_TELEGRAM cũng bắt đầu từ FR-187. PMO cần đánh lại số một trong hai khi cập nhật SRS.

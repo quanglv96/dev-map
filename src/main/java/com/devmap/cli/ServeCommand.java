@@ -4,6 +4,7 @@ import com.devmap.DevMapApplication;
 import com.devmap.agent.AgentService;
 import com.devmap.graph.GraphService;
 import com.devmap.sync.SyncService;
+import com.devmap.telegram.TelegramService;
 import com.devmap.tray.BrowserOpener;
 import com.devmap.tray.StartupShortcut;
 import com.devmap.tray.TrayService;
@@ -102,6 +103,7 @@ class ServeCommand implements Callable<Integer> {
         StandardCharsets.UTF_8);
     Runtime.getRuntime().addShutdownHook(new Thread(() -> urlFile.toFile().delete()));
     ctx.getBean(SyncService.class).start(); // FR-48: pull, lock, auto-commit in the background; the UI is already up
+    ctx.getBean(TelegramService.class).start(); // away mode over Telegram: idle until configured and switched on
     TrayService tray = ctx.getBean(TrayService.class);
     boolean hasTray = !noTray && tray.start(() -> System.exit(0));
     boolean stopsWithTabs = !keepRunning && !hasTray; // D-61: with an icon DevMap must still notify after the browser is closed
@@ -177,6 +179,25 @@ class ServeCommand implements Callable<Integer> {
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       return false;
+    }
+  }
+
+  /** POST to the DevMap running on this machine, if any (token from serve.url); silent when none runs. */
+  static void tellRunning(String path) {
+    Path urlFile = home().resolve("serve.url");
+    try {
+      if (!Files.exists(urlFile)) {
+        return;
+      }
+      URI link = URI.create(Files.readAllLines(urlFile, StandardCharsets.UTF_8).get(0).trim());
+      String token = link.getQuery().substring("token=".length());
+      HttpRequest request = HttpRequest.newBuilder(link.resolve(path)).header(TokenFilter.HEADER, token)
+          .timeout(Duration.ofSeconds(3)).POST(HttpRequest.BodyPublishers.noBody()).build();
+      HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.discarding());
+    } catch (IOException | RuntimeException e) {
+      // no server running, or it is stopping: nothing to tell
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
     }
   }
 

@@ -881,7 +881,7 @@ class RoomFlowTest {
     git.run(repo, "worktree", "remove", side.toString());
   }
 
-  /** AC-62: pause while implementing keeps the code uncommitted; resume pulls the base branch and Dev goes on from that code. */
+  /** AC-62: pause while implementing commits the code as WIP on the ticket branch (not pushed); resume pulls the base branch. */
   @Test
   void pauseWhileImplementingKeepsWipAndResumePullsBase() throws Exception {
     String id = implementing("R-62");
@@ -890,7 +890,10 @@ class RoomFlowTest {
     assertThat(p.status()).isEqualTo(TaskStatus.PAUSED);
     assertThat(p.previousStatus()).isEqualTo(TaskStatus.IMPLEMENT);
     Path repo = repos.resolve("order-service");
-    assertThat(git.uncommitted(repo)).containsExactly(CODE + "Half.java"); // never committed, never pushed
+    String branch = tasks.detail("shop", id).task().branch();
+    assertThat(git.uncommitted(repo)).isEmpty(); // committed as WIP, never pushed
+    assertThat(git.run(repo, "log", "-1", "--format=%s", branch).output()).contains("WIP", id);
+    assertThat(git.run(repo, "show", "--name-only", "--format=", branch).output()).contains(CODE + "Half.java");
     assertThat(dev.view("shop", id).repos().get(0).pushedHead()).isNull();
     String head = git.head(repo);
 
@@ -898,15 +901,37 @@ class RoomFlowTest {
     fake.scripts.add(c -> {
       assertThat(c.prompt()).contains("PMO cho tiếp tục sau khi tạm dừng", "Pull nhánh nền");
       String log = git.run(repo, "log", "--format=%s").output();
-      assertThat(log).contains("base moved BASE62.md").doesNotContain("WIP"); // the new base came in, a fast-forward
+      assertThat(log).contains("base moved BASE62.md", "WIP"); // the new base came in, the WIP commit stays on the branch
       assertThat(git.run(repo, "merge-base", "--is-ancestor", head, "HEAD").code()).isZero();
-      assertThat(git.uncommitted(repo)).containsExactly(CODE + "Half.java"); // the code rode along the pull
+      assertThat(Files.exists(repo.resolve(CODE + "Half.java"))).isTrue();
       return "Đã làm tiếp";
     });
     Task r = agents.resume("shop", id);
     assertThat(r.status()).isEqualTo(TaskStatus.IMPLEMENT);
     assertThat(fake.calls).hasSize(1);
     assertThat(history(id)).contains("implement → paused", "paused → implement", "pull nhánh nền");
+  }
+
+  /** PMO "Kết thúc task": Done with a reason, then SA reviews the code and updates the documents. */
+  @Test
+  void finishMakesDoneThenSaReviewsCodeAndDocs() throws Exception {
+    String id = implementing("R-FIN");
+    devWrote(id, Map.of(CODE + "Fin.java", "package com.shop.order.service;\n\nclass Fin {\n}\n"), false);
+    assertThatThrownBy(() -> agents.finish("shop", id, " ")).hasMessageContaining("lý do");
+    fake.scripts.add(c -> {
+      assertThat(c.prompt()).contains("PMO đã kết thúc ticket", "git_diff", "Không sửa code", "summary.md");
+      assertThat(status(id)).isEqualTo(TaskStatus.DONE);
+      return "Đã rà code, cập nhật summary.md";
+    });
+    Task t = agents.finish("shop", id, "đã push tay");
+    assertThat(t.status()).isEqualTo(TaskStatus.DONE);
+    Path repo = repos.resolve("order-service");
+    assertThat(git.uncommitted(repo)).isEmpty(); // committed as WIP, never pushed
+    assertThat(git.run(repo, "log", "-1", "--format=%s", t.branch()).output()).contains("WIP: finished by PMO", id);
+    assertThat(dev.view("shop", id).repos().get(0).pushedHead()).isNull();
+    assertThat(fake.calls).hasSize(1);
+    assertThat(agents.chat("shop", id).messages()).last().satisfies(m -> assertThat(m.from()).isEqualTo("SA"));
+    assertThat(history(id)).contains("→ done", "đã push tay");
   }
 
   /** AC-63: cancel then restore keeps documents, branch and WIP; the ticket comes back in ANALYSIS and SA picks it up. */
