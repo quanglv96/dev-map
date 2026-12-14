@@ -907,3 +907,22 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
   thông tin của máy đang giữ khoá; máy khác không báo gì; (5) phím tắt Ra ngoài chỉ có tác dụng khi đang mở trang DevMap.
 - **Trùng mã**: phần Jira chưa commit (TEST_PLAN mục Jira) đang dùng "FR-187, FR-188" cho chọn project/ticket cha khi tạo ticket;
   PROMPT_TELEGRAM cũng bắt đầu từ FR-187. PMO cần đánh lại số một trong hai khi cập nhật SRS.
+
+## D-102 Ticket Done mở lại sau khi branch đã merge: code bổ sung trên branch mới
+
+- Khi PMO "Bổ sung logic" / "Báo bug" một ticket Done, lần `start` kế tiếp (Dev bắt đầu làm) fetch từng repo và kiểm commit đã push
+  (`pushedHead`) có nằm trong nhánh nền (`origin/<base>`) chưa. Có ít nhất một repo đã merge → cả ticket đổi sang branch mới
+  `<branch>-r<n>` (n = số lần mở lại, tăng tiếp nếu tên đã có; bỏ hậu tố `-rN` cũ trước khi thêm). Một tên branch chung cho mọi repo
+  (mặc định 3 ở CLAUDE.md): repo đã merge tạo branch mới từ nhánh nền, repo chưa merge tạo từ đầu branch cũ để giữ commit chưa merge.
+  Chưa merge ở đâu cả → làm tiếp trên branch cũ như trước. Lịch sử ticket ghi lý do đổi branch.
+- `pushedHead` của repo ở branch mới đặt lại rỗng (chưa push gì), nên lần `start` sau không đổi branch lần nữa.
+- **Giới hạn** (`ponytail:`): chỉ nhận ra merge commit / fast-forward / rebase giữ nguyên commit; squash merge không làm commit đã push
+  thành tổ tiên của nhánh nền nên không phát hiện, ticket làm tiếp trên branch cũ. Thêm kiểm tra cây (`git merge-tree`) khi cần.
+
+## D-103 Phòng ticket: Jira thành tab ở cột phải, thẻ chốt giải pháp gọn + modal
+- Thẻ Jira (đẩy / cập nhật / chờ gửi / đã đẩy) và dòng "Jira nên là" chuyển từ cột giữa sang tab **Jira** cạnh tab **Thông tin**
+  ở cột phải, cột giữ nguyên chiều rộng. Thẻ Jira đang chờ PMO thì tab có dấu ●.
+- Khác SRS 10.1 (5): thẻ "Chờ bạn chốt giải pháp" không còn hiện dòng tóm tắt; chỉ còn tiêu đề và 3 nút **Chốt / Không chốt / Xem chi tiết**.
+  "Xem chi tiết" mở modal: mức rủi ro, service, mục Tóm tắt của `analysis.md` (không có thì cả file), link plan/AC, và cùng 2 nút quyết định.
+  Phím A / R giữ nguyên.
+- Các thẻ trên phòng chat nằm chung một vùng tự cuộn, cao tối đa 32vh; cột giữa không cuộn nữa, phần chat luôn lấp phần còn lại của màn hình.

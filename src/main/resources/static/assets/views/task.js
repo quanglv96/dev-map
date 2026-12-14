@@ -346,21 +346,37 @@ async function readDoc(project, id, name) {
   }
 }
 
-/** Lines under a "## <title>" heading of a Markdown document, up to the next heading. */
-function section(md, title) {
+/** Raw lines under a "## <title>" heading of a Markdown document, up to the next heading. */
+function rawSection(md, title) {
   const lines = md.split("\n");
   const start = lines.findIndex((l) => /^#{1,6}\s/.test(l) && l.toLowerCase().includes(title.toLowerCase()));
   if (start < 0) {
     return null;
   }
   const end = lines.findIndex((l, i) => i > start && /^#{1,6}\s/.test(l));
-  return lines.slice(start + 1, end < 0 ? undefined : end).map((l) => l.trim()).filter(Boolean);
+  return lines.slice(start + 1, end < 0 ? undefined : end);
 }
 
-/** First sentence-like line of the analysis: the 3-line summary of the approval card (10.1 (5)). */
-function summaryLine(md) {
-  const lines = section(md, "tóm tắt") ?? section(md, "summary") ?? md.split("\n").map((l) => l.trim());
-  return lines.find((l) => l && !/^(#|\||-{3}|>)/.test(l))?.replace(/^[-*]\s+/, "") ?? "";
+/** Non-empty trimmed lines of a section. */
+const section = (md, title) => rawSection(md, title)?.map((l) => l.trim()).filter(Boolean) ?? null;
+
+/** Modal "Xem chi tiết" of the approval card: the main points SA proposes, with the decision buttons. */
+function proposalDialog(project, task, analysis, decide) {
+  const id = task.id;
+  const main = rawSection(analysis, "tóm tắt") ?? rawSection(analysis, "summary");
+  const close = () => dialog.close();
+  const dialog = el("dialog", { class: "proposal-dialog", "aria-label": t("card.proposal") },
+    el("div", { class: "row" }, el("h3", { class: "grow" }, `${t("card.proposal")} · ${id}`),
+      el("button", { type: "button", class: "link", "aria-label": t("away.close"), onclick: close }, "✕")),
+    el("p", {}, t("card.riskRepos", { risk: t(`risk.${task.riskLevel}`), n: task.repos.length, repos: task.repos.join(", ") || "–" })),
+    el("div", { class: "proposal-body" }, markdown(main ? main.join("\n") : analysis || "–")),
+    el("div", { class: "row" }, link(`▸ ${t("card.viewPlan")}`, openDoc(project, id, "plan.md")), link(`▸ ${t("card.viewAc")}`, openDoc(project, id, "analysis.md"))),
+    el("div", { class: "row decide" },
+      el("button", { type: "button", class: "primary", onclick: () => { close(); decide.approve(); } }, t("act.ready")),
+      el("button", { type: "button", class: "secondary", onclick: () => { close(); decide.reject(); } }, t("act.analysis.wait_approval"))));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 /** FR-124: "Không chốt / Không đồng ý" opens a required feedback box inside the card. */
@@ -434,12 +450,14 @@ async function decisionCard(project, detail, dev, docs, error) {
   if (task.status === "wait_approval") {
     const v = detail.reapproval;
     const compare = el("div");
-    return el("section", { class: "card decision wait", "aria-label": t("card.approveTitle") },
-      el("h3", {}, t("card.approveTitle"), " · ", t("card.round", { n: (task.approvalRound ?? 0) + 1 }), v ? ` (v${v})` : ""),
-      el("p", {}, t("card.riskRepos", { risk: t(`risk.${task.riskLevel}`), n: task.repos.length, repos: task.repos.join(", ") || "–" })),
-      summaryLine(docs.analysis) ? el("p", {}, el("strong", {}, t("card.summary")), " ", summaryLine(docs.analysis)) : null,
-      el("div", { class: "row" }, link(`▸ ${t("card.viewPlan")}`, openDoc(project, id, "plan.md")), link(`▸ ${t("card.viewAc")}`, openDoc(project, id, "analysis.md")),
-        v > 1 ? link(`▸ ${t("card.compare", { n: v - 1 })}`, async () => {
+    // compact: title + Chốt / Không chốt / Xem chi tiết; the proposal itself opens in a modal, so the chat keeps its height
+    return el("section", { class: "card decision wait compact", "aria-label": t("card.approveTitle") },
+      el("div", { class: "row wrap" },
+        el("strong", { class: "grow" }, t("card.approveTitle"), " · ", t("card.round", { n: (task.approvalRound ?? 0) + 1 }), v ? ` (v${v})` : ""),
+        el("button", { type: "button", class: "primary", "aria-keyshortcuts": "A", onclick: pinned.approve }, t("act.ready")),
+        el("button", { type: "button", class: "secondary", "aria-keyshortcuts": "R", onclick: pinned.reject }, t("act.analysis.wait_approval")),
+        el("button", { type: "button", class: "secondary", onclick: () => proposalDialog(project, task, docs.analysis, pinned) }, t("card.details")),
+        v > 1 ? link(t("card.compare", { n: v - 1 }), async () => {
           if (compare.childElementCount) {
             compare.replaceChildren();
             return;
@@ -447,7 +465,7 @@ async function decisionCard(project, detail, dev, docs, error) {
           const d = await api(`${base(project, id)}/doc/diff?name=plan.md&from=${v - 1}&to=${v}`);
           compare.replaceChildren(diffView(d.diff || "(=)"));
         }) : null),
-      compare, buttons(t("act.ready"), t("act.analysis.wait_approval")), slot);
+      compare, slot);
   }
   const ac = acProgress(docs.analysis, docs.verify);
   const outside = section(docs.verify, "thay đổi ngoài ac")?.[0] ?? "–";
@@ -692,12 +710,10 @@ function stepBar(detail, activity) {
 }
 
 /** Right column (FR-116, 10.2): what the ticket touches and costs; decisions live in the room, not here. */
-function renderRight(right, project, detail, dev, repoNames, totals, ac, openCode) {
+function renderRight(right, project, detail, dev, repoNames, totals, ac, openCode, jira) {
   const task = detail.task;
   const error = el("div");
-  fill(right,
-    el("h3", {}, t("info")),
-    el("dl", {},
+  const info = el("dl", {},
       el("dt", {}, t("repos")), el("dd", {}, renderRepoPicker(project, detail, repoNames, error)
         ?? (task.repos.length ? task.repos.join(", ") : "–")),
       el("dt", {}, t("branch")), el("dd", {}, renderBranch(project, task, dev, error)),
@@ -707,10 +723,28 @@ function renderRight(right, project, detail, dev, repoNames, totals, ac, openCod
       el("dt", {}, t("versionHistory")), el("dd", {}, t("versionLine", { v: task.version, a: task.approvalRound ?? 0, r: task.reopened })),
       detail.queuePosition ? [el("dt", {}, t("queuePos")), el("dd", {}, String(detail.queuePosition))] : null,
       dev.repos.length ? [el("dt", {}, t("gateRow")), el("dd", {}, gateSummary(dev, openCode))] : null,
-      flagList(task).length ? [el("dt", {}, t("flags")), el("dd", {}, flagList(task))] : null,
-      statusHint(jiraConfig, task)),
-    error);
+      flagList(task).length ? [el("dt", {}, t("flags")), el("dd", {}, flagList(task))] : null);
+  if (!jira) {
+    fill(right, el("h3", {}, t("info")), info, error);
+    return null;
+  }
+  // Jira lives in its own tab next to "Thông tin"; the tab gets a dot while a Jira card waits for the PMO
+  const panes = { info: [info, error], jira: [el("dl", {}, statusHint(jiraConfig, task)), jira] };
+  const body = el("div");
+  const tabs = el("div", { class: "tabs" }, ["info", "jira"].map((name) => el("button", {
+    type: "button", class: "tab", "data-tab": name, onclick: () => show(name)
+  }, name === "info" ? t("info") : "Jira")));
+  const show = (name) => {
+    rightTab = name;
+    tabs.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+    fill(body, panes[name]);
+  };
+  fill(right, tabs, body);
+  show(rightTab);
+  return (state) => tabs.querySelector("[data-tab=jira]").classList.toggle("attn", ["push", "update", "pending"].includes(state));
 }
+
+let rightTab = "info"; // tab of the right column, kept across refreshes
 
 let pinned = null; // the decision card on screen: A / R shortcuts (10.9)
 let jiraConfig = null; // the project's jira: section (PROMPT_JIRA); null or off = no Jira anywhere in the room
@@ -783,7 +817,12 @@ export async function renderTask(mid, right, project, id, state) {
     decision.prepend(el("p", { class: "note" }, t("away.reminded"))); // §3.9 "Duyệt khi tôi quay lại" from Telegram
   }
   jiraConfig = info.config.jira;
-  const jira = jiraCard(jiraConfig, project, detail, error);
+  let jiraState = null;
+  let flagJira = () => {};
+  const jira = jiraCard(jiraConfig, project, detail, error, (s) => {
+    jiraState = s;
+    flagJira(s);
+  });
   const scope = await scopeCard(project, id, dev, error);
   const shownFlash = flash?.id === id ? el("p", { class: "card note" }, flash.text) : null;
   flash = null;
@@ -792,7 +831,9 @@ export async function renderTask(mid, right, project, id, state) {
   }
   const actions = actionBar(project, detail, dev, boxes, error);
   const actionSlot = el("div", { class: "action-slot" });
-  renderRight(right, project, detail, dev, info.config.repos.map((r) => r.name), totals, acProgress(analysis, verify), () => show("code"));
+  flagJira = renderRight(right, project, detail, dev, info.config.repos.map((r) => r.name), totals, acProgress(analysis, verify),
+    () => show("code"), jira) ?? flagJira;
+  flagJira(jiraState);
   // the tab is filled off the page and swapped in whole: an emptied column would drop the scroll position to the top
   try {
     await show(tab);
@@ -805,9 +846,11 @@ export async function renderTask(mid, right, project, id, state) {
   const oldBody = mid.dataset.task === id ? mid.querySelector(":scope > .tab-body") : null;
   const bodyTop = oldBody ? oldBody.scrollTop : 0;
   // FR-123: unhandled decision and blocking cards first, then what the agents are doing, then the timeline
+  // the cards share one capped, self-scrolling area: however many there are, the chat below keeps its height
   fill(mid, roomHead(project, detail, dev, activity, boxes, error), stepBar(detail, activity),
-    shownFlash, blockCard(project, detail, questions, activity, error), decision, jira, scope, feedbackCard(project, detail.task, error),
-    error, boxes.form, boxes.review, renderHandoff(project, detail.task), conflicts, notice, tabs, body, actionSlot);
+    el("div", { class: "room-cards" }, shownFlash, blockCard(project, detail, questions, activity, error), decision, scope,
+      feedbackCard(project, detail.task, error), error, boxes.form, boxes.review, renderHandoff(project, detail.task), conflicts, notice),
+    tabs, body, actionSlot);
   body.scrollTop = bodyTop; // the tab scrolls on its own now: a refresh keeps where the PMO was reading
   if (mid.dataset.task !== id) {
     mid.dataset.task = id;

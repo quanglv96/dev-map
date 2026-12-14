@@ -1,5 +1,5 @@
 import { applyI18n, mountLangSwitch, t } from "./i18n.js";
-import { api, el, fill, setFavicon, showError } from "./lib.js";
+import { api, el, fill, setFavicon, settingsNav, showError } from "./lib.js";
 import { renderCloneForm, syncPill } from "./sync.js";
 import { renderTraySettings } from "./tray.js";
 import { mountAway } from "./away.js";
@@ -7,6 +7,7 @@ import { renderTelegramSettings } from "./telegram.js";
 
 applyI18n();
 mountLangSwitch(document.getElementById("lang"));
+document.getElementById("settings-nav").replaceWith(settingsNav(document.getElementById("settings-body")));
 setFavicon("#2563eb");
 
 const list = document.getElementById("projects");

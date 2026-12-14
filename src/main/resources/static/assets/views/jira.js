@@ -52,14 +52,17 @@ export function menuItem(cfg, project, task, error) {
 const edits = new Map(); // project/id → the tree as the PMO is editing it, kept across refreshes of the room
 const KIND = { EPIC: "Epic", PARENT: "", STORY: "", SUBTASK: "", EXISTING: "" };
 
-/** Slot for the Jira card, filled once the card is read (the room never waits for it: AI titles may take a while). */
-export function jiraCard(cfg, project, detail, error) {
+/** Slot for the Jira card, filled once the card is read (the room never waits for it: AI titles may take a while).
+ *  onState(state): told the card's state, so the Jira tab can flag a card that waits for the PMO. */
+export function jiraCard(cfg, project, detail, error, onState = () => {}) {
   if (!cfg?.enabled) {
     return null;
   }
   const slot = el("div");
-  api(taskBase(project, detail.task.id)).then((card) => fill(slot, render(cfg, project, detail.task, card, slot, error)))
-    .catch((err) => showError(slot, err));
+  api(taskBase(project, detail.task.id)).then((card) => {
+    fill(slot, render(cfg, project, detail.task, card, slot, error) ?? el("p", { class: "muted small" }, t("jira.none")));
+    onState(card.state);
+  }).catch((err) => showError(slot, err));
   return slot;
 }
 

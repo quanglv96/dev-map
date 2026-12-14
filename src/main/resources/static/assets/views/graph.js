@@ -4,26 +4,27 @@ import cytoscape from "../../vendor/cytoscape.esm.min.js";
 import { t } from "../i18n.js";
 import { api, el, fill, showError } from "../lib.js";
 
-const COLORS = { service: "#2563eb", api: "#0891b2", class: "#7c3aed", function: "#64748b", table: "#b45309", topic: "#15803d" };
+// Dark theme: bright fills and light labels on the #161B22 canvas
+const COLORS = { service: "#3B82F6", api: "#38BDF8", class: "#A78BFA", function: "#8B949E", table: "#FBBF24", topic: "#34D399" };
 const SHAPES = { service: "round-rectangle", api: "tag", class: "rectangle", function: "ellipse", table: "barrel", topic: "diamond" };
 const STYLE = [
   { selector: "node", style: {
-    label: "data(short)", "font-size": 10, "text-valign": "bottom", "text-margin-y": 4, color: "#1f2937",
-    "background-color": (n) => COLORS[n.data("kind")] ?? "#999", shape: (n) => SHAPES[n.data("kind")] ?? "ellipse",
+    label: "data(short)", "font-size": 10, "text-valign": "bottom", "text-margin-y": 4, color: "#E6EDF3",
+    "background-color": (n) => COLORS[n.data("kind")] ?? "#6E7681", shape: (n) => SHAPES[n.data("kind")] ?? "ellipse",
     width: (n) => n.data("kind") === "service" ? 46 : 22, height: (n) => n.data("kind") === "service" ? 30 : 22,
     "text-wrap": "ellipsis", "text-max-width": 140, "min-zoomed-font-size": 7 } },
-  { selector: "node:selected", style: { "border-width": 3, "border-color": "#111827" } },
-  { selector: "node.ticket", style: { "border-width": 4, "border-color": "#f59e0b" } },
-  { selector: "node.radius", style: { "background-color": "#dc2626" } },
-  { selector: "node.seed", style: { "border-width": 4, "border-color": "#dc2626", "background-color": "#7f1d1d" } },
+  { selector: "node:selected", style: { "border-width": 3, "border-color": "#F0F6FC" } },
+  { selector: "node.ticket", style: { "border-width": 4, "border-color": "#FBBF24" } },
+  { selector: "node.radius", style: { "background-color": "#F87171" } },
+  { selector: "node.seed", style: { "border-width": 4, "border-color": "#F87171", "background-color": "#7F1D1D" } },
   { selector: "edge", style: {
     width: 1.5, "curve-style": "bezier", "target-arrow-shape": "triangle", "arrow-scale": 0.8,
-    "line-color": "#94a3b8", "target-arrow-color": "#94a3b8", label: "data(type)", "font-size": 8, color: "#64748b",
+    "line-color": "#4B5563", "target-arrow-color": "#4B5563", label: "data(type)", "font-size": 8, color: "#8B949E",
     "text-rotation": "autorotate", "min-zoomed-font-size": 9 } },
   { selector: "edge.medium", style: { "line-style": "dashed" } },
   { selector: "edge.low", style: { "line-style": "dotted" } },
-  { selector: "edge.manual", style: { "line-color": "#f59e0b", "target-arrow-color": "#f59e0b" } },
-  { selector: "edge.contains", style: { "line-color": "#e5e7eb", "target-arrow-color": "#e5e7eb", label: "" } },
+  { selector: "edge.manual", style: { "line-color": "#FBBF24", "target-arrow-color": "#FBBF24" } },
+  { selector: "edge.contains", style: { "line-color": "#2A313C", "target-arrow-color": "#2A313C", label: "" } },
   { selector: ".faded", style: { opacity: 0.12 } }
 ];
 

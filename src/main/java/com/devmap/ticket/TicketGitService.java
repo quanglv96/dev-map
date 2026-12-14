@@ -15,8 +15,11 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import org.springframework.context.ApplicationEventPublisher;
@@ -90,15 +93,50 @@ public class TicketGitService {
       throw new IllegalArgumentException("Branch " + t.branch() + " là branch được bảo vệ, không làm trên đó được");
     }
     Project p = tasks.project(project);
+    Map<String, String> fetchErrors = new HashMap<>();
+    Set<String> merged = new HashSet<>();
+    if (t.reopened() > 0 && !dev.direct()) {
+      for (String name : t.repos()) {
+        Path main = repoConfig(p, name).dir();
+        fetchErrors.put(name, git.fetch(main));
+        RepoWork w = dev.repo(name);
+        String base = git.resolveBranch(main, repoConfig(p, name).baseBranch());
+        // ponytail: ancestor check misses squash merges (D-102); compare trees with git merge-tree if teams squash
+        if (w != null && w.branch().equals(t.branch()) && w.pushedHead() != null && base != null
+            && git.run(main, "merge-base", "--is-ancestor", w.pushedHead(), base).ok()) {
+          merged.add(name);
+        }
+      }
+      if (!merged.isEmpty()) { // reopened after its branch was merged: the extra code goes on a fresh branch
+        String old = t.branch();
+        String stem = old.replaceFirst("-r\\d+$", "");
+        int n = t.reopened();
+        while (branchUsed(p, t.repos(), stem + "-r" + n)) {
+          n++;
+        }
+        t = t.withBranch(stem + "-r" + n, now());
+        repo.writeTask(s.folder(), t, repo.readTaskBody(s.folder()));
+        tasks.history(s, actor, null, null, "Branch " + old + " đã merge vào nhánh nền ở " + new java.util.TreeSet<>(merged)
+            + ", code bổ sung làm trên branch mới " + t.branch());
+      }
+    }
     for (String name : t.repos()) {
       RepoConfig rc = repoConfig(p, name);
       Path main = rc.dir();
-      String fetchError = git.fetch(main);
+      String fetchError = fetchErrors.containsKey(name) ? fetchErrors.get(name) : git.fetch(main);
       String base = git.resolveBranch(main, rc.baseBranch());
       if (base == null) {
         throw new IllegalStateException(name + ": không có nhánh nền " + rc.baseBranch());
       }
       RepoWork w = dev.repo(name);
+      // new branch: from the base where the old one was merged, else from the old one so its unmerged commits stay
+      String from = base;
+      String prev = w == null ? null : w.branch();
+      if (w != null && !dev.direct() && !prev.equals(t.branch())) {
+        from = merged.contains(name) || !git.branchExists(main, prev) ? base : git.tip(main, prev);
+        // nothing pushed from the new branch yet
+        w = new RepoWork(name, w.worktree(), t.branch(), w.baseBranch(), w.baseCommit(), null, null, w.pulledAt());
+      }
       String current = git.currentBranch(main);
       // direct: no checkout, code on the branch the repo is on (the one this ticket started on, once started)
       String target = !dev.direct() ? t.branch() : w != null ? w.branch() : current;
@@ -107,14 +145,15 @@ public class TicketGitService {
       }
       String moved = dropOldWorktree(id, name, main, w);
       // code is committed once, when the PMO confirms: this ticket's uncommitted code rides along the pull in a stash
-      String kept = w != null && target.equals(current) && !git.uncommitted(main).isEmpty()
+      boolean ours = target.equals(current) || current != null && current.equals(prev);
+      String kept = w != null && ours && !git.uncommitted(main).isEmpty()
           ? git.stash(main, "devmap " + id + " " + name + ": code chưa commit") : null;
       try {
         if (!dev.direct()) { // from the main branch: check it out and pull it first, then (create and) switch to the ticket branch
           checkoutInRepo(project, id, name, main, rc.baseBranch(), base);
           git.fastForward(main, base);
         }
-        checkoutInRepo(project, id, name, main, target, base);
+        checkoutInRepo(project, id, name, main, target, from);
         if (kept == null && !git.uncommitted(main).isEmpty()) { // code parked while another ticket had the repo, just put back
           kept = git.stash(main, "devmap " + id + " " + name + ": code chưa commit");
         }
@@ -158,6 +197,10 @@ public class TicketGitService {
    * FR-108 depends_on / file_overlap (AC-59): a READY ticket does not enter IMPLEMENT while a ticket it depends on is not Done, or
    * while it touches the same files as an open ticket in implement/verify/wait_confirm until the PMO chose which goes first.
    */
+  private boolean branchUsed(Project p, List<String> repos, String branch) {
+    return repos.stream().anyMatch(r -> git.branchExists(repoConfig(p, r).dir(), branch));
+  }
+
   private void requireFreeToStart(String project, Stored s) {
     Task t = s.task();
     if (!t.flags().dependsOn().isEmpty()) {

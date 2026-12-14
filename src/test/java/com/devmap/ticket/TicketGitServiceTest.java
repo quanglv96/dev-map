@@ -382,6 +382,41 @@ class TicketGitServiceTest {
     assertThat(git.run(tmp.resolve("origin/payment-service.git"), "rev-parse", "refs/heads/main").output()).isEqualTo(pushed);
   }
 
+  /** Done ticket reopened for extra logic: the old branch stays while unmerged, a merged one gives way to a fresh branch. */
+  @Test
+  void reopenAfterMergeCodesOnANewBranch() throws Exception {
+    String id = readyTicket();
+    tasks.setRepos("shop", id, List.of("order-service"), Actor.PMO);
+    Path order = repos.resolve("order-service");
+    dev.start("shop", id, Actor.DEV);
+    Files.writeString(order.resolve("CHANGELOG.md"), "refund\n");
+    dev.gate("shop", id, Actor.DEV);
+    tasks.transition("shop", id, "verify", Actor.DEV);
+    tasks.transition("shop", id, "wait_confirm", Actor.SA);
+    dev.confirmPush("shop", id, Actor.PMO);
+    String old = "feature/NYX-7-hoan-tien";
+    Runnable again = () -> {
+      tasks.reopen("shop", id, "logic", "Thêm lý do hoàn tiền", Actor.PMO);
+      tasks.transition("shop", id, "wait_approval", Actor.SA);
+      tasks.transition("shop", id, "implement", Actor.PMO);
+      dev.start("shop", id, Actor.DEV);
+    };
+
+    // not merged yet: the extra code goes on the same branch
+    again.run();
+    assertThat(tasks.detail("shop", id).task().branch()).isEqualTo(old);
+    assertThat(git.currentBranch(order)).isEqualTo(old);
+    tasks.forceStatus("shop", id, "done", "test", Actor.PMO);
+
+    // the team merged it into test: a new branch from the base, which already holds the merged code
+    git.run(order, "push", "-q", "origin", old + ":test");
+    again.run();
+    assertThat(tasks.detail("shop", id).task().branch()).isEqualTo(old + "-r2");
+    assertThat(git.currentBranch(order)).isEqualTo(old + "-r2");
+    assertThat(order.resolve("CHANGELOG.md")).hasContent("refund\n");
+    assertThat(tasks.readDoc("shop", id, "history.md").content()).contains("đã merge vào nhánh nền");
+  }
+
   /** The repo's history was rewritten after start: the recorded base commit is gone, the view falls back to the base branch. */
   @Test
   void baseCommitGoneAfterHistoryRewrite() throws Exception {

@@ -99,6 +99,18 @@ export function setFavicon(color, dot) {
   link.href = "data:image/svg+xml," + encodeURIComponent(svg);
 }
 
+/**
+ * Settings page: left nav built from body's .settings-block (group, title in .settings-heading) and their sections (direct or in a .grid2)
+ * (link text: data-title, else the first heading). A click scrolls to the section; nothing touches location.hash (the router's).
+ */
+export function settingsNav(body) {
+  const title = (s) => s.dataset.title || s.querySelector("h2, h3, legend")?.textContent || "";
+  return el("nav", { class: "settings-nav" }, [...body.querySelectorAll(".settings-block")].map((b) => [
+    el("div", { class: "settings-group" }, b.querySelector(".settings-heading")?.textContent ?? ""),
+    [...b.querySelectorAll(":scope > section, :scope > .grid2 > section")].map((s) => el("button", { type: "button", class: "settings-link",
+      onclick: () => s.scrollIntoView({ behavior: "smooth", block: "start" }) }, title(s)))]));
+}
+
 export function showError(target, err) {
   target.replaceChildren(err ? el("p", { class: "error" }, err.message || String(err)) : "");
 }

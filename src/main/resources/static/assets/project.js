@@ -146,6 +146,7 @@ async function refreshActivity(before) {
   activity = after;
   setTabState();
   renderList();
+  renderLive();
   renderUsage().catch(() => { /* the box just keeps its last numbers */ });
   await renderQueue();
 }
@@ -266,6 +267,28 @@ function renderList() {
   }));
 }
 
+const liveNav = document.getElementById("live-nav");
+
+/** Strip under the top bar: one pill per ticket an agent works on now, click jumps to it; pause button while the queue runs. */
+function renderLive() {
+  const ids = Object.keys(activity.working ?? {});
+  liveNav.hidden = ids.length === 0 && !activity.queueRunning;
+  const at = route().id;
+  fill(liveNav,
+    el("span", { class: "live-title" }, el("span", { class: "pulse" }), t("liveNav")),
+    ids.map((id) => {
+      const x = tasks.find((y) => y.id === id);
+      const w = x ? workState(x, activity) : null;
+      return el("a", { class: `live-pill${id === at ? " active" : ""}`, href: `#task=${encodeURIComponent(id)}`, title: x?.title ?? id },
+        el("span", { class: "pulse" }), el("strong", {}, id),
+        x ? el("span", { class: "ellipsis live-name" }, x.title) : null,
+        w ? el("small", { class: "muted" }, t(w.key, { n: w.n })) : null);
+    }),
+    el("span", { class: "spacer" }),
+    activity.queueRunning ? el("button", { type: "button", class: "secondary small", onclick: () => setQueueRun(false) },
+      `⏸ ${t("implementPause")}`) : null);
+}
+
 /** 10.9: J / K next / previous task, G then N the oldest "Cần bạn", A / R the pinned decision, / search. */
 let lastKey = "";
 document.addEventListener("keydown", (e) => {
@@ -302,6 +325,7 @@ async function setQueueRun(on) {
   try {
     activity = await api(`${api$}/queue/run`, { method: "POST", body: { on } });
     await renderQueue();
+    renderLive();
     const r = route();
     if (r.view === "task" && !document.querySelector(EDITING)) {
       await renderTask(mid, right, name, r.id, state);
@@ -412,6 +436,7 @@ async function render() {
   const r = route();
   document.querySelectorAll("nav .tab").forEach((b) => b.classList.toggle("active", b.dataset.view === r.view));
   renderList();
+  renderLive();
   refreshGraph = null;
   if (r.view === "task") {
     await renderTask(mid, right, name, r.id, state);

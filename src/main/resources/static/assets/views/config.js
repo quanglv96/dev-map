@@ -1,6 +1,6 @@
 // "Cấu hình dự án": repos, base branches, services, ticket code rules, branch patterns, secret masking (FR-02 → FR-04).
 import { t } from "../i18n.js";
-import { api, el, showError } from "../lib.js";
+import { api, el, settingsNav, showError } from "../lib.js";
 import { renderSyncSettings } from "../sync.js";
 import { renderJiraConfig } from "./jira.js";
 
@@ -136,28 +136,34 @@ export function renderConfig(target, project, onSaved) {
   const status = el("div");
   const branchInputs = Object.entries(c.branchPatterns).map(([type, pattern]) =>
     el("label", {}, el("span", {}, type), el("input", { name: `branch-${type}`, value: pattern, required: true })));
-  const form = el("form", { class: "form" },
-    el("label", {}, el("span", {}, t("color")), el("input", { name: "color", type: "color", value: c.color })),
-    el("label", {}, el("span", {}, t("ticketCode")),
-      el("select", { name: "ticketCode" },
-        el("option", { value: "manual", selected: c.ticketCode === "manual" }, t("ticketManual")),
-        el("option", { value: "auto", selected: c.ticketCode === "auto" }, t("ticketAuto")))),
-    el("label", {}, el("span", {}, t("ticketPattern")),
-      el("input", { name: "ticketPattern", value: c.ticketPattern ?? "", placeholder: "^NYX-\\d+$" })),
-    el("fieldset", {}, el("legend", {}, t("branchPatterns")), branchInputs),
-    el("label", {}, el("span", {}, t("environments")), el("input", { name: "environments", value: c.environments.join(", ") })),
-    el("fieldset", {}, el("legend", {}, t("repos")), repos,
+  const section = (title, ...children) => el("section", { class: "cfg-card form" }, el("h3", {}, title), children);
+  // one form, one Save: every section of the "Project" group goes into config.yml together
+  const form = el("form", { class: "settings-block" },
+    el("h2", { class: "settings-heading" }, t("cfg.groupMain")),
+    section(t("cfg.general"),
+      el("label", {}, el("span", {}, t("color")), el("input", { name: "color", type: "color", value: c.color })),
+      el("div", { class: "grid2" },
+        el("label", {}, el("span", {}, t("ticketCode")),
+          el("select", { name: "ticketCode" },
+            el("option", { value: "manual", selected: c.ticketCode === "manual" }, t("ticketManual")),
+            el("option", { value: "auto", selected: c.ticketCode === "auto" }, t("ticketAuto")))),
+        el("label", {}, el("span", {}, t("ticketPattern")),
+          el("input", { name: "ticketPattern", value: c.ticketPattern ?? "", placeholder: "^NYX-\\d+$" }))),
+      el("label", {}, el("span", {}, t("environments")), el("input", { name: "environments", value: c.environments.join(", ") }))),
+    section(t("repos"), repos,
       el("button", { type: "button", class: "link", onclick: () => repos.append(repoCard()) }, t("addRepo"))),
-    el("fieldset", {}, el("legend", {}, t("secrets")),
+    section(t("branchPatterns"), el("div", { class: "grid2" }, branchInputs)),
+    section(t("secrets"),
       el("label", {}, el("span", {}, t("secretPatterns")),
-        el("textarea", { name: "secretPatterns", rows: 3, value: c.secrets.patterns.join("\n") })),
+        el("textarea", { name: "secretPatterns", rows: 4, value: c.secrets.patterns.join("\n") })),
       el("label", {}, el("span", {}, t("secretAllow")),
         el("textarea", { name: "secretAllow", rows: 3, value: c.secrets.allow.join("\n") }))),
-    el("label", { class: "check" }, el("input", { name: "pushTests", type: "checkbox", checked: c.room.pushTests }),
-      el("span", {}, t("pushTests"))),
-    el("small", { class: "muted" }, t("pushTestsHint")),
-    status,
-    el("button", { type: "submit", class: "primary" }, t("save")));
+    section(t("cfg.room"),
+      el("label", { class: "check" }, el("input", { name: "pushTests", type: "checkbox", checked: c.room.pushTests }),
+        el("span", {}, t("pushTests"))),
+      el("small", { class: "muted" }, t("pushTestsHint"))),
+    el("div", { class: "settings-save" }, el("button", { type: "submit", class: "primary" }, t("save")),
+      el("small", { class: "muted grow" }, t("cfg.saveHint")), status));
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -185,9 +191,16 @@ export function renderConfig(target, project, onSaved) {
   const refs = el("div");
   const tokens = el("div");
   const jira = el("div");
-  target.replaceChildren(el("h2", {}, t("projectConfig")), form, jira, refs, sync, tokens,
-    el("p", {}, el("a", { href: `/api/projects/${encodeURIComponent(project.name)}/export`, download: `devmap-${project.name}.zip` },
-      t("sync.export")), " ", el("small", { class: "muted" }, t("sync.exportHint"))));
+  // each of these saves by itself; the nav title is set here because the parts fill in only when their data arrives
+  const part = (title, box) => el("section", { class: "cfg-card", "data-title": title }, box);
+  const more = el("div", { class: "settings-block" },
+    el("h2", { class: "settings-heading" }, t("cfg.groupMore")),
+    part("Jira", jira), part(t("references"), refs), part(t("sync.title"), sync), part(t("tokens.title"), tokens),
+    el("section", { class: "cfg-card" }, el("h3", {}, t("cfg.export")),
+      el("p", {}, el("a", { href: `/api/projects/${encodeURIComponent(project.name)}/export`, download: `devmap-${project.name}.zip` },
+        t("sync.export")), " ", el("small", { class: "muted" }, t("sync.exportHint")))));
+  const body = el("div", { class: "settings-body" }, form, more);
+  target.replaceChildren(el("h2", {}, t("projectConfig")), el("div", { class: "settings" }, settingsNav(body), body));
   renderSyncSettings(sync, project.name).catch((err) => showError(sync, err));
   renderReferences(refs, project.name).catch((err) => showError(refs, err));
   renderTokens(tokens, project.name).catch((err) => showError(tokens, err));
