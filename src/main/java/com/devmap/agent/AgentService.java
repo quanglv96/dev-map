@@ -280,6 +280,11 @@ public class AgentService {
     return busy.contains(key(project, id, Role.SA)) || busy.contains(key(project, id, Role.DEV));
   }
 
+  /** Out of tokens, a resume is scheduled: the ticket waits on purpose, the stall check must not call it stalled. */
+  public boolean waitingQuota(String project, String id) {
+    return quotaWaits.containsKey(key(project, id, Role.SA)) || quotaWaits.containsKey(key(project, id, Role.DEV));
+  }
+
   /**
    * FR-94 safe stop: the running Dev session may finish the file edit it is doing, every later tool call is refused, and it ends.
    * Still running after {@code seconds}: the provider ends it. Returns false when no Dev session was running.
@@ -526,6 +531,7 @@ public class AgentService {
     if (!busy.add(key)) {
       throw new IllegalArgumentException("Agent " + role + " đang chạy cho " + id + "; chờ phiên này xong");
     }
+    quotaWaits.remove(key); // any new session (PMO "Chạy tiếp"/"Thử lại", a sync event) replaces a pending out-of-tokens resume
     working.put(project + "/" + id, mode == Mode.VERIFY ? "VERIFY" : role.name());
     doing.put(key, trigger != null ? trigger.label() : mode == Mode.VERIFY ? "SA đang kiểm chứng diff với yêu cầu"
         : role == Role.SA ? "SA đang trả lời PMO" : "Dev đang làm việc");
@@ -1216,9 +1222,15 @@ public class AgentService {
   }
 
   public ChatView chat(String project, String id) {
-    List<ChatMessage> messages = chats.read(tasks.folder(project, id));
     List<String> roles = java.util.stream.Stream.of(Role.SA, Role.DEV).filter(r -> busy.contains(key(project, id, r)))
         .map(Role::name).toList();
+    // a session cut by a DevMap restart left its message "running" in chat.json: no session behind it, show it as ended
+    // ponytail: read-time only, chat.json keeps "running"; a session running on another synced machine also reads as ended here
+    List<ChatMessage> messages = chats.read(tasks.folder(project, id)).stream()
+        .map(m -> "running".equals(m.state()) && !roles.contains(m.from())
+            ? m.with(m.text().isBlank() ? "Phiên agent bị ngắt (DevMap đã khởi động lại)" : m.text(), m.steps(), m.usage(), "error",
+                m.heads())
+            : m).toList();
     return new ChatView(messages, sum(messages), sum(projectMessages(project)), !roles.isEmpty(), roles);
   }
 

@@ -527,6 +527,11 @@ function listen() {
     if (change.state !== "running" || !activity.running.includes(change.taskId)) {
       await refreshActivity(snapshot());
     }
+    // the agent ended without a status change (e.g. gate failed): the room menu must drop "running" (waive gate, implement…)
+    const r = route();
+    if (change.state !== "running" && r.view === "task" && r.id === change.taskId && !document.querySelector(EDITING)) {
+      await renderTask(mid, right, name, r.id, state);
+    }
   });
 }
 

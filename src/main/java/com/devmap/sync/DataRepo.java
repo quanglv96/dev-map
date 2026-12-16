@@ -248,6 +248,10 @@ public class DataRepo {
     if (!o.ok()) {
       throw new IllegalStateException("Rebase dữ liệu lỗi: " + o.output());
     }
+    // the autostash re-applied after the rebase can conflict too: git exits 0 but leaves <<<<<<< markers that the next sync commits
+    for (String path : unmerged(root)) {
+      keepBoth(root, path, machine, created);
+    }
     return created;
   }
 

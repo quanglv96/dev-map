@@ -302,14 +302,14 @@ Quay lại máy và thao tác bất kỳ (gửi tin room, bấm nút quyết đ�
 2. Mở chat với bot vừa tạo, bấm **Start**. Trên DevMap bấm **Lấy chat ID**, rồi gửi một tin bất kỳ cho bot trong 2 phút; DevMap hiện chat
    ID và tên tài khoản, bạn xác nhận. (Hoặc nhập chat ID tay.)
 3. **Gửi thử** để kiểm tra. Lỗi thường gặp: token sai; chưa bấm Start với bot; máy không ra được Internet (DevMap dùng proxy hệ thống).
-4. (Tuỳ chọn) Đặt **PIN** 6–8 số để bật từ xa bằng `/away <PIN>`. DevMap chỉ lưu dạng hash.
+4. (Tuỳ chọn) Đặt **PIN** 6–8 số để bật từ xa bằng `/<PIN>` (vd `/123456`). DevMap chỉ lưu dạng hash.
 5. Chỉnh mức gửi từng loại (Ngay / Bản tin / Tắt), chu kỳ bản tin, ngưỡng task đứng, giờ yên lặng, tên máy hiển thị.
 
 **Bật chế độ**, một trong hai cách:
 
 - **Mã trên máy**: bấm **Ra ngoài** trên thanh trên cùng (hoặc menu khay, hoặc phím tắt, mặc định `Alt+Shift+O`). Popup hiện mã 6 số và
   đồng hồ đếm ngược; bot gửi yêu cầu lên Telegram (không kèm mã). Nhập mã vào chat với bot. Sai 3 lần hoặc quá 5 phút thì huỷ.
-- **Từ xa**: gửi `/away <PIN>` cho bot. Tin chứa PIN bị xoá ngay. Trên máy hiện dải "được bật từ Telegram lúc …" để bạn biết nếu không
+- **Từ xa**: gửi `/<PIN>` cho bot (lệnh cũ `/away <PIN>` vẫn dùng được). Tin chứa PIN bị xoá ngay. Trên máy hiện dải "được bật từ Telegram lúc …" để bạn biết nếu không
   phải mình bật. Sai PIN 5 lần trong 30 phút thì khoá bật từ xa 30 phút.
   Máy ngủ hoặc tắt thì không bật từ xa được; bật "Giữ máy không ngủ khi DevMap chạy" nếu cần. Khi chế độ bật, DevMap luôn giữ máy thức.
 

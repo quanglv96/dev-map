@@ -247,7 +247,7 @@ class TelegramFlowTest {
   }
 
   void turnOn() {
-    say("/away " + PIN);
+    say("/" + PIN); // "/away " + PIN, the old form, is covered by the remote-PIN tests
     assertThat(away.mode()).isEqualTo(Mode.ON);
   }
 
@@ -319,7 +319,7 @@ class TelegramFlowTest {
 
     say("xin chào");
     assertThat(tg.sent()).hasSize(1);
-    assertThat(tg.sent().get(0).text()).contains("đang tắt").contains("/away");
+    assertThat(tg.sent().get(0).text()).contains("đang tắt").contains("/&lt;PIN&gt;");
     router.handle(message(9999, "/away " + PIN, null)); // not the admin
     assertThat(away.mode()).isEqualTo(Mode.OFF);
   }
@@ -555,21 +555,23 @@ class TelegramFlowTest {
   }
 
   @Test
-  void ac110NoPushFromTelegramByDefault() {
+  void ac110PushFromTelegramOnlyBehindThePin() {
     String id = ticket("Hoàn tiền");
+    TelegramSettings on = repo.read();
+    repo.write(on.withOptions(new TelegramSettings(null, null, null, on.pinEnabled(), null, null, null, null, null, null, null, null,
+        null, null, false, null)));
     status(id, "wait_confirm");
     turnOn();
     Call card = withButton("🕓 Duyệt khi tôi quay lại");
-    assertThat(labels(card)).noneMatch(l -> l.toLowerCase().contains("push"));
+    assertThat(labels(card)).noneMatch(l -> l.toLowerCase().contains("push")); // switched off on the machine: no button
     press(card, "🕓 Duyệt khi tôi quay lại");
     assertThat(away.view().remindLater()).contains("shop/" + id);
     assertThat(s.tasks.detail("shop", id).task().status()).isEqualTo(TaskStatus.WAIT_CONFIRM);
 
-    TelegramSettings on = repo.read();
     repo.write(on.withOptions(new TelegramSettings(null, null, null, on.pinEnabled(), null, null, null, null, null, null, null, null,
-        null, null, true, null)));
+        null, null, null, null))); // default: the "Chốt push" button is there, the PIN still guards it
     say("/pending");
-    press("⬆️ Đồng ý push (cần PIN)");
+    press("✅ Chốt push (cần PIN)");
     tg.clear();
     say("000000");
     assertThat(tg.calls("deleteMessage")).hasSize(1);

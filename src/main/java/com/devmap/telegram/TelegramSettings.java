@@ -40,7 +40,7 @@ public record TelegramSettings(Long chatId, String chatName, String machineName,
     keepAwake = keepAwake == null ? Boolean.FALSE : keepAwake;
     confirmAutoOff = confirmAutoOff == null ? Boolean.TRUE : confirmAutoOff;
     codeMinutes = codeMinutes == null ? 5 : codeMinutes;
-    allowPush = allowPush == null ? Boolean.FALSE : allowPush;
+    allowPush = allowPush == null ? Boolean.TRUE : allowPush; // the PIN still guards every push
     awayHotkey = awayHotkey == null ? "Alt+Shift+O" : awayHotkey;
     if (digestMinutes < 5 || stallMinutes < 5 || codeMinutes < 1 || codeMinutes > 30) {
       throw new IllegalArgumentException("Bản tin ≥ 5 phút, ngưỡng task đứng ≥ 5 phút, thời hạn mã 1–30 phút");

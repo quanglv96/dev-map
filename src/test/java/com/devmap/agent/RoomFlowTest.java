@@ -1108,6 +1108,10 @@ class RoomFlowTest {
     assertThat(fake.calls).hasSize(1); // not retried at once like other errors
     assertThat(flags(id).agentError()).isNull();
     assertThat(cards(id)).anySatisfy(c -> assertThat(c.text()).contains("hết token", "hẹn tự tiếp tục lúc"));
+    assertThat(agents.waitingQuota("shop", id)).isTrue(); // the stall check leaves the ticket alone while it waits
+
+    agents.ask("shop", id, "dev", "Làm tiếp", false); // a session started by hand replaces the scheduled resume
+    assertThat(agents.waitingQuota("shop", id)).isFalse();
   }
 
   @Test

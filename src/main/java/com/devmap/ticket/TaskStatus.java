@@ -55,9 +55,12 @@ public enum TaskStatus {
     return this == WAIT_APPROVAL && to == ANALYSIS || this == WAIT_CONFIRM && (to == ANALYSIS || to == IMPLEMENT);
   }
 
-  /** Group D: a change that touches AC, business rule or scope sends the ticket back to analysis; DevMap or the PMO only. */
+  /**
+   * Group D: a change that touches AC, business rule or scope sends the ticket back to analysis; DevMap or the PMO only. From
+   * WAIT_CONFIRM only DevMap moves it this way (SA changed AC while verifying); the PMO's own no there is a rejection with feedback.
+   */
   public boolean isReanalysis(TaskStatus to) {
-    return to == ANALYSIS && (this == IMPLEMENT || this == VERIFY);
+    return to == ANALYSIS && (this == IMPLEMENT || this == VERIFY || this == WAIT_CONFIRM);
   }
 
   /** The ticket is blocked until the PMO decides at a gate. */

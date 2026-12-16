@@ -9,7 +9,8 @@ const FOCUS_SECONDS = 30;
 export function reportFocus(project, currentTicket) {
   const tab = crypto.randomUUID();
   const send = () => {
-    const ticket = document.visibilityState === "visible" ? currentTicket() : null;
+    // a visible tab behind another window is not "on screen": only the focused window holds back the pop-up
+    const ticket = document.visibilityState === "visible" && document.hasFocus() ? currentTicket() : null;
     fetch("/api/tray/focus", {
       method: "POST",
       keepalive: true,
@@ -21,6 +22,8 @@ export function reportFocus(project, currentTicket) {
   };
   send();
   document.addEventListener("visibilitychange", send);
+  window.addEventListener("focus", send);
+  window.addEventListener("blur", send);
   window.addEventListener("hashchange", send);
   window.addEventListener("pagehide", () => {
     const body = new Blob([JSON.stringify({ tab, project, ticket: null })], { type: "application/json" });

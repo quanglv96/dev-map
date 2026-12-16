@@ -153,6 +153,20 @@ class AgentServiceTest {
     return agents.inputLog("shop", id, no);
   }
 
+  /** A Dev session cut by a DevMap restart left "running" in chat.json: with no session behind it, the chat shows it ended. */
+  @Test
+  void runningMessageWithoutSessionShowsAsEnded() {
+    String id = ticket("NYX-8", "Thêm hoàn tiền cho order-service");
+    new ChatRepository().write(tasks.folder("shop", id), List.of(
+        new ChatMessage(1, "2026-12-15 09:11", "DEV", "ask", "", List.of(), List.of(), null, "running", null)));
+    AgentService.ChatView chat = agents.chat("shop", id);
+    assertThat(chat.running()).isFalse();
+    assertThat(chat.messages()).singleElement().satisfies(m -> {
+      assertThat(m.state()).isEqualTo("error");
+      assertThat(m.text()).contains("bị ngắt");
+    });
+  }
+
   /** AC-07, AC-12, FR-37/38/40, AIR-11: three questions = three fresh sessions; no chat resent; summary.md carries the context. */
   /** New ticket with "analyse now": SA starts by itself; the quota line feeds the token/quota box, not the chat steps. */
   @Test

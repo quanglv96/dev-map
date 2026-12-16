@@ -118,7 +118,8 @@ public class TaskService {
         s.task().flags().blocking());
   }
 
-  private static final Pattern MOVE = Pattern.compile("^- (\\S+ \\S+) · .*?Chuyển trạng thái \\w+ → (\\w+)");
+  // a manual move (forceStatus) also starts the time in the new state
+  private static final Pattern MOVE = Pattern.compile("^- (\\S+ \\S+) · .*?(?:Chuyển trạng thái|Đổi trạng thái bằng tay) \\w+ → (\\w+)");
 
   /**
    * FR-127: only the moves the PMO can make now. Gates: approve (READY the first time, IMPLEMENT after) or reject with feedback;
@@ -252,7 +253,8 @@ public class TaskService {
       throw new PmoOnlyException("Chỉ PMO được " + (from == TaskStatus.WAIT_APPROVAL ? "chốt giải pháp" : "đồng ý push"));
     }
     boolean pushRejected = actor == Actor.DEVMAP && from == TaskStatus.WAIT_CONFIRM && to == TaskStatus.IMPLEMENT;
-    if (from.isRejection(to) && !pushRejected) {
+    boolean changedWhileWaiting = actor == Actor.DEVMAP && from == TaskStatus.WAIT_CONFIRM && to == TaskStatus.ANALYSIS;
+    if (from.isRejection(to) && !pushRejected && !changedWhileWaiting) {
       if (actor != Actor.PMO) {
         throw new PmoOnlyException("Chỉ PMO được " + (from == TaskStatus.WAIT_APPROVAL ? "không chốt giải pháp" : "không đồng ý kết quả"));
       }
@@ -266,7 +268,8 @@ public class TaskService {
     if (from == TaskStatus.WAIT_CONFIRM && to == TaskStatus.VERIFY && actor != Actor.DEVMAP) {
       throw new PmoOnlyException("Chỉ DevMap đưa ticket từ chờ duyệt về kiểm chứng lại (nhánh nền đổi, PMO tự sửa code)");
     }
-    String rule = from.isPmoGate(to) ? "cổng duyệt PMO (NFR-03)" : pushRejected ? "push bị từ chối (nhóm G)" : "bảng CR-04 §7";
+    String rule = from.isPmoGate(to) ? "cổng duyệt PMO (NFR-03)" : pushRejected ? "push bị từ chối (nhóm G)"
+        : changedWhileWaiting ? "AC/BR/phạm vi đổi khi chờ duyệt kết quả (nhóm D)" : "bảng CR-04 §7";
     Task task = s.task();
     if (from == TaskStatus.ANALYSIS) {
       task = raiseToFloor(project, s);
@@ -1198,8 +1201,9 @@ public class TaskService {
 
   private String ticketId(Path dir, ProjectConfig cfg, String type, String code) {
     if ("auto".equals(cfg.ticketCode()) || code.isEmpty()) {
-      Pattern own = Pattern.compile(Pattern.quote(type) + "-(\\d+)");
-      int max = repo.list(dir).stream().map(s -> own.matcher(s.task().id()))
+      // folder names, not parsed tickets: a ticket skipped because its task.md is broken still holds its number
+      Pattern own = Pattern.compile(Pattern.quote(type) + "-(\\d+)-.*");
+      int max = repo.folders(dir).stream().map(f -> own.matcher(f.getFileName().toString()))
           .filter(Matcher::matches).mapToInt(m -> Integer.parseInt(m.group(1))).max().orElse(0);
       return String.format("%s-%03d", type, max + 1);
     }

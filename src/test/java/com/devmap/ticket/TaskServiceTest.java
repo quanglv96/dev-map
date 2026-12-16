@@ -131,6 +131,18 @@ class TaskServiceTest {
     assertThat(tasks.create("shop", "FEAT", "IGNORED-1", "e", "x").task().id()).isEqualTo("FEAT-001");
   }
 
+  /** A task.md left with conflict markers used to stop startup: the ticket is skipped, and its number is not handed out again. */
+  @Test
+  void brokenTicketIsSkippedAndKeepsItsNumber() throws Exception {
+    String ok = tasks.create("shop", "FEAT", null, "a", "x").task().id();
+    String broken = tasks.create("shop", "FEAT", null, "b", "x").task().id();
+    Path task = tasks.folder("shop", broken).resolve("task.md");
+    Files.writeString(task, Files.readString(task).replace("reopened: 0", "<<<<<<< Updated upstream\n=======\nreopened: 0"));
+
+    assertThat(tasks.list("shop")).extracting(Task::id).containsExactly(ok);
+    assertThat(tasks.create("shop", "FEAT", null, "c", "x").task().id()).isEqualTo("FEAT-003");
+  }
+
   /** FR-08 / NFR-03: the flow, its two PMO gates enforced in the service, and the queue (FR-07). */
   @Test
   void flowGatesAndQueue() {
@@ -391,6 +403,13 @@ class TaskServiceTest {
     assertThatThrownBy(() -> tasks.transition("shop", id, "verify", Actor.SA)).isInstanceOf(PmoOnlyException.class);
     assertThatThrownBy(() -> tasks.transition("shop", id, "implement", Actor.PMO)).hasMessageContaining("góp ý");
     assertThat(tasks.transition("shop", id, "verify", Actor.DEVMAP).status()).isEqualTo(TaskStatus.VERIFY);
+    // AC changed while SA verified: DevMap pulls the waiting result back to analysis; the PMO's no still needs feedback, SA cannot
+    put(id, TaskStatus.WAIT_CONFIRM);
+    assertThatThrownBy(() -> tasks.transition("shop", id, "analysis", Actor.PMO)).hasMessageContaining("góp ý");
+    assertThatThrownBy(() -> tasks.transition("shop", id, "analysis", Actor.SA)).isInstanceOf(PmoOnlyException.class);
+    Task back = tasks.transition("shop", id, "analysis", Actor.DEVMAP);
+    assertThat(back.status()).isEqualTo(TaskStatus.ANALYSIS);
+    assertThat(back.flags().midChange()).isTrue(); // must be approved again, even when LIGHT
     put(id, TaskStatus.WAIT_APPROVAL);
     for (Actor actor : List.of(Actor.SA, Actor.DEV, Actor.DEVMAP)) {
       assertThatThrownBy(() -> tasks.transition("shop", id, "ready", actor)).isInstanceOf(PmoOnlyException.class);

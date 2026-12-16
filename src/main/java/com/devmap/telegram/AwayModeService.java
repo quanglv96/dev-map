@@ -20,7 +20,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 /**
- * FR-193 → FR-207: away mode of this machine. OFF → PAIRING (code shown on the machine) → ON, or OFF → ON with /away &lt;PIN&gt;.
+ * FR-193 → FR-207: away mode of this machine. OFF → PAIRING (code shown on the machine) → ON, or OFF → ON with /&lt;PIN&gt;.
  * Every switch to ON opens a session; the buttons of a session die with it. The code and the PIN are never logged nor sent to
  * Telegram, and the messages holding them are deleted once read. What follows a switch (pending work sent, buttons removed) is the
  * notifier's, through {@link AwayChanged}.
@@ -243,7 +243,7 @@ public class AwayModeService {
       return false;
     }
     if (pin == null || pin.isBlank()) {
-      say("Cú pháp: /away &lt;PIN&gt; (PIN 6–8 chữ số đặt ở Trang chủ → Telegram trên máy).");
+      say("Cú pháp: /&lt;PIN&gt;, vd /123456 (PIN 6–8 chữ số đặt ở Trang chủ → Telegram trên máy).");
       return true;
     }
     deleteQuietly(messageId);
@@ -259,7 +259,7 @@ public class AwayModeService {
     }
     if (checkPin(pin.strip(), s)) {
       endPairingSilently();
-      turnOn("/away từ Telegram", true);
+      turnOn("/PIN từ Telegram", true);
       say("✅ Đã bật chế độ ra ngoài trên <b>" + TelegramClient.html(machine(s)) + "</b>");
       return true;
     }

@@ -5,6 +5,7 @@ import java.awt.AWTException;
 import java.awt.CheckboxMenuItem;
 import java.awt.Dimension;
 import java.awt.EventQueue;
+import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import java.awt.Menu;
 import java.awt.MenuItem;
@@ -37,6 +38,11 @@ public class AwtTrayNotifier implements TrayNotifier {
   private static final long MOUSE_MILLIS = 1_000;
   private static final long STOP_MILLIS = 2_000;
   private static final Logger LOG = LoggerFactory.getLogger(AwtTrayNotifier.class);
+  /**
+   * The Windows menu font, by name: AWT's default logical "Dialog" font draws Vietnamese marks from mixed fallback fonts. A machine
+   * without Segoe UI falls back to Dialog by itself.
+   */
+  private static final Font MENU_FONT = new Font("Segoe UI", Font.PLAIN, 12);
 
   private final BooleanSupplier supported;
   private TrayActions actions;
@@ -138,6 +144,7 @@ public class AwtTrayNotifier implements TrayNotifier {
 
   private PopupMenu menu(TrayView view) {
     PopupMenu menu = new PopupMenu();
+    menu.setFont(MENU_FONT); // submenus and items inherit it
     menu.add(item("Mở DevMap", () -> actions.open("/")));
     Menu waiting = new Menu("Việc chờ bạn (" + view.pending() + ")");
     waiting.setEnabled(!view.rows().isEmpty());

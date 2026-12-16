@@ -11,9 +11,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Repository;
 
 /**
@@ -31,6 +35,9 @@ public class TaskRepository {
   private static final Pattern RISK_LINE = Pattern.compile("(?m)^risk_level: ");
   private static final Pattern LEGACY_REOPENED = Pattern.compile("(?m)^status: \"?reopened\"?\\s*$");
   private static final Pattern BUG_DOC = Pattern.compile("bugs/[A-Z]+-\\d{2,}\\.md|evidence/[\\w-]+\\.md");
+  private static final Logger LOG = LoggerFactory.getLogger(TaskRepository.class);
+
+  private final Set<Path> warned = ConcurrentHashMap.newKeySet();
 
   record Queue(List<String> order) {
     Queue {
@@ -42,14 +49,29 @@ public class TaskRepository {
   public record Stored(Path folder, Task task) {
   }
 
+  /** Tickets that read; one whose task.md does not parse (e.g. left with conflict markers) is skipped and logged once. */
   public List<Stored> list(Path projectDir) {
+    List<Stored> out = new ArrayList<>();
+    for (Path d : folders(projectDir)) {
+      try {
+        out.add(new Stored(d, readTask(d)));
+      } catch (RuntimeException e) {
+        if (warned.add(d)) {
+          LOG.warn("Bỏ qua ticket lỗi {}: {}", d, e.getMessage());
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Every ticket folder ({@code <id>-<slug>}) with a task.md, readable or not. */
+  public List<Path> folders(Path projectDir) {
     Path tasks = projectDir.resolve("tasks");
     if (!Files.isDirectory(tasks)) {
       return List.of();
     }
     try (Stream<Path> dirs = Files.list(tasks)) {
-      return dirs.filter(d -> Files.isRegularFile(d.resolve("task.md"))).sorted()
-          .map(d -> new Stored(d, readTask(d))).toList();
+      return dirs.filter(d -> Files.isRegularFile(d.resolve("task.md"))).sorted().toList();
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }

@@ -213,11 +213,12 @@ public class PendingItems {
 
   /** §3.9: no push button unless telegram.allow_push is on, and then only behind the PIN (AC-110). */
   private List<Option> confirmOptions() {
-    List<Option> out = new ArrayList<>(List.of(new Option("🕓 Duyệt khi tôi quay lại", "later", null),
-        new Option("✏️ Không đồng ý", "reject", null)));
+    List<Option> out = new ArrayList<>();
     if (settings.read().allowPush()) {
-      out.add(new Option("⬆️ Đồng ý push (cần PIN)", "push", null));
+      out.add(new Option("✅ Chốt push (cần PIN)", "push", null));
     }
+    out.add(new Option("🕓 Duyệt khi tôi quay lại", "later", null));
+    out.add(new Option("✏️ Không đồng ý", "reject", null));
     return out;
   }
 

@@ -245,6 +245,32 @@ class SyncServiceTest {
     assertThat(Files.readString(task)).as(id).isEqualTo(written);
   }
 
+  /**
+   * An uncommitted write that conflicts with what origin brings: git re-applies the autostash after the rebase, exits 0 and leaves
+   * conflict markers; the next sync committed them and task.md no longer parsed. Both versions are kept like any other conflict.
+   */
+  @Test
+  void conflictingAutostashLeavesNoMarkers() throws Exception {
+    Machine a = machineA();
+    String id = ticket(a);
+    a.tasks.writeDoc("shop", id, "analysis.md", "# Bản đầu\n", Actor.SA);
+    a.sync.syncNow("shop");
+    Machine b = machineB();
+    a.tasks.writeDoc("shop", id, "analysis.md", "# Bản của A\n", Actor.SA);
+    a.sync.syncNow("shop");
+    Path root = b.data.resolve("shop");
+    Path analysis = folder(b).resolve("analysis.md");
+    String mine = Files.readString(analysis).replace("# Bản đầu", "# Bản chưa commit của B");
+    Files.writeString(analysis, mine);
+    git.run(root, "fetch", "-q", "origin");
+
+    List<String> created = new DataRepo(git).rebase(root, "machineB");
+
+    assertThat(Files.readString(analysis)).doesNotContain("<<<<<<<").contains("# Bản của A");
+    assertThat(created).singleElement().asString().endsWith("analysis.conflict-machineB.md");
+    assertThat(root.resolve(created.get(0))).hasContent(mine);
+  }
+
   /** Each machine picks its own folder: cloning a project known here under another path points it at the clone. */
   @Test
   void cloneIntoAnotherFolderRepointsAKnownProject() throws Exception {

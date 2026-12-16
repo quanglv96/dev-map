@@ -68,7 +68,7 @@ public class TelegramCommandRouter {
   static final long FORM_MINUTES = 30;
   static final long DISCOVER_SECONDS = 120;
   static final String ANSWERS_INTRO = "PMO trả lời các câu hỏi chờ PMO (cập nhật summary.md, xoá câu đã được trả lời):";
-  static final String OFF_LINE = "Chế độ ra ngoài đang tắt. Gửi /away &lt;PIN&gt; để bật.";
+  static final String OFF_LINE = "Chế độ ra ngoài đang tắt. Gửi /&lt;PIN&gt; (vd /123456) để bật.";
   static final Map<String, String> COMMANDS = command();
   private static final Logger LOG = LoggerFactory.getLogger(TelegramCommandRouter.class);
 
@@ -126,7 +126,6 @@ public class TelegramCommandRouter {
     m.put("task", "Chọn dự án, ticket và hành động");
     m.put("ask", "Hỏi vào room: /ask MÃ-TICKET nội dung");
     m.put("back", "Tắt chế độ ra ngoài");
-    m.put("away", "Bật chế độ ra ngoài: /away PIN");
     m.put("help", "Các lệnh");
     return m;
   }
@@ -246,9 +245,14 @@ public class TelegramCommandRouter {
     int id = msg.path("message_id").asInt();
     Mode mode = away.mode();
     String cmd = command(text);
+    String pin = arg(text);
+    if (cmd.matches("\\d+")) { // "/<PIN>" turns away mode on; "/away <PIN>" still works
+      pin = cmd;
+      cmd = "away";
+    }
     if (mode != Mode.ON) {
       if (cmd.equals("away")) {
-        away.away(arg(text), id);
+        away.away(pin, id);
       } else if (mode == Mode.PAIRING && text.matches("\\d{4,8}")) {
         away.codeEntered(text, id);
       } else if (s.remoteOn() || mode == Mode.PAIRING) {
@@ -258,7 +262,7 @@ public class TelegramCommandRouter {
     }
     switch (cmd) {
       case "back" -> away.off(AwayModeService.OffReason.BACK);
-      case "away" -> away.away(arg(text), id);
+      case "away" -> away.away(pin, id);
       case "pending" -> notifier.sendPending();
       case "help", "start" -> help();
       case "task" -> taskMenu();
@@ -300,8 +304,10 @@ public class TelegramCommandRouter {
 
   private void help() {
     StringBuilder sb = new StringBuilder("<b>DevMap · ").append(TelegramClient.html(away.machine())).append("</b>");
+    sb.append("\n/&lt;PIN&gt; – Bật chế độ ra ngoài (vd /123456)");
     COMMANDS.forEach((c, d) -> sb.append("\n/").append(c).append(" – ").append(TelegramClient.html(d)));
-    sb.append("\n\nTrả lời (reply) vào một tin của task để gửi vào room của task đó. Không duyệt push được từ Telegram.");
+    sb.append("\n\nTrả lời (reply) vào một tin của task để gửi vào room của task đó. Push code: nút ✅ Chốt push trên thẻ chờ duyệt"
+        + " kết quả (cần PIN).");
     away.say(sb.toString());
   }
 

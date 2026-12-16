@@ -74,7 +74,8 @@ public class StallWatchdog {
         }
         snoozed.remove(key);
         LocalDateTime last = lastActivity(p.name(), t);
-        boolean stuck = t.status().isRunning() && !agents.busy(p.name(), t.id()) && !t.needsYou() && !queued(p.name(), t.id())
+        boolean stuck = t.status().isRunning() && !agents.busy(p.name(), t.id()) && !agents.waitingQuota(p.name(), t.id())
+            && !t.needsYou() && !queued(p.name(), t.id())
             && PendingItems.questions(summary(p.name(), t.id())).isEmpty() && last != null && last.plusMinutes(minutes).isBefore(now);
         if (!stuck) {
           stalled.remove(key);

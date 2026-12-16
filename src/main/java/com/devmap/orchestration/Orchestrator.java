@@ -351,7 +351,8 @@ public class Orchestrator {
     boolean skip = room.skipReapprovalForPmoChanges() && source.equals("PMO") && !repoAdded;
     Task t = tasks.flags(project, id, f -> f.withMidChange(true).withNeedsPmo(skip ? null : "Thay đổi " + kase + " cần PMO chốt lại: "
         + reason), Actor.DEVMAP, "Dừng Dev an toàn" + (wip.isEmpty() ? "" : ", giữ code chưa commit " + wip) + " · " + reason);
-    if (!skip && (t.status() == TaskStatus.IMPLEMENT || t.status() == TaskStatus.VERIFY)) {
+    // WAIT_CONFIRM too: SA changed AC while verifying and still handed the result over; it must not be pushable on the old plan
+    if (!skip && (t.status() == TaskStatus.IMPLEMENT || t.status() == TaskStatus.VERIFY || t.status() == TaskStatus.WAIT_CONFIRM)) {
       tasks.transition(project, id, TaskStatus.ANALYSIS.code(), Actor.DEVMAP);
     } else if (skip && t.status() == TaskStatus.VERIFY) {
       tasks.transition(project, id, TaskStatus.IMPLEMENT.code(), Actor.DEVMAP);
