@@ -123,6 +123,7 @@ public class TelegramCommandRouter {
   private static Map<String, String> command() {
     Map<String, String> m = new LinkedHashMap<>();
     m.put("pending", "Gửi lại danh sách việc đang chờ");
+    m.put("new", "Giao task mới: /new nội dung yêu cầu");
     m.put("task", "Chọn dự án, ticket và hành động");
     m.put("ask", "Hỏi vào room: /ask MÃ-TICKET nội dung");
     m.put("back", "Tắt chế độ ra ngoài");
@@ -267,6 +268,7 @@ public class TelegramCommandRouter {
       case "help", "start" -> help();
       case "task" -> taskMenu();
       case "ask" -> ask(arg(text));
+      case "new" -> newTask(null, arg(text));
       case "" -> text(text, id, msg.path("reply_to_message").path("message_id").asInt(0));
       default -> away.say("Không có lệnh này. Gửi /help để xem các lệnh.");
     }
@@ -383,6 +385,59 @@ public class TelegramCommandRouter {
     roomSend(found.get(0), id, p[1], null, null);
   }
 
+  // ------------------------------------------------------------------ /new: a task given from afar, request text only
+
+  /**
+   * Only the request is typed. Type from the first word (FEAT/MAINT/BUG, "lỗi" → BUG; FEAT otherwise), title from the request, project
+   * picked by button only when there is more than one; then SA analyses, as the create form's defaults on the machine.
+   */
+  private void newTask(String project, String request) {
+    if (request.isBlank()) {
+      away.say("Cú pháp: /new nội dung yêu cầu (vd /new bug không gửi được mail khi huỷ đơn)");
+      return;
+    }
+    if (project == null) {
+      List<Option> list = projects.list().stream().filter(p -> p.error() == null && p.config() != null && !sync.readOnly(p.name()))
+          .map(p -> new Option(p.name(), "new_in", p.name())).toList();
+      if (list.isEmpty()) {
+        away.say("Không có dự án nào trên máy này.");
+        return;
+      }
+      if (list.size() > 1) {
+        String html = "Giao task vào dự án nào?";
+        List<List<Map<String, String>>> rows = list.stream().map(o -> List.of(TelegramNotifier.button(o.label(),
+            notifier.ref(null, null, o.action(), o.arg(), null, request, null, null)))).toList();
+        notifier.track(notifier.send(html, Map.of("inline_keyboard", rows), null), html, null);
+        return;
+      }
+      project = list.get(0).arg();
+    }
+    if (!guard(project)) {
+      return;
+    }
+    String[] typed = typed(request);
+    String p = project;
+    try {
+      Task t = act(() -> {
+        TaskService.Created c = tasks.create(p, typed[0], "", "", typed[1]);
+        agents.analyzeNew(p, c.task().id());
+        return c.task();
+      });
+      away.say(TelegramNotifier.header(PendingItems.WHITE, p, t.id(), title(p, t.id())) + "\n✅ Đã giao " + t.type()
+          + ", SA đang phân tích.");
+    } catch (RuntimeException e) {
+      refused(e);
+    }
+  }
+
+  /** {type, request without the type word}. */
+  static String[] typed(String request) {
+    String[] w = request.strip().split("\\s+", 2);
+    String first = w[0].replaceAll("[:.,]$", "").toUpperCase(Locale.ROOT);
+    String type = first.equals("LỖI") ? "BUG" : Task.TYPES.contains(first) ? first : null;
+    return type == null || w.length < 2 ? new String[] {"FEAT", request.strip()} : new String[] {type, w[1].strip()};
+  }
+
   // ------------------------------------------------------------------ /task (FR-218)
 
   private void taskMenu() {
@@ -493,6 +548,10 @@ public class TelegramCommandRouter {
       case "open" -> pending.find(p, id, r.itemKey()).ifPresent(notifier::sendItem);
       case "summary" -> summary(p, id);
       case "proj" -> showTickets(r.arg(), msg);
+      case "new_in" -> {
+        notifier.finish(msg, fallback, "✅ <b>Dự án:</b> " + TelegramClient.html(r.arg()));
+        newTask(r.arg(), r.text());
+      }
       case "tick" -> showActions(p, r.arg(), msg);
       case "approve" -> done(msg, fallback, chosen, p, () -> {
         TaskService.Action gate = tasks.detail(p, id).actions().stream().filter(a -> a.pmoGate() && !a.to().equals("done")).findFirst()

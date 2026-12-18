@@ -26,6 +26,7 @@ import java.util.zip.ZipOutputStream;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.Status;
 import org.eclipse.jgit.api.errors.GitAPIException;
+import org.eclipse.jgit.api.errors.JGitInternalException;
 import org.eclipse.jgit.dircache.DirCache;
 import org.eclipse.jgit.dircache.DirCacheEntry;
 import org.eclipse.jgit.lib.Repository;
@@ -166,12 +167,29 @@ public class DataRepo {
 
   /** Stages every change (deletions too) and commits with the machine's git identity. */
   public void commit(Path root, String message) {
+    clearStaleIndexLock(root);
     try (Git g = Git.open(root.toFile())) {
       g.add().addFilepattern(".").call();
       g.add().setUpdate(true).addFilepattern(".").call();
       g.commit().setMessage(message).call();
-    } catch (IOException | GitAPIException e) {
-      throw new IllegalStateException("Không commit được dữ liệu: " + e.getMessage(), e);
+    } catch (IOException | GitAPIException | JGitInternalException e) {
+      Throwable c = e.getCause() != null ? e.getCause() : e;
+      throw new IllegalStateException("Không commit được dữ liệu: " + c.getMessage(), e);
+    }
+  }
+
+  /**
+   * A git process that died mid-write (DevMap killed during a commit, a crashed CLI) leaves {@code .git/index.lock}; every later
+   * add, commit and autostash then fails for good. Sync calls are serialized, so a lock older than a minute has no live owner.
+   */
+  static void clearStaleIndexLock(Path root) {
+    Path lock = root.resolve(".git/index.lock");
+    try {
+      if (Files.exists(lock) && Files.getLastModifiedTime(lock).toMillis() < System.currentTimeMillis() - 60_000) {
+        Files.delete(lock);
+      }
+    } catch (IOException e) {
+      throw new UncheckedIOException("Không xoá được " + lock + " (git đang chạy?): " + e.getMessage(), e);
     }
   }
 
@@ -221,6 +239,7 @@ public class DataRepo {
    * origin's version. Returns the conflict files written.
    */
   public List<String> rebase(Path root, String machine) {
+    clearStaleIndexLock(root);
     if (rebasing(root)) {
       abort(root); // left over from a run that died mid-rebase
     }

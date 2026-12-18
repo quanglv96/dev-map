@@ -315,7 +315,9 @@ Quay lại máy và thao tác bất kỳ (gửi tin room, bấm nút quyết đ�
 
 **Trên Telegram**: mỗi tin bắt đầu bằng `🔴/🟡/⚪ [dự án] mã · tên`. Bấm nút để chọn (nhiều lựa chọn thì có ‹ ›). "Không chốt",
 "Không đồng ý", "Trả lời khác", "Bỏ qua bước" mở form: nhập nội dung → xem lại → Gửi / Sửa / Huỷ (form hết hạn sau 30 phút).
-Trả lời (reply) vào một tin của bot để gửi vào room của task đó. Lệnh: `/pending`, `/task`, `/ask MÃ nội dung`, `/back`, `/help`.
+Trả lời (reply) vào một tin của bot để gửi vào room của task đó. Lệnh: `/pending`, `/new nội dung`, `/task`, `/ask MÃ nội dung`, `/back`, `/help`.
+**Giao task từ xa**: `/new nội dung yêu cầu` – chỉ cần nội dung. Từ đầu `bug`/`lỗi`/`maint` chọn loại (mặc định FEAT), tên lấy từ
+nội dung, nhiều dự án thì bot hỏi bằng nút; SA tự phân tích như khi tạo trên máy.
 
 **Không làm được từ Telegram**: duyệt kết quả và push code (nút "Duyệt khi tôi quay lại" chỉ ghi nhắc; mở ticket trên máy sẽ thấy thẻ duyệt
 đầu tiên kèm dòng nhắc), huỷ task, đổi mức rủi ro, đổi cấu hình, xoá. Muốn push từ Telegram: bật "Cho phép push từ Telegram", khi đó phải

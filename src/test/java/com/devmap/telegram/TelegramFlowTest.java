@@ -467,6 +467,21 @@ class TelegramFlowTest {
   }
 
   @Test
+  void newGivesATaskFromTheRequestTextAlone() throws Exception {
+    turnOn();
+    say("/new");
+    assertThat(tg.sent().get(tg.sent().size() - 1).text()).contains("Cú pháp");
+    say("/new lỗi không gửi mail khi huỷ đơn");
+    var t = s.tasks.list("shop").stream().filter(x -> x.type().equals("BUG")).findFirst().orElseThrow();
+    assertThat(t.title()).isNotBlank();
+    assertThat(history(t.id())).contains("source: telegram");
+    assertThat(tg.sent().get(tg.sent().size() - 1).text()).contains(t.id(), "SA đang phân tích");
+    assertThat(TelegramCommandRouter.typed("maint: nâng Spring")).containsExactly("MAINT", "nâng Spring");
+    assertThat(TelegramCommandRouter.typed("thêm nút xuất Excel")).containsExactly("FEAT", "thêm nút xuất Excel");
+    assertThat(TelegramCommandRouter.typed("bug")).containsExactly("FEAT", "bug");
+  }
+
+  @Test
   void ac107PagedChoicesAndForms() {
     turnOn();
     List<PendingItems.Option> nine = new ArrayList<>();

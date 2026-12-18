@@ -142,6 +142,9 @@ public class PendingItems {
       List<String> outside = section(verify, "Thay đổi ngoài AC");
       lines.add("Thay đổi ngoài AC: " + (outside.isEmpty() ? "không ghi" : clean(outside.get(0), secrets)));
       lines.add("Repo: " + String.join(", ", t.repos()));
+      if (!settings.read().allowPush()) {
+        lines.add("Push từ Telegram đang tắt: bật \"Cho phép push từ Telegram\" ở Cài đặt Telegram trên máy để có nút Chốt push.");
+      }
       out.add(new Item("gate:confirm:" + t.version() + ":" + t.pushState().hashCode(), "GATE", YELLOW, project, t.id(), title,
           "SA kiểm chứng xong, chờ bạn duyệt kết quả", lines, null, confirmOptions(), List.of(summary), since));
     }
