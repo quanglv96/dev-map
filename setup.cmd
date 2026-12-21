@@ -37,7 +37,10 @@ echo   devmap                      ^(mo giao dien^)
 echo   devmap init ^<du-an^> --data D:/devmap-data --repo D:/code/repo@main
 echo Hoac them du an ngay tren trang chu.
 echo Khong muon cua so terminal: chay DevMap.cmd ^(bieu tuong o khay he thong^).
-pause
+echo.
+set /p "=An Enter de khoi dong DevMap ngay (dong cua so de bo qua)..." <nul
+pause >nul
+call "%~dp0DevMap.cmd"
 exit /b 0
 
 :fail
