@@ -39,7 +39,7 @@ public class ClaudeCodeProvider implements AgentProvider {
 
   public ClaudeCodeProvider(@Value("${devmap.agent.command:}") String command, @Value("${devmap.agent.model:}") String model,
       @Value("${devmap.agent.timeout-minutes:30}") int timeoutMinutes) {
-    this.command = command.isBlank() ? defaultCommand() : command;
+    this.command = command;
     this.model = model;
     this.timeoutMinutes = timeoutMinutes;
   }
@@ -47,7 +47,14 @@ public class ClaudeCodeProvider implements AgentProvider {
   /** The Claude Code command of this machine; `devmap doctor` checks this same one. */
   public static String defaultCommand() {
     boolean windows = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win");
-    return windows ? findOnPath(System.getenv("Path"), "claude") : "claude";
+    // the native installer's folder may be missing from the PATH this JVM started with
+    String nativeDir = Path.of(System.getProperty("user.home"), ".local", "bin").toString();
+    return windows ? findOnPath(System.getenv("Path") + File.pathSeparator + nativeDir, "claude") : "claude";
+  }
+
+  /** Resolved per call: Claude Code can move (npm -> native installer) while DevMap keeps running. */
+  private String command() {
+    return command.isBlank() ? defaultCommand() : command;
   }
 
   /** The native installer gives claude.exe, npm gives claude.cmd, and CreateProcess only guesses .exe: look for all on PATH. */
@@ -73,7 +80,7 @@ public class ClaudeCodeProvider implements AgentProvider {
 
   /** callModel: section 9, another model for DEEP verification (null = the configured one). */
   List<String> argv(Path workDir, String callModel) {
-    List<String> argv = new ArrayList<>(List.of(command, "-p", "--output-format", "stream-json", "--verbose",
+    List<String> argv = new ArrayList<>(List.of(command(), "-p", "--output-format", "stream-json", "--verbose",
         "--no-session-persistence", "--setting-sources", "project", "--strict-mcp-config",
         "--mcp-config", workDir.resolve("mcp.json").toString(), "--system-prompt-file", workDir.resolve("system.md").toString(),
         "--tools", "", "--allowed-tools", "mcp__devmap", "--permission-mode", "dontAsk"));
@@ -120,7 +127,7 @@ public class ClaudeCodeProvider implements AgentProvider {
       }
       return result;
     } catch (IOException e) {
-      return new Result(false, "Không chạy được `" + command + "`: " + e.getMessage() + ". Kiểm tra bằng `devmap doctor`.", Usage.ZERO);
+      return new Result(false, "Không chạy được `" + command() + "`: " + e.getMessage() + ". Kiểm tra bằng `devmap doctor`.", Usage.ZERO);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       return new Result(false, "Phiên agent bị ngắt", Usage.ZERO);
