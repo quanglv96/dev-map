@@ -9,6 +9,7 @@ import { renderGraph } from "./views/graph.js";
 import { mountSync, onSync, onSyncEvent, renderConflicts, syncStatus } from "./sync.js";
 import { reportFocus, trayActive } from "./tray.js";
 import { mountAway } from "./away.js";
+import { mountQuota } from "./quota.js";
 import { jiraChip } from "./views/jira.js";
 import { renderLog } from "./views/log.js";
 import { renderRules } from "./views/rules.js";
@@ -417,9 +418,67 @@ function missingRepos() {
     error);
 }
 
+/** Repos found next to the project's repos, not in DevMap yet; null until the first scan ends. */
+let newRepos = null;
+let newReposNote = null;
+
+/** On page load (silent when nothing is new) and from the "Quét dự án" button, which always says what it found. */
+async function scanNewRepos(button) {
+  if (button) {
+    button.disabled = true;
+  }
+  try {
+    newRepos = await api(`${api$}/repos/new`);
+    newReposNote = button && newRepos.length === 0 ? el("p", { class: "ok" }, t("newReposNone")) : null;
+  } catch (err) {
+    newReposNote = el("div");
+    showError(newReposNote, err);
+  }
+  if (route().view === "overview") {
+    renderOverview();
+  }
+}
+
+function newReposCard() {
+  if (!newRepos?.length) {
+    return newReposNote;
+  }
+  const error = el("div");
+  const add = (r) => async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const { config } = await api(api$); // fresh: another tab may have saved the settings meanwhile
+      project = await api(`${api$}/config`, { method: "PUT", body: { ...config, repos: [...config.repos, r] } });
+      newRepos = newRepos.filter((x) => x !== r);
+      if (route().view === "overview") {
+        renderOverview();
+        renderProjectInfo();
+      }
+    } catch (err) {
+      button.disabled = false;
+      showError(error, err);
+    }
+  };
+  return el("section", { class: "card missing-repos" },
+    el("h3", {}, t("newReposTitle", { n: newRepos.length })),
+    el("p", { class: "muted small" }, t("newReposHint")),
+    newRepos.map((r) => el("div", { class: "row" },
+      el("span", { class: "grow" }, el("strong", {}, r.name), " ", el("small", { class: "muted path" }, r.path)),
+      el("input", { class: "short", value: r.baseBranch, title: t("baseBranch"), "aria-label": `${t("baseBranch")} ${r.name}`,
+        oninput: (e) => {
+          r.baseBranch = e.target.value.trim();
+        } }),
+      el("button", { type: "button", class: "secondary small", onclick: add(r) }, t("newReposAdd")))),
+    error);
+}
+
 function renderOverview() {
   const repos = project.config.repos;
-  fill(mid, missingRepos(), el("h2", {}, t("services")),
+  fill(mid, missingRepos(), newReposCard(),
+    el("div", { class: "row" }, el("h2", { class: "grow" }, t("services")),
+      el("button", { type: "button", class: "secondary small", title: t("scanProjectHint"),
+        onclick: (e) => scanNewRepos(e.currentTarget) }, t("scanProject"))),
     repos.length === 0 ? el("p", { class: "muted" }, t("noServices")) : repos.map((r) => el("section", { class: "card" },
       el("h3", {}, r.name, el("span", { class: "muted" }, ` @${r.baseBranch}`)),
       el("small", { class: "muted path" }, r.path ?? t("repoNoPath")),
@@ -466,6 +525,7 @@ async function render() {
       project = saved;
       setHeader();
       renderProjectInfo();
+      scanNewRepos(); // the repo list changed: refresh what Overview offers
     });
   } else if (r.view === "new") {
     renderNewTask(mid, project, (id, masked) => {
@@ -539,6 +599,7 @@ window.addEventListener("hashchange", render);
 
 try {
   await mountSync(name);
+  mountQuota(document.getElementById("quota"));
   await mountAway(document.getElementById("away"), document.getElementById("away-banner"), events);
   project = await api(api$);
   if (project.error) {
@@ -551,6 +612,7 @@ try {
   mountNotifyButton();
   await render();
   listen();
+  scanNewRepos();
   reportFocus(name, () => (route().view === "task" ? route().id : null));
 } catch (err) {
   document.title = `${name} · DevMap`;

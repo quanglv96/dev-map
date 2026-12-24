@@ -2,6 +2,7 @@ package com.devmap.web;
 
 import com.devmap.agent.AgentService;
 import com.devmap.orchestration.Orchestrator;
+import com.devmap.proposal.ProposalService;
 import com.devmap.sync.SyncService;
 import com.devmap.rule.QualityGate;
 import com.devmap.ticket.Task;
@@ -39,8 +40,11 @@ public class DevController {
   private final SyncService sync;
   private final AgentService agents;
   private final Orchestrator orchestrator;
+  private final ProposalService proposals;
 
-  public DevController(TicketGitService dev, TaskService tasks, SyncService sync, AgentService agents, Orchestrator orchestrator) {
+  public DevController(TicketGitService dev, TaskService tasks, SyncService sync, AgentService agents, Orchestrator orchestrator,
+      ProposalService proposals) {
+    this.proposals = proposals;
     this.orchestrator = orchestrator;
     this.dev = dev;
     this.tasks = tasks;
@@ -97,6 +101,7 @@ public class DevController {
   @PostMapping("/dev/waive-gate")
   public void waiveGate(@PathVariable String project, @PathVariable String id, @RequestBody WaiveRequest req) {
     dev.waiveGate(project, id, req.reason(), Actor.PMO);
+    proposals.gateWaived(project, id, req.reason());
     agents.ask(project, id, "sa", "PMO đã bỏ qua quality gate, lý do: " + req.reason().strip()
         + ". Kiểm chứng ticket; phần gate không chạy được thì đối chiếu với lý do này.", false);
   }

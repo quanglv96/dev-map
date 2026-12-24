@@ -46,6 +46,11 @@ public record DevState(List<RepoWork> repos, List<String> approved, boolean dire
       return new RepoWork(repo, path, name, baseBranch, baseCommit, gateHead, pushedHead, pulledAt, gateFailures, waived);
     }
 
+    /** The same code on another branch name: the gate still holds, nothing is pushed from the new name yet. */
+    RepoWork movedTo(String name) {
+      return new RepoWork(repo, worktree, name, baseBranch, baseCommit, gateHead, null, pulledAt, gateFailures, waived);
+    }
+
     RepoWork withBase(String commit, String at) {
       return new RepoWork(repo, worktree, branch, baseBranch, commit, null, pushedHead, at, gateFailures, waived);
     }

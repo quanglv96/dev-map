@@ -59,6 +59,9 @@ class AgentPlugins {
     if (mode == Mode.SYNC) {
       return List.of("senior-partner");
     }
+    if (mode == Mode.SIMPLIFY) {
+      return List.of("code-simplifier", "lsp-java");
+    }
     if (mode == Mode.VERIFY) {
       return List.of("code-review", "senior-partner", "lsp-java");
     }

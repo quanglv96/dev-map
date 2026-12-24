@@ -104,3 +104,6 @@ export function actionButtons(status, actions) {
   }
   return actions.map((a) => (a.feedback ? `reject.${status}` : a.pmoGate ? `approve.${status}` : a.to === "analysis" ? "restore" : a.to));
 }
+
+/** D-106: a question whose answer is "skip the gate"; same rule as GATE_QUESTION in ProposalService. */
+export const gateQuestion = (q) => /\bgate\b/i.test(q) && /bỏ qua|skip|waive/i.test(q);

@@ -41,6 +41,19 @@ public class GraphRepository {
     }
   }
 
+  /** FR-223: utilities.json of a repo, readable JSON; written only when it changed, so its time says when the map did. */
+  public void saveUtilities(Path projectDir, String repo, List<Utilities.Utility> items) {
+    try {
+      Path f = projectDir.resolve("graph").resolve(repo).resolve("utilities.json");
+      String text = JSON.writerWithDefaultPrettyPrinter().writeValueAsString(items) + "\n";
+      if (!Files.exists(f) || !Files.readString(f).equals(text)) {
+        Yaml.writeText(f, text);
+      }
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
   public List<ManualEdge> manualEdges(Path projectDir) {
     Path f = projectDir.resolve("manual-edges.json");
     try {

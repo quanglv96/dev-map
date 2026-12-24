@@ -2,13 +2,16 @@ package com.devmap.agent;
 
 import com.devmap.agent.AgentSession.Mode;
 import com.devmap.agent.AgentSession.Role;
+import com.devmap.config.CleanCodeConfig;
 import com.devmap.config.ProjectService;
 import com.devmap.graph.Graph;
 import com.devmap.graph.Graph.Edge;
 import com.devmap.graph.GraphService;
+import com.devmap.graph.Utilities;
 import com.devmap.rule.ConventionService;
 import com.devmap.rule.RuleService;
 import com.devmap.secret.SecretMasker;
+import com.devmap.ticket.CleanReport;
 import com.devmap.ticket.DocFormat;
 import com.devmap.ticket.RequestCleaner;
 import com.devmap.ticket.Task;
@@ -83,14 +86,15 @@ class ContextBuilder {
   }
 
   String system(String project, Role role) {
-    return system(project, role, new Parts());
+    return system(project, role, null, new Parts(), null);
   }
 
-  private String system(String project, Role role, Parts p) {
+  /** mode SIMPLIFY has its own instructions; id: whose repos' utilities close the prompt (FR-225), null for none. */
+  private String system(String project, Role role, Mode mode, Parts p, String id) {
     StringBuilder sb = new StringBuilder();
-    sb.append(resource("execution.md")).append("\n\n").append(resource("workflow.md")).append("\n\n")
-        .append(resource("ponytail.md")).append("\n\n").append(resource("docs-format.md")).append("\n\n")
-        .append(resource(role == Role.SA ? "sa.md" : "dev.md")).append("\n\n");
+    List<String> files = mode == Mode.SIMPLIFY ? List.of("ponytail.md", "simplify.md")
+        : List.of("execution.md", "workflow.md", "ponytail.md", "docs-format.md", role == Role.SA ? "sa.md" : "dev.md");
+    files.forEach(f -> sb.append(resource(f)).append("\n\n"));
     p.cut("system:prompt", sb);
     // FR-148: static parts in a fixed order, byte-identical between calls (no time, ticket or machine path; sorted lists)
     sb.append("# Coding convention (conventions.md)\n\n");
@@ -104,7 +108,7 @@ class ContextBuilder {
         .append(".\n")
         .append("- Repo của dự án: ").append(projects.get(project).config().repos().stream().map(r -> r.name() + "@" + r.baseBranch())
             .sorted().toList()).append(".\n")
-        .append("- Thư mục tham khảo (chỉ đọc, ngoài repo dự án; list_reference/read_reference): ")
+        .append("- Thư mục tham khảo (chỉ đọc, ngoài repo dự án; list_reference/read_reference, đọc được cả Excel): ")
         .append(new java.util.TreeSet<>(projects.references(project).keySet())).append(".\n");
     p.cut("system:rules", sb);
     // FR-114 / FR-150: the newest lessons only, so the cached part stays bounded; older tagged ones join a matching session prompt
@@ -118,7 +122,112 @@ class ContextBuilder {
       sb.append("\n\n").append(granted);
       p.cut("system:plugins", sb);
     }
+    String shared = id == null ? "" : utilities(project, id);
+    if (!shared.isEmpty()) { // last: it follows the ticket's repos, everything above stays the same for every ticket
+      sb.append(shared);
+      p.cut("system:utilities", sb);
+    }
     return masker.mask(sb.toString(), projects.get(project).config().secrets()).text();
+  }
+
+  /**
+   * FR-225: what the ticket's repos already offer, within max_tokens_per_repo. Over it: the most called ones take half the room, then
+   * those of the ticket's own services, then the most called again.
+   */
+  private String utilities(String project, String id) {
+    CleanCodeConfig cfg = projects.get(project).config().cleanCode();
+    if (!cfg.enabled() || cfg.utilities().maxTokensPerRepo() == 0) {
+      return "";
+    }
+    StringBuilder sb = new StringBuilder();
+    for (String repo : new java.util.TreeSet<>(tasks.detail(project, id).task().repos())) {
+      List<Utilities.Utility> all;
+      List<String> services;
+      try {
+        all = graphs.utilities(project, repo);
+        services = graphs.ticketServices(project, id);
+      } catch (RuntimeException e) {
+        continue; // no index yet
+      }
+      int room = cfg.utilities().maxTokensPerRepo();
+      Set<Utilities.Utility> kept = new LinkedHashSet<>();
+      if (cost(all) <= room) {
+        kept.addAll(all);
+      } else {
+        fill(kept, all, room / 2);
+        fill(kept, all.stream().filter(u -> services.contains("svc:" + rules.serviceOf(project, repo, u.file()))).toList(), room);
+        fill(kept, all, room);
+      }
+      if (!kept.isEmpty()) {
+        sb.append("\n## ").append(repo).append("\n");
+        kept.stream().sorted(java.util.Comparator.comparing(Utilities.Utility::symbol).thenComparing(Utilities.Utility::signature))
+            .forEach(u -> sb.append(utility(u)));
+      }
+    }
+    return sb.isEmpty() ? "" : "\n\n# Tiện ích dùng chung (đã có trong repo: gọi lại, không viết lại; tìm thêm bằng find_similar)\n" + sb;
+  }
+
+  private static void fill(Set<Utilities.Utility> kept, List<Utilities.Utility> from, int room) {
+    int used = cost(kept);
+    for (Utilities.Utility u : from) {
+      int n = TokenLog.estimate(utility(u));
+      if (!kept.contains(u) && used + n <= room) {
+        kept.add(u);
+        used += n;
+      }
+    }
+  }
+
+  private static int cost(java.util.Collection<Utilities.Utility> list) {
+    return list.stream().mapToInt(u -> TokenLog.estimate(utility(u))).sum();
+  }
+
+  private static String utility(Utilities.Utility u) {
+    return "- " + u.symbol() + " | " + u + "\n";
+  }
+
+  private static final int MAX_DIFF = 60_000;
+
+  /** FR-241: the diff, what the clean gate said, the AC and the PMO's reason; never Dev's own account of the code. */
+  Context buildSimplify(String project, String id, String reason, List<String> notes, int sessionNo) {
+    Task t = tasks.detail(project, id).task();
+    List<String> files = new ArrayList<>();
+    Parts p = new Parts();
+    StringBuilder sb = new StringBuilder("# Phiên Rút gọn · ").append(id).append(" · #").append(sessionNo).append("\n\nRepo ")
+        .append(t.repos()).append(". Test và cổng gọn đã đạt trên code này.\n");
+    p.cut("ticket", sb);
+    if (reason != null && !reason.isBlank()) {
+      sb.append("\n## PMO yêu cầu sửa (làm trước)\n\n").append(reason).append('\n');
+      p.cut("pmo", sb);
+    }
+    DocFormat.Section ac = DocFormat.section("analysis.md", raw(project, id, "analysis.md"), "ac");
+    if (ac != null) {
+      files.add("analysis.md#ac");
+      sb.append("\n## Tiêu chí nghiệm thu\n\n").append(ac.text().strip()).append('\n');
+      p.cut("doc:analysis.md#ac", sb);
+    }
+    CleanReport clean = tasks.clean(project, id);
+    if (clean != null) {
+      sb.append("\n## Cổng gọn\n\n");
+      clean.repos().forEach(r -> r.over()
+          .forEach(o -> sb.append("- ").append(r.repo()).append(": vượt ước lượng, ").append(o).append('\n')));
+      clean.violations().forEach(v -> sb.append("- ").append(v).append('\n'));
+      sb.append("- Diff hiện tại: +").append(clean.numbers().added()).append("/-").append(clean.numbers().removed())
+          .append(" dòng, độ phức tạp thêm ").append(clean.numbers().complexity()).append('\n');
+      p.cut("clean", sb);
+    }
+    for (TicketGitService.RepoView r : dev.view(project, id).repos()) {
+      if (r.head() == null || !t.repos().contains(r.repo())) {
+        continue;
+      }
+      String diff = AgentTools.withoutSecretFiles(dev.diff(project, id, r.repo()));
+      sb.append("\n## Diff ").append(r.repo()).append("\n\n```diff\n").append(diff.length() <= MAX_DIFF ? diff.strip()
+          : diff.substring(0, MAX_DIFF) + "\n…(đã cắt; xem tiếp bằng git_diff với file)").append("\n```\n");
+      p.cut("diff", sb);
+    }
+    sb.append(notes(notes)).append("\n## Nhiệm vụ\n\nLàm diff nhỏ hơn, hành vi không đổi. Không có gì đáng bỏ thì kết thúc ngay.\n");
+    p.cut("task", sb);
+    return context(project, id, Role.DEV, Mode.SIMPLIFY, sb, files, p, "dev.simplify");
   }
 
   /** notes: what DevMap did before the session (pull, full scan, PMO's own edits). */
@@ -167,7 +276,7 @@ class ContextBuilder {
       tail.put("lessons", "\n## Bài học cũ liên quan (thẻ khớp ticket)\n\n" + String.join("\n", older) + "\n");
     }
     load(project, id, mode, step, asked, sb, tail, files, p);
-    return context(project, role, sb, files, p, step);
+    return context(project, id, role, mode, sb, files, p, step);
   }
 
   /** FR-144: role · step, the key of the docs.context and docs.budget tables. */
@@ -366,12 +475,12 @@ class ContextBuilder {
     tail.put("task", "\n## Nhiệm vụ\n\n" + trigger.task() + " Luôn ghi summary.md cuối phiên (chỉ sửa mục của mình: "
         + "write_ticket_doc với section).\n" + plugins.stepLine(role, Mode.SYNC, t.status()) + "\n");
     emit(sb, items, "", tail, projects.get(project).config().docs().budget("sync"), files, p);
-    return context(project, role, sb, files, p, "sync." + trigger.kind());
+    return context(project, id, role, Mode.SYNC, sb, files, p, "sync." + trigger.kind());
   }
 
-  private Context context(String project, Role role, StringBuilder sb, List<String> files, Parts p, String step) {
+  private Context context(String project, String id, Role role, Mode mode, StringBuilder sb, List<String> files, Parts p, String step) {
     Parts sys = new Parts();
-    String system = system(project, role, sys);
+    String system = system(project, role, mode, sys, id);
     Map<String, Integer> parts = new LinkedHashMap<>(sys.sizes);
     parts.putAll(p.sizes);
     p.sent.putAll(sys.sent);

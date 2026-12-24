@@ -926,3 +926,71 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
   "Xem chi tiết" mở modal: mức rủi ro, service, mục Tóm tắt của `analysis.md` (không có thì cả file), link plan/AC, và cùng 2 nút quyết định.
   Phím A / R giữ nguyên.
 - Các thẻ trên phòng chat nằm chung một vùng tự cuộn, cao tối đa 32vh; cột giữa không cuộn nữa, phần chat luôn lấp phần còn lại của màn hình.
+
+## D-104 Hết token giữa phiên tự kích hoạt: sự kiện chờ, không FAILED
+- Phiên do sự kiện đồng bộ mở mà hết hạn mức (ví dụ "You've hit your 5-hour limit") → sự kiện về `PENDING`, hàng đợi của ticket nghỉ tới
+  khi hạn mức làm mới rồi tự chạy lại. PMO mở phiên bằng tay thì hết chờ ngay. Trong lúc chờ không báo "Task đứng".
+- Sự kiện giữ phiên bản tài liệu và danh sách repo lúc phiên đầu bắt đầu (`start_*` trong payload), nên phần SA đã sửa trước khi bị ngắt
+  vẫn qua luật cứng (FR-79) khi chạy lại xong.
+- DevMap khởi động lại trong lúc chờ: sự kiện `PENDING` chạy lại ngay; nếu vẫn hết token thì hẹn tiếp.
+
+## D-105 Tự phát hiện repo mới của dự án
+- Mỗi lần mở trang (nên cũng là mỗi lần DevMap khởi động và mở trình duyệt) DevMap liệt kê folder cha của các repo đã khai báo, tìm repo
+  git chưa thuộc dự án nào. Nút **Quét dự án** ở Tổng quan quét lại. Chỉ xem tên folder và file build, không đọc code, không index: không
+  trái AIR-05.
+- Chỉ đề xuất, PMO bấm Thêm mới ghi `config.yml`: folder cha có thể chứa repo không liên quan, và nhánh đang checkout chưa chắc là nhánh nền.
+- Bỏ qua: repo/folder dữ liệu của dự án khác, git worktree, bản clone thứ hai (cùng remote).
+
+## D-106 Gate không đạt: nút bấm thay cho câu hỏi
+- Gate không đạt (ticket `implement`, không có phiên đang chạy): phòng ticket hiện thẻ "Quality gate chưa đạt: <repo>" với **Bỏ qua gate**,
+  **Chạy quality gate**, "Xem lỗi gate". Agent vẫn hỏi về bỏ qua gate thì câu đó ở tab Câu hỏi cũng có nút **Bỏ qua gate**.
+- Bấm một lần là xong, không phải gõ lý do (bổ sung D-65): lý do lấy từ câu hỏi của agent, không có thì ghi "PMO bấm Bỏ qua gate trên thẻ".
+  Còn file cần PMO duyệt (FR-32) hoặc file bí mật thì mở form D-65 với lý do điền sẵn.
+- Bỏ qua gate từ bất kỳ nút nào đều đồng bộ: câu hỏi về gate chuyển sang "PMO đã trả lời", gỡ cờ "Dev tự sửa thất bại" và "môi trường
+  test không chạy được". Câu hỏi khác của agent giữ nguyên.
+- **Giới hạn**: gõ "bỏ qua gate" vào ô trả lời, phòng chat hoặc Telegram vẫn chỉ là tin nhắn cho agent, không đổi trạng thái; phải bấm nút.
+
+## D-107 Agent đọc được file Excel
+- `read_reference`, `list_reference` (tìm bằng `contains`) và `get_snippet` đọc được `.xlsx`, `.xlsm`, `.xls`; không thêm công cụ mới. PMO để
+  file vào thư mục tham khảo (D-70), hoặc file nằm sẵn trong repo.
+- Workbook đổi thành văn bản: dòng 1 là danh sách sheet kèm khoảng dòng, sau đó mỗi hàng có dữ liệu một dòng `Sheet!5 | A=… | C=…`. Công thức
+  lấy giá trị đã tính, ngày ghi dạng ISO, kèm ghi chú của ô, sheet ẩn có đánh dấu. Vẫn tối đa 80 dòng mỗi lần.
+- Che bí mật: ngoài lớp lọc chung, giá trị giống mật khẩu nằm bên phải ô nhãn, hoặc dưới tiêu đề cột, kiểu "password", "token", "mật khẩu" bị che.
+- Thư viện Apache POI (vì cần cả `.xls`, định dạng ngày và số).
+- **Giới hạn**: chỉ đọc, không ghi; file tối đa 10 MB; không đọc ảnh, biểu đồ, `.xlsb`, file có mật khẩu.
+
+## D-108 Branch theo mã Jira khi mã có sau
+- Ticket nhận mã Jira sau khi đã tạo branch: DevMap thay mã ticket trong tên branch bằng mã Jira ở mọi repo của ticket. Branch chưa push thì
+  đổi tên; branch đã push thì tạo và checkout branch mới từ branch cũ, branch cũ trên remote giữ nguyên. Code chưa commit đi theo.
+- Giữ branch cũ khi ticket đã đóng, đang chuyển máy, code thẳng trên nhánh nền, hoặc mã Jira là issue cha dùng chung. Đã có branch trùng tên
+  mới thì không đổi repo nào và ghi lý do vào nhật ký ticket; lần ghi mã Jira sau sẽ thử lại.
+
+## D-109 Code gọn (SRS bổ sung Chất lượng và độ gọn): cổng gọn viết sẵn trong DevMap
+- Khác SRS "Công cụ theo ngôn ngữ": không gọi PMD, CPD, jscpd, ArchUnit, knip, vulture, gocognit… DevMap tự tính trên cây cú pháp đã có
+  (JavaParser, tree-sitter): hàm không ai gọi, độ phức tạp, độ dài, độ sâu lồng, trùng lặp, trừu tượng thừa, tách lớp. Lý do: các công cụ đó
+  chấm cả repo, mỗi ngôn ngữ một bản cài, còn cổng chỉ được chấm dòng trong diff (NFR-16). Không phải cài gì thêm cho phần này.
+- Repo có ngưỡng riêng trong Checkstyle/ESLint thì ngưỡng đó thắng. Lệnh phân tích tĩnh trong Quy tắc vẫn chạy như cũ.
+- Dòng mới không có test: chỉ đọc báo cáo coverage có sẵn và mới hơn code (JaCoCo XML, lcov, coverage.xml, cover.out), không tự chạy
+  coverage. Không có thì ghi "Bỏ qua" trong `verify.md`. Mức Nhẹ: không chấm; Chuẩn: theo cấu hình; Kỹ: luôn chặn.
+- Cổng gọn chỉ chạy khi các bước test đã đạt hoặc được PMO bỏ qua. Vì vậy PMO bỏ qua lỗi test xong vẫn có thể thấy lỗi cổng gọn lần đầu.
+- Cảnh báo chưa sửa thì phải có lý do (`explain_change`, ghi vào `changes.md`) mới chuyển được sang SA. Lỗi "không ai gọi" và "ngoài kế
+  hoạch" cũng qua được bằng lý do; phức tạp, trùng lặp, tách lớp thì phải sửa hoặc PMO bỏ qua gate.
+- Khoá cấu hình thêm ngoài SRS: `unplanned_creation`, `public_api_paths`, `format_commands`, `lint_commands`. Dự án cũ không có mục
+  `clean_code` thì dùng mặc định, tức cổng gọn **bật ngay** sau khi nâng cấp; tắt bằng `clean_code.enabled: false`.
+- Mặc định cho các điểm PMO chưa chốt: hỗ trợ Java, TS/JS, Python, Go; ngưỡng như SRS; **chặn ngay**, không có 2 tuần chỉ cảnh báo (muốn thử
+  thì đổi mức sang `warn`; độ phức tạp, độ dài, trùng lặp chỉ có ngưỡng, đặt 0 để tắt); mức Nhẹ chỉ rút gọn khi cổng có vấn đề.
+
+## D-110 Bước rút gọn
+- Phiên agent riêng, vai Dev, chạy sau khi gate đạt và trước khi SA kiểm chứng. Chỉ nhận diff, vi phạm, AC, `T-n`; không thấy lời giải thích
+  của Dev. DevMap chặn: file ngoài diff, file test, tạo file mới, đổi chữ ký public đang được gọi ở nơi khác.
+- Xong thì chạy lại toàn bộ gate. Không đạt, hoặc phiên bị lỗi hay bị dừng, thì trả cây file về đúng bản trước và SA kiểm bản đó. Lần thử
+  hỏng này không tính vào số lần Dev tự sửa.
+- PMO bấm **Code rườm rà**: ticket về Triển khai, rút gọn chạy với lý do của PMO, SA ghi bài học thẻ `clean-code`. Yêu cầu không làm được
+  trong phạm vi rút gọn thì chuyển thành việc của Dev.
+
+## D-111 Hook sau mỗi lần sửa file, code mẫu, bộ lọc bí mật
+- Định dạng Java: bản dựng sẵn chỉ dọn khoảng trắng và xuống dòng trên dòng vừa sửa; muốn google-java-format hoặc Spotless thì khai
+  `format_commands`. JS/TS dùng Prettier/ESLint của repo, Python dùng ruff, Go dùng gofmt. Formatter đụng dòng cũ thì bị hoàn tác.
+- Mục "Code mẫu" của quy ước do DevMap chọn bằng luật trên code có sẵn, không gọi agent; PMO duyệt như các mục quy ước khác.
+- Bộ lọc bí mật bỏ qua đúng dạng `max_tokens: <số>`, `min_tokens: <số>`, `max_tokens_per_repo: <số>` (tối đa 6 chữ số). Không có ngoại lệ này
+  thì mục `clean_code` trong `config.yml` chặn đồng bộ dữ liệu của chính dự án. Mọi khoá khác có chữ "token" vẫn bị che.

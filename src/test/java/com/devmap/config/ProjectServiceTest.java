@@ -150,6 +150,29 @@ class ProjectServiceTest {
     assertThat(dataRoot).doesNotExist();
   }
 
+  /** Repos dropped next to the project's repos are found; known, other projects', worktrees and second clones are not. */
+  @Test
+  void newReposFindsOnlyUnregisteredSiblings() throws Exception {
+    GitService git = new GitService();
+    git.run(repos.resolve("order-service"), "remote", "add", "origin", "git@github.com:acme/order-service.git");
+    service.create("shop", dataRoot, "#ff8800", shopRepos().subList(0, 1));
+    service.create("other", dataRoot, "#ff8800", shopRepos().subList(1, 2));
+    git.run(repos.resolve("order-service"), "worktree", "add", "-q", "-b", "wt", repos.resolve("order-wt").toString());
+    git.run(repos, "clone", "-q", "order-service", "order-copy");
+    git.run(repos.resolve("order-copy"), "remote", "set-url", "origin", "https://github.com/acme/order-service");
+    Files.createDirectories(repos.resolve("not-a-repo"));
+    assertThat(repos.resolve("order-wt/.git")).isRegularFile();
+    assertThat(repos.resolve("order-copy/.git")).isDirectory();
+
+    List<RepoConfig> found = service.newRepos("shop");
+    assertThat(found).extracting(RepoConfig::name).containsExactly("notification-service");
+    assertThat(service.get("shop").config().repos()).as("scan adds nothing by itself").hasSize(1);
+
+    ProjectConfig c = service.get("shop").config();
+    service.update("shop", c.withRepos(List.of(c.repos().get(0), found.get(0))));
+    assertThat(service.newRepos("shop")).isEmpty();
+  }
+
   /** AC-15 / FR-52: a config.yml with absolute repo paths is migrated once: remote in config.yml, path in workspaces.yml, .bak kept. */
   @Test
   void legacyConfigWithAbsolutePathsIsMigratedOnce() throws Exception {

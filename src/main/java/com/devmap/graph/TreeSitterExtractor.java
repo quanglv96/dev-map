@@ -5,6 +5,8 @@ import com.devmap.graph.FileIndex.HttpCall;
 import com.devmap.graph.FileIndex.Ref;
 import com.devmap.graph.FileIndex.Symbol;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -98,7 +100,7 @@ class TreeSitterExtractor {
         if (!value.isNull() && (value.getType().equals("arrow_function") || value.getType().equals("function_expression"))) {
           nextFn = qualify(owner, text(node.getChildByFieldName("name"), src));
           out.symbols.add(new Symbol("function", nextFn, signature(node, value.getChildByFieldName("body"), src),
-              row(node), node.getEndPoint().getRow() + 1));
+              row(node), node.getEndPoint().getRow() + 1, doc(node.getParent(), src)));
         }
       }
       case "decorated_definition" -> decorators(node, src, owner, out);
@@ -201,7 +203,25 @@ class TreeSitterExtractor {
   }
 
   private Symbol symbol(String kind, String name, TSNode node, byte[] src) {
-    return new Symbol(kind, name, signature(node, node.getChildByFieldName("body"), src), row(node), node.getEndPoint().getRow() + 1);
+    return new Symbol(kind, name, signature(node, node.getChildByFieldName("body"), src), row(node), node.getEndPoint().getRow() + 1,
+        doc(node, src));
+  }
+
+  /** FR-223: a Python docstring, else the comment right above the declaration (JSDoc, Go doc). */
+  private static String doc(TSNode node, byte[] src) {
+    TSNode body = node.getChildByFieldName("body");
+    if (node.getType().endsWith("_definition") && !body.isNull() && body.getNamedChildCount() > 0
+        && body.getNamedChild(0).getNamedChildCount() > 0 && body.getNamedChild(0).getNamedChild(0).getType().equals("string")) {
+      return DocLine.of(unquote(text(body.getNamedChild(0).getNamedChild(0), src)));
+    }
+    TSNode top = node.getParent() != null && !node.getParent().isNull() && node.getParent().getType().equals("export_statement")
+        ? node.getParent() : node;
+    TSNode above = top.getPrevNamedSibling();
+    if (above == null || above.isNull() || !above.getType().equals("comment") || row(top) - above.getEndPoint().getRow() > 2) {
+      return null;
+    }
+    return DocLine.of(text(above, src).replaceAll("^/\\*+|\\*+/$|(?m)^\\s*(\\*|//)", " ").split("(?m)^\\s*@", 2)[0]
+        .replaceAll("\\s+", " "));
   }
 
   /** Declaration text up to the body: the signature without the implementation. */
@@ -226,5 +246,135 @@ class TreeSitterExtractor {
 
   private static String unquote(String s) {
     return s.replaceAll("^[rbfu]*[\"'`]+|[\"'`]+$", "");
+  }
+
+  // ---------------------------------------------------------------- shape for the clean gate (FR-233)
+
+  private static final Set<String> LOOPS = Set.of("for_statement", "for_in_statement", "while_statement", "do_statement",
+      "switch_statement", "expression_switch_statement", "type_switch_statement", "select_statement", "match_statement", "catch_clause",
+      "except_clause");
+  private static final Set<String> FUNCTIONS = Set.of("function_declaration", "generator_function_declaration", "function_definition",
+      "method_definition", "method_declaration");
+
+  /** Complexity and nesting of the function being measured. */
+  private static final class Counter {
+    int complexity;
+    int depth;
+  }
+
+  CodeShape shape(String text) {
+    byte[] src = text.getBytes(StandardCharsets.UTF_8);
+    TSParser parser = new TSParser();
+    parser.setLanguage(language);
+    List<CodeShape.Fn> functions = new ArrayList<>();
+    List<CodeShape.Type> types = new ArrayList<>();
+    TSNode root = parser.parseString(null, text).getRootNode();
+    shape(root, src, "", functions, types);
+    return new CodeShape(lang, functions, types, List.of());
+  }
+
+  private void shape(TSNode node, byte[] src, String owner, List<CodeShape.Fn> functions, List<CodeShape.Type> types) {
+    String type = node.getType();
+    String nextOwner = owner;
+    TSNode value = type.equals("variable_declarator") ? node.getChildByFieldName("value") : null;
+    boolean arrow = value != null && !value.isNull() && (value.getType().equals("arrow_function")
+        || value.getType().equals("function_expression"));
+    if (type.equals("class_declaration") || type.equals("abstract_class_declaration") || type.equals("class_definition")) {
+      nextOwner = text(node.getChildByFieldName("name"), src);
+      types.add(new CodeShape.Type("class", nextOwner, row(node), node.getEndPoint().getRow() + 1, Set.of(), List.of()));
+    } else if (FUNCTIONS.contains(type) || arrow) {
+      String receiver = type.equals("method_declaration") ? text(node.getChildByFieldName("receiver"), src).replaceAll("[()*]", " ").trim()
+          .replaceAll(".*\\s", "") : owner;
+      functions.add(function(node, arrow ? value : node, qualify(receiver, text(node.getChildByFieldName("name"), src)), src));
+    }
+    for (int i = 0; i < node.getNamedChildCount(); i++) {
+      shape(node.getNamedChild(i), src, nextOwner, functions, types);
+    }
+  }
+
+  private CodeShape.Fn function(TSNode node, TSNode fn, String symbol, byte[] src) {
+    TSNode body = fn.getChildByFieldName("body");
+    Counter c = new Counter();
+    if (!body.isNull()) {
+      measure(body, src, 0, 0, c);
+    }
+    List<String> params = new ArrayList<>();
+    TSNode list = fn.getChildByFieldName("parameters");
+    for (int i = 0; !list.isNull() && i < list.getNamedChildCount(); i++) {
+      Matcher m = Pattern.compile("^[\\w$]+").matcher(text(list.getNamedChild(i), src).replaceFirst("^\\*+", ""));
+      if (m.find() && !Set.of("self", "cls", "public", "private", "protected", "readonly").contains(m.group())) {
+        params.add(m.group());
+      }
+    }
+    String code = text(body, src);
+    // a decorated function (@app.get, @Get()) or an exported one of a framework file is called from outside
+    Set<String> marks = new java.util.TreeSet<>();
+    TSNode parent = node.getParent();
+    if (parent != null && !parent.isNull() && parent.getType().equals("decorated_definition")
+        || node.getPrevNamedSibling() != null && !node.getPrevNamedSibling().isNull()
+        && node.getPrevNamedSibling().getType().equals("decorator")) {
+      marks.add("decorator");
+    }
+    String name = symbol.substring(symbol.lastIndexOf('.') + 1);
+    return new CodeShape.Fn(symbol, symbol + "(" + params.size() + ")", row(node), node.getEndPoint().getRow() + 1, c.complexity, c.depth,
+        params, params.stream().filter(p -> !p.startsWith("_") && !Pattern.compile("(?<![\\w$])" + Pattern.quote(p) + "(?![\\w$])")
+            .matcher(code).find()).toList(), marks, !name.startsWith("_"), false, false, signature(node, body, src));
+  }
+
+  private static void measure(TSNode n, byte[] src, int nest, int level, Counter c) {
+    String type = n.getType();
+    if (type.equals("if_statement")) {
+      measureIf(n, src, nest, level, c, false);
+      return;
+    }
+    if (LOOPS.contains(type) || type.equals("ternary_expression") || type.equals("conditional_expression")) {
+      c.complexity += 1 + nest;
+      boolean ternary = !LOOPS.contains(type);
+      c.depth = Math.max(c.depth, ternary ? level : level + 1);
+      children(n, src, nest + 1, ternary ? level : level + 1, c);
+      return;
+    }
+    if (type.equals("boolean_operator") || type.equals("binary_expression")) {
+      String op = operator(n, src);
+      TSNode parent = n.getParent();
+      if (op.matches("&&|\\|\\||and|or") && !(parent.getType().equals(type) && operator(parent, src).equals(op))) {
+        c.complexity++;
+      }
+    }
+    boolean nested = type.equals("arrow_function") || type.equals("function_expression") || type.equals("func_literal")
+        || type.equals("lambda") || FUNCTIONS.contains(type);
+    children(n, src, nested ? nest + 1 : nest, level, c);
+  }
+
+  private static void measureIf(TSNode n, byte[] src, int nest, int level, Counter c, boolean elseIf) {
+    c.complexity += elseIf ? 1 : 1 + nest;
+    c.depth = Math.max(c.depth, level + 1);
+    TSNode other = n.getChildByFieldName("alternative");
+    for (int i = 0; i < n.getNamedChildCount(); i++) {
+      TSNode child = n.getNamedChild(i);
+      boolean alternative = child.getType().equals("else_clause") || child.getType().equals("elif_clause")
+          || !other.isNull() && child.getStartByte() == other.getStartByte();
+      if (!alternative) {
+        measure(child, src, nest + 1, level + 1, c);
+        continue;
+      }
+      TSNode inner = child.getType().equals("else_clause") && child.getNamedChildCount() > 0 ? child.getNamedChild(0) : child;
+      if (inner.getType().equals("if_statement")) {
+        measureIf(inner, src, nest, level, c, true);
+      } else {
+        c.complexity++;
+        children(child, src, nest + 1, level + 1, c);
+      }
+    }
+  }
+
+  private static void children(TSNode n, byte[] src, int nest, int level, Counter c) {
+    for (int i = 0; i < n.getNamedChildCount(); i++) {
+      measure(n.getNamedChild(i), src, nest, level, c);
+    }
+  }
+
+  private static String operator(TSNode n, byte[] src) {
+    return text(n.getChildByFieldName("operator"), src);
   }
 }

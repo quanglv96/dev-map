@@ -2,7 +2,7 @@
 // Runs in mvn verify (npm test) with the project-local Node.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { acProgress, actionButtons, grouped, needsYou, steps, tone } from "../../main/resources/static/assets/flow.js";
+import { acProgress, actionButtons, gateQuestion, grouped, needsYou, steps, tone } from "../../main/resources/static/assets/flow.js";
 
 const task = (id, status, extra = {}) => ({ id, status, riskLevel: "STANDARD", approvalRound: 0, updated: "2026-11-16 10:00",
   flags: { fileOverlap: [], dependsOn: [], skippedSteps: [] }, ...extra });
@@ -57,4 +57,10 @@ test("AC đạt: AC rows of verify.md that point to an evidence file", () => {
   const analysis = "## AC\n- AC-1 a\n- AC-2 b\n- AC-3 c";
   const verify = "| AC | Bằng chứng |\n|---|---|\n| AC-1 | evidence/2026-gate.md |\n| AC-2 | chưa có |\n| AC-3 | evidence/x-test.md |";
   assert.deepEqual(acProgress(analysis, verify), { total: 3, passed: 2 });
+});
+
+test("D-106: only a question about skipping the gate gets the button", () => {
+  assert.ok(gateQuestion('Gate fio-service: bấm "Bỏ qua gate", hay làm ticket riêng?'));
+  assert.ok(!gateQuestion("Bỏ qua đơn đã huỷ khi gọi API gateway?"));
+  assert.ok(!gateQuestion("Gate chạy bằng Maven hay Gradle?"));
 });

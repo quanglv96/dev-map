@@ -3,6 +3,7 @@ import { api, el, fill, setFavicon, settingsNav, showError } from "./lib.js";
 import { renderCloneForm, syncPill } from "./sync.js";
 import { renderTraySettings } from "./tray.js";
 import { mountAway } from "./away.js";
+import { mountQuota } from "./quota.js";
 import { renderTelegramSettings } from "./telegram.js";
 
 applyI18n();
@@ -22,6 +23,20 @@ function serviceCount(project) {
 /** FR-56: one sync state per project, refreshed by the "sync" events. */
 const syncStates = new Map();
 
+/** Every page load (so every DevMap start) looks once for repos added next to each project's repos. */
+const newRepoScans = new Map();
+
+function newRepoBadge(name) {
+  const badge = el("a", { href: `/${name}`, class: "small" });
+  if (!newRepoScans.has(name)) {
+    newRepoScans.set(name, api(`/api/projects/${encodeURIComponent(name)}/repos/new`).catch(() => []));
+  }
+  newRepoScans.get(name).then((found) => {
+    badge.textContent = found.length ? ` · ${t("newReposBadge", { n: found.length })}` : "";
+  });
+  return badge;
+}
+
 async function loadProjects() {
   try {
     const [projects, states] = await Promise.all([api("/api/projects"), api("/api/sync").catch(() => [])]);
@@ -37,7 +52,7 @@ async function loadProjects() {
       el("span", { class: "muted" }, p.error
         ? ""
         : ` · ${p.config.repos.length} ${t("repos").toLowerCase()} · ${serviceCount(p)} ${t("services").toLowerCase()}`),
-      p.error ? el("span", { class: "error" }, " " + p.error) : null,
+      p.error ? el("span", { class: "error" }, " " + p.error) : newRepoBadge(p.name),
       el("small", { class: "muted path" }, p.dataDir),
       el("button", { type: "button", class: "link danger", onclick: () => unregister(p.name) }, t("unregister"))
     ))));
@@ -173,6 +188,7 @@ events.addEventListener("sync", (e) => {
 loadOverview();
 renderTraySettings(document.getElementById("tray-settings"));
 renderTelegramSettings(document.getElementById("telegram-settings"));
+mountQuota(document.getElementById("quota"));
 mountAway(document.getElementById("away"), document.getElementById("away-banner"), events);
 
 // FR-46 / FR-57: a new machine clones a project's data repo, or imports a zip; turning sync on is in each project's settings

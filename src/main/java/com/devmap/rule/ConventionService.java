@@ -69,6 +69,7 @@ public class ConventionService {
   public synchronized View collect(String project) {
     Project p = project(project);
     StringBuilder sb = new StringBuilder(BEGIN).append("\n## Thu thập từ code (DevMap, ").append(now()).append(")\n");
+    CodeSamples samples = new CodeSamples();
     for (RepoConfig rc : p.config().repos()) {
       String head = git.resolveBranch(rc.dir(), rc.baseBranch());
       sb.append("\n### ").append(rc.name()).append(" (`").append(rc.baseBranch()).append("`)\n\n");
@@ -77,10 +78,13 @@ public class ConventionService {
         continue;
       }
       Stats stats = new Stats();
-      git.readFiles(rc.dir(), head, this::wanted, stats::add);
+      git.readFiles(rc.dir(), head, this::wanted, (path, bytes) -> {
+        stats.add(path, bytes);
+        samples.add(rc.name(), path, new String(bytes, StandardCharsets.UTF_8));
+      });
       sb.append(stats.markdown());
     }
-    sb.append(END);
+    sb.append(samples.markdown()).append(END);
     String text = repo.readConventions(dir(project)).replace("\nChưa thu thập.\n", "\n");
     Matcher m = SECTION.matcher(text);
     text = m.find() ? m.replaceFirst(Matcher.quoteReplacement(sb.toString())) : text.stripTrailing() + "\n\n" + sb + "\n";

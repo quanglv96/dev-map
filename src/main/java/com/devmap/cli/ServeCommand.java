@@ -6,6 +6,7 @@ import com.devmap.graph.GraphService;
 import com.devmap.sync.SyncService;
 import com.devmap.telegram.TelegramService;
 import com.devmap.tray.BrowserOpener;
+import com.devmap.tray.QuotaTray;
 import com.devmap.tray.StartupShortcut;
 import com.devmap.tray.TrayService;
 import com.devmap.web.EventController;
@@ -106,6 +107,9 @@ class ServeCommand implements Callable<Integer> {
     ctx.getBean(TelegramService.class).start(); // away mode over Telegram: idle until configured and switched on
     TrayService tray = ctx.getBean(TrayService.class);
     boolean hasTray = !noTray && tray.start(() -> System.exit(0));
+    if (hasTray && ctx.getEnvironment().getProperty("devmap.quota.taskbar", Boolean.class, true)) {
+      ctx.getBean(QuotaTray.class).start(); // 5-hour and 7-day quota icons in the tray; off with devmap.quota.taskbar=false
+    }
     boolean stopsWithTabs = !keepRunning && !hasTray; // D-61: with an icon DevMap must still notify after the browser is closed
     System.out.println();
     System.out.println("DevMap: " + url);

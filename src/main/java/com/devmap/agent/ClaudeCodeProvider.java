@@ -106,7 +106,10 @@ public class ClaudeCodeProvider implements AgentProvider {
       ProcessBuilder pb = new ProcessBuilder(argv(dir,
           call.model())).directory(dir.toFile()).redirectError(dir.resolve("stderr.txt").toFile());
       // run_quality_gate runs builds and tests for minutes: let the tool call live as long as the session
-      pb.environment().put("MCP_TOOL_TIMEOUT", String.valueOf(TimeUnit.MINUTES.toMillis(timeoutMinutes)));
+      String toolTimeout = String.valueOf(TimeUnit.MINUTES.toMillis(timeoutMinutes));
+      pb.environment().put("MCP_TOOL_TIMEOUT", toolTimeout);
+      // separate limit, 5 minutes by default: the HTTP reply sends nothing until the gate is done
+      pb.environment().put("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", toolTimeout);
       Process p = pb.start();
       running.put(call.sessionToken(), p);
       CompletableFuture.delayedExecutor(timeoutMinutes, TimeUnit.MINUTES).execute(p::destroyForcibly);

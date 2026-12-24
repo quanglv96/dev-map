@@ -20,8 +20,15 @@ public record FileIndex(
     List<Ref> refs,
     List<String> composeDeps) {
 
-  /** kind: class | interface | enum | method | function. line/endLine let the agent ask for a snippet later. */
-  public record Symbol(String kind, String name, String signature, int line, int endLine) {
+  /**
+   * kind: class | interface | enum | method | function. line/endLine let the agent ask for a snippet later; doc: first Javadoc/docstring
+   * line (FR-223), null when there is none.
+   */
+  @JsonInclude(JsonInclude.Include.NON_EMPTY)
+  public record Symbol(String kind, String name, String signature, int line, int endLine, String doc) {
+    public Symbol(String kind, String name, String signature, int line, int endLine) {
+      this(kind, name, signature, line, endLine, null);
+    }
   }
 
   /** An API this file serves: REST mapping, OpenAPI operation, route, or gRPC rpc (method "RPC"). */
@@ -77,7 +84,8 @@ public record FileIndex(
   /** FR-36: the index is written into the data folder, so signatures and URLs go through the masker first. */
   FileIndex mask(UnaryOperator<String> m) {
     return new FileIndex(lang,
-        symbols.stream().map(s -> new Symbol(s.kind(), s.name(), m.apply(s.signature()), s.line(), s.endLine())).toList(),
+        symbols.stream().map(s -> new Symbol(s.kind(), s.name(), m.apply(s.signature()), s.line(), s.endLine(),
+            s.doc() == null ? null : m.apply(s.doc()))).toList(),
         endpoints, httpCalls.stream().map(h -> new HttpCall(h.method(), h.host() == null ? null : m.apply(h.host()),
             h.path() == null ? null : m.apply(h.path()), h.from())).toList(),
         topics, tables, refs, composeDeps);

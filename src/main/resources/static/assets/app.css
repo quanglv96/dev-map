@@ -282,6 +282,9 @@ pre.diff span.del { background: rgb(248 113 113 / 15%); color: #fecaca; }
 .usage-box > summary { list-style: none; font-size: 13px; color: var(--muted); padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--raise); cursor: pointer; }
 .usage-box > summary:hover { border-color: var(--line-strong); color: var(--text); }
 .usage-box > summary::-webkit-details-marker { display: none; }
+.usage-box > summary.quota-sum { font-variant-numeric: tabular-nums; }
+.usage-box > summary.quota-sum.warn { color: var(--st-review); }
+.usage-box > summary.quota-sum.full { color: var(--danger); }
 .usage-box > div { position: absolute; right: 0; top: 30px; z-index: 30; width: 320px; background: var(--panel);
   border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 10px 12px; font-size: 13px; box-shadow: var(--shadow); }
 .usage-box .meter { height: 6px; background: var(--raise); border-radius: 3px; overflow: hidden; margin: 2px 0 8px; }
@@ -477,6 +480,7 @@ body.offline .decide button, body.offline .action-bar button { pointer-events: n
   background: var(--panel); color: var(--text); padding: 16px 20px; }
 .proposal-dialog::backdrop { background: rgb(0 0 0 / 60%); }
 .proposal-dialog h3 { margin: 0; }
+.jira-dialog { width: min(1000px, 94vw); }
 .proposal-body { margin: 8px 0; overflow-wrap: anywhere; }
 .proposal-body pre, .proposal-body table { max-width: 100%; overflow-x: auto; display: block; }
 .col.right > .tabs { margin-top: 0; }

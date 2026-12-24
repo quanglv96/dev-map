@@ -124,7 +124,7 @@ class RuleServiceTest {
         "repository, service, web", "inject qua constructor", "[MASKED_IP]").doesNotContain("10.1.2.3");
     String secretInEnv = Files.readString(repos.resolve("order-service/.env")).lines()
         .filter(l -> l.contains("=")).findFirst().orElseThrow().split("=", 2)[1].strip();
-    assertThat(v.content()).doesNotContain(secretInEnv);
+    assertThat(v.content()).contains("Code mẫu", "**Controller** (`", "**Service** (`").doesNotContain(secretInEnv); // FR-247
 
     assertThat(conv.approve("shop").approved()).isTrue();
     v = conv.collect("shop");
@@ -315,5 +315,20 @@ class RuleServiceTest {
     assertThat(bad.steps()).extracting(QualityGate.Step::passed).containsExactly(false, false, false);
     assertThat(bad.steps().get(0).output()).contains("OrderReportController");
     assertThat(bad.steps().get(2).output()).contains("chưa cấu hình");
+  }
+
+  /** A gate whose agent session ended is killed at once instead of holding the git lock until the step's timeout. */
+  @Test
+  void commandOfAnEndedSessionIsKilled(@TempDir Path dir) {
+    boolean win = System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).contains("win");
+    String hang = win ? "ping -n 60 127.0.0.1" : "sleep 60";
+    long t0 = System.nanoTime();
+    java.util.function.BooleanSupplier ended = () -> System.nanoTime() - t0 > 1_500_000_000L;
+    assertThatThrownBy(() -> QualityGate.cancellable(ended, () -> QualityGate.command("unit_test", hang, dir, 5)))
+        .isInstanceOf(java.util.concurrent.CancellationException.class);
+    assertThat(java.time.Duration.ofNanos(System.nanoTime() - t0)).isLessThan(java.time.Duration.ofSeconds(20));
+    assertThat(ProcessHandle.current().descendants().filter(ProcessHandle::isAlive)
+        .filter(p -> p.info().command().orElse("").toLowerCase(java.util.Locale.ROOT).matches(".*(ping|sleep)(\\.exe)?"))).isEmpty();
+    QualityGate.checkCancelled(); // cleared: the pooled thread's next call is not cancelled
   }
 }

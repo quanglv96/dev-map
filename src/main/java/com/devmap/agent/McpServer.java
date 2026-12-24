@@ -44,7 +44,7 @@ public class McpServer {
       case "ping" -> res.putObject("result");
       case "tools/list" -> {
         var list = res.putObject("result").putArray("tools");
-        tools.list(s.role).forEach(t -> list.addObject().put("name", t.name()).put("description", t.description())
+        tools.list(s).forEach(t -> list.addObject().put("name", t.name()).put("description", t.description())
             .set("inputSchema", t.schema()));
       }
       case "tools/call" -> {

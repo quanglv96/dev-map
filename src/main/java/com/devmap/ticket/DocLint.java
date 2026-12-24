@@ -172,7 +172,21 @@ public final class DocLint {
     if (table && !t.columns().contains("estimate")) {
       out.add(new Issue("warn", "plan.md", "T_ESTIMATE", "bảng T-n thiếu cột \"Ước lượng\" (ví dụ 4h, 1d)"));
     }
+    Map<String, String> fields = new java.util.LinkedHashMap<>(); // FR-228 / FR-229
+    fields.put("reuse", "\"Dùng lại\" (hàm/class có sẵn, tra bằng find_similar; hoặc \"Không\")");
+    fields.put("create", "\"Được tạo mới\" (hàm/class/file mới được phép; hoặc \"Không\")");
+    fields.put("diff", "\"Ước lượng diff\" (ví dụ 2 file, +40/-5)");
+    List<String> absent = fields.entrySet().stream().filter(f -> !t.columns().contains(f.getKey())).map(Map.Entry::getValue).toList();
+    if (!absent.isEmpty()) {
+      out.add(new Issue("warn", "plan.md", "T_CLEAN", t.items().stream().map(PlanItems.Item::id).toList() + " thiếu trường "
+          + String.join(", ", absent)));
+    }
     for (PlanItems.Item i : t.items()) {
+      if (t.columns().contains("reuse") && i.reuse().isBlank() || t.columns().contains("create") && i.create().isBlank()
+          || t.columns().contains("diff") && PlanItems.diffSize(i.diff()) == null) {
+        out.add(new Issue("warn", "plan.md", "T_CLEAN", i.id() + " để trống Dùng lại / Được tạo mới, hoặc Ước lượng diff không có số dòng "
+            + "(+thêm/-bớt)"));
+      }
       if (table && (i.repo().isBlank() || i.repo().matches(".*(,|;|\\+| và | and ).*"))) {
         out.add(new Issue("warn", "plan.md", "T_REPO", i.id() + " phải thuộc đúng một repo (tách theo repo)"));
       }

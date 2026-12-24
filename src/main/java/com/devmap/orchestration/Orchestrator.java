@@ -1,6 +1,7 @@
 package com.devmap.orchestration;
 
 import com.devmap.agent.AgentService;
+import com.devmap.agent.AgentService.QuotaReset;
 import com.devmap.agent.AgentService.SessionEnded;
 import com.devmap.agent.ChatMessage.Card;
 import com.devmap.config.Project;
@@ -48,6 +49,8 @@ public class Orchestrator {
   private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
   private static final Set<String> DEV_TYPES = Set.of("BUG_FOUND", "SOLUTION_CHANGE", "SCOPE_CHANGE");
   private static final int SUMMARY_LINES = 10;
+  private static final String START = "start_";
+  private static final String START_REPOS = "start_repos";
 
   private final TaskService tasks;
   private final ProposalService proposals;
@@ -171,6 +174,9 @@ public class Orchestrator {
       if (agents.busy(project, id, next.kind().role)) {
         return; // the running session's SessionEnded continues the lane
       }
+      if (agents.waitingQuota(project, id)) {
+        return; // out of tokens: QuotaReset, or the end of a session the PMO starts, continues the lane
+      }
       RoomConfig room = room(project);
       long lastHour = all.stream().filter(e -> e.started() != null && LocalDateTime.parse(e.started(), TIME)
           .isAfter(LocalDateTime.now().minusHours(1))).count();
@@ -260,14 +266,47 @@ public class Orchestrator {
     kick(e.project(), e.taskId());
   }
 
+  /** The account has tokens again: the event that ran out of them (and what queued up behind it) runs. */
+  @EventListener
+  public void onQuotaReset(QuotaReset e) {
+    kick(e.project(), e.taskId());
+  }
+
+  /**
+   * Out of tokens: the event is pending again instead of failed. It keeps the document versions and repos its first session started
+   * from, so what that session already changed is still classified by the hard rule when the rerun ends.
+   */
+  private void requeue(SessionEnded e, SyncEvent ev) {
+    Map<String, String> payload = new LinkedHashMap<>(ev.payload());
+    e.startVersions().forEach((doc, v) -> payload.putIfAbsent(START + doc, String.valueOf(v)));
+    payload.putIfAbsent(START_REPOS, String.join(",", e.startRepos()));
+    events.update(tasks.folder(e.project(), e.taskId()), ev.id(), x -> new SyncEvent(x.id(), x.kind(), "PENDING", x.created(), null,
+        null, payload, x.origin(), x.round(), "hết token ở phiên #" + e.messageId() + ", chờ hạn mức làm mới"));
+  }
+
+  private static SessionEnded fromFirstStart(SessionEnded e, SyncEvent ev) {
+    if (ev == null || ev.get(START_REPOS) == null) {
+      return e;
+    }
+    Map<String, Integer> versions = new LinkedHashMap<>(e.startVersions());
+    versions.replaceAll((doc, v) -> Integer.valueOf(ev.payload().getOrDefault(START + doc, String.valueOf(v))));
+    List<String> repos = ev.get(START_REPOS).isEmpty() ? List.of() : List.of(ev.get(START_REPOS).split(","));
+    return new SessionEnded(e.project(), e.taskId(), e.role(), e.mode(), e.trigger(), e.messageId(), e.ok(), e.waiting(),
+        e.startStatus(), versions, repos);
+  }
+
   private void ended(SessionEnded e) {
     String project = e.project();
     String id = e.taskId();
     SyncEvent ev = e.trigger() == null ? null : events.read(tasks.folder(project, id)).stream()
         .filter(x -> x.id().equals(e.trigger())).findFirst().orElse(null);
+    if (ev != null && e.waiting()) {
+      requeue(e, ev);
+      return;
+    }
     try {
       if (e.role().equals("SA")) {
-        afterSa(e, ev);
+        afterSa(fromFirstStart(e, ev), ev);
       }
       if (ev != null) {
         summary(project, id, ev, e.ok());

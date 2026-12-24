@@ -48,7 +48,8 @@ public final class DocFormat {
           sec("d", "Quyết định"), sec("t", "Việc theo repo"), sec("r", "Rủi ro"),
           new Sec("code-dang-lam", "Ảnh hưởng tới code đang làm", false)),
       "verify.md", List.of(sec("tom-tat", "Tóm tắt"), sec("ac-test", "AC → test → kết quả"), sec("ngoai-ac", "Thay đổi ngoài AC"),
-          sec("cho-goi", "Chỗ gọi đã kiểm"), new Sec("bo-qua", "Bước đã bỏ qua", false)),
+          sec("cho-goi", "Chỗ gọi đã kiểm"), new Sec("toi-thieu", "Tối thiểu", false),
+          new Sec("bo-qua", "Bước đã bỏ qua", false)),
       "summary.md", List.of(sec("trang-thai", "Trạng thái"), sec("da-chot", "Đã chốt"), sec("dang-lam", "Đang làm"),
           sec("con-mo", "Còn mở")));
 

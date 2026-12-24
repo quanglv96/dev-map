@@ -67,6 +67,25 @@ class GraphServiceTest {
         .containsExactlyInAnyOrder("order-service", "payment-service", "notification-service");
   }
 
+  /** AC-114 / FR-223 → FR-226: the utilities map follows the index, which follows git diff; similar functions come without an LLM. */
+  @Test
+  void utilitiesMapFollowsGitDiff() throws Exception {
+    graphs.update("shop", true);
+    Path map = graphDir.resolve("order-service/utilities.json");
+    assertThat(Files.readString(map)).contains("MoneyUtils.round", "Rounds an amount to the nearest cent").doesNotContain("LegacyReport");
+    SampleRepos.commit(repos.resolve("order-service"), "test", Map.of("src/main/java/com/shop/order/common/TextUtils.java",
+        "package com.shop.order.common;\n\npublic final class TextUtils {\n  /** Cuts a text to a number of characters. */\n"
+            + "  public static String clip(String text, int max) {\n    return text.substring(0, max);\n  }\n}\n"));
+    Report r = graphs.update("shop", false);
+    assertThat(r.repos()).filteredOn(x -> x.repo().equals("order-service")).singleElement()
+        .satisfies(x -> assertThat(x.parsed()).as("only the changed file is read").isEqualTo(1));
+    assertThat(Files.readString(map)).contains("TextUtils.clip", "MoneyUtils.round");
+    assertThat(graphs.similar("shop", List.of("order-service"), "roundAmount", "BigDecimal roundAmount(BigDecimal amount)", "",
+        java.util.Set.of())).first().satisfies(x -> assertThat(x.toString()).contains("MoneyUtils.round", "common/MoneyUtils.java:"));
+    assertThat(graphs.similar("shop", List.of("order-service"), "sendEmail", "void sendEmail(String to)", "",
+        java.util.Set.of())).isEmpty();
+  }
+
   /** FR-19/20: one graph across 3 repos with services, APIs, signatures, tables, topics and calls with confidence. */
   @Test
   void fullScanBuildsCrossRepoGraph() throws Exception {
@@ -102,8 +121,8 @@ class GraphServiceTest {
   void indexHoldsNoSecretsAndNeverReadsEnvFiles() throws Exception {
     graphs.update("shop", true);
     String all;
-    try (Stream<Path> files = Files.list(graphDir)) {
-      all = String.join("", files.map(f -> {
+    try (Stream<Path> files = Files.walk(graphDir)) {
+      all = String.join("", files.filter(Files::isRegularFile).map(f -> {
         try {
           return Files.readString(f);
         } catch (Exception e) {

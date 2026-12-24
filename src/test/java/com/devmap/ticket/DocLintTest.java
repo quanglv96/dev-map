@@ -52,9 +52,9 @@ public class DocLintTest {
       - D-1: Lưu tổng đã hoàn trên Order.
 
       ## Việc theo repo {#t}
-      | Mã | Repo | File | Mô tả | AC | Phụ thuộc | Ước lượng |
-      |---|---|---|---|---|---|---|
-      | T-1 | order-service | RefundService | Chặn hoàn vượt giá đơn | AC-1, AC-2 | Không | 4h |
+      | Mã | Repo | File | Mô tả | AC | Phụ thuộc | Ước lượng | Dùng lại | Được tạo mới | Ước lượng diff |
+      |---|---|---|---|---|---|---|---|---|---|
+      | T-1 | order-service | RefundService | Chặn hoàn vượt giá đơn | AC-1, AC-2 | Không | 4h | MoneyUtils.round | Không | 1 file, +20/-3 |
 
       ## Rủi ro {#r}
       - R-1: Hoàn đồng thời hai lần; khoá theo đơn.
@@ -133,6 +133,25 @@ public class DocLintTest {
   }
 
   /** FR-144: writing one section keeps every other one; a missing section goes to its place in the fixed order. */
+  /** AC-116: a T-n without "Dùng lại", "Được tạo mới" or a line count is a warning, never an error. */
+  @Test
+  void workItemsNameWhatTheyReuseAndCreate() {
+    assertThat(PlanItems.parse(PLAN).get(0)).satisfies(i -> {
+      assertThat(i.reuse()).isEqualTo("MoneyUtils.round");
+      assertThat(i.create()).isEqualTo("Không");
+      assertThat(PlanItems.diffSize(i.diff())).isEqualTo(new PlanItems.DiffSize(1, 20, 3));
+      assertThat(i.estimateDays()).isEqualTo(0.5);
+    });
+    String noColumn = PLAN.replace(" Được tạo mới |", " Khác |");
+    String noLines = PLAN.replace("1 file, +20/-3", "nhỏ");
+    for (String plan : List.of(noColumn, noLines)) {
+      assertThat(lint(Map.of("analysis.md", ANALYSIS, "plan.md", plan))).singleElement().satisfies(i -> {
+        assertThat(i.code()).isEqualTo("T_CLEAN");
+        assertThat(i.error()).isFalse();
+      });
+    }
+  }
+
   @Test
   void replaceSectionKeepsTheRest() {
     String plan = DocFormat.replaceSection("plan.md", PLAN, "giai-phap", "## Giải pháp {#giai-phap}\n- Mới: khoá theo đơn.");

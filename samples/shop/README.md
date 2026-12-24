@@ -12,6 +12,9 @@ Cài cắm có chủ đích để kiểm nghiệm thu:
 
 - `.env` và IP/token **giả** viết cứng (`PaymentClient`, `application.yml`) – AC-06, AC-12.
 - `OrderReportController` gọi thẳng `OrderRepository` – vi phạm tách lớp, AC-10.
+- `common/MoneyUtils.round()` – hàm dùng chung mà agent phải dùng lại, AC-114, AC-115.
+- `legacy/LegacyReport` – 5 vi phạm cũ về độ gọn (hàm không ai gọi, tham số thừa, độ phức tạp 20, đoạn trùng, interface một cài đặt)
+  mà cổng gọn không được báo khi ticket không chạm tới, AC-122.
 
 Mã nguồn ở đây được repo DevMap theo dõi. Để có 3 repo git riêng (nhánh `main` và `test`, `test` đi trước một commit), chạy:
 

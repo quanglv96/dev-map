@@ -55,6 +55,10 @@ public class TaskController {
   public record RiskRequest(String level) {
   }
 
+  /** reasons: codes of TaskService.VERBOSE; location, note: free text, optional (note required for "other" alone). */
+  public record VerboseRequest(List<String> reasons, String location, String note) {
+  }
+
   public record FlagRequest(String flag) {
   }
 
@@ -136,6 +140,12 @@ public class TaskController {
   @PostMapping("/projects/{project}/tasks/{id}/reject")
   public Task reject(@PathVariable String project, @PathVariable String id, @RequestBody FeedbackRequest req) {
     return agents.reject(project, id, req.feedback());
+  }
+
+  /** FR-248 "Code rườm rà": back to IMPLEMENT, the simplify step runs on these reasons. */
+  @PostMapping("/projects/{project}/tasks/{id}/verbose")
+  public Task verbose(@PathVariable String project, @PathVariable String id, @RequestBody VerboseRequest req) {
+    return agents.verbose(project, id, req.reasons(), req.location(), req.note());
   }
 
   @PostMapping("/projects/{project}/tasks/{id}/reroute")

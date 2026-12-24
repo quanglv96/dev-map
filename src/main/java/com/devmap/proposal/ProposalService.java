@@ -4,6 +4,7 @@ import com.devmap.agent.AgentService;
 import com.devmap.config.ProjectService;
 import com.devmap.secret.SecretMasker;
 import com.devmap.secret.SecretsConfig;
+import com.devmap.telegram.PendingItems;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
 import java.nio.file.Path;
@@ -12,6 +13,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
 import java.util.NoSuchElementException;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
@@ -33,6 +36,9 @@ public class ProposalService {
 
   private static final DateTimeFormatter ID = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
   private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+  /** A question whose answer is "skip the gate"; same rule as gateQuestion() in flow.js. */
+  private static final Pattern GATE_QUESTION = Pattern.compile("(?iu)(?=.*\\bgate\\b)(?=.*(bỏ qua|skip|waive))");
 
   private final TaskService tasks;
   private final ProposalRepository repo;
@@ -128,6 +134,31 @@ public class ProposalService {
     if (text == null || text.isBlank()) {
       return;
     }
+    settle(project, id, text, answered, p -> true);
+  }
+
+  /**
+   * D-106: the PMO waived the quality gate, so whatever waited on that decision is settled too: the gate questions (summary.md and
+   * QUESTION proposals), the "Dev tự sửa thất bại" flag and env_unavailable. Other questions of the agent stay open.
+   */
+  public synchronized void gateWaived(String project, String id, String reason) {
+    List<String> asked = List.of();
+    try {
+      asked = PendingItems.questions(tasks.readDoc(project, id, "summary.md").content()).stream().filter(ProposalService::gateQuestion)
+          .toList();
+    } catch (NoSuchElementException e) {
+      // no summary.md yet: no questions there
+    }
+    settle(project, id, "PMO đã bỏ qua quality gate: " + reason.strip(), asked, p -> gateQuestion(p.summary()));
+    tasks.flags(project, id, f -> (f.needsPmo() != null && f.needsPmo().startsWith("Dev tự sửa thất bại") ? f.withNeedsPmo(null) : f)
+        .withEnvUnavailable(null), Actor.PMO, null);
+  }
+
+  private static boolean gateQuestion(String text) {
+    return GATE_QUESTION.matcher(text).find();
+  }
+
+  private void settle(String project, String id, String text, List<String> answered, Predicate<Proposal> which) {
     try {
       String old = tasks.readDoc(project, id, "summary.md").content();
       String next = AgentService.answerQuestions(old, answered, text, now());
@@ -137,7 +168,8 @@ public class ProposalService {
     } catch (NoSuchElementException e) {
       // no summary.md yet: no questions there
     }
-    List<Proposal> asked = list(project, id).stream().filter(p -> p.type().equals("QUESTION") && p.status().equals("NEEDS_PMO")).toList();
+    List<Proposal> asked = list(project, id).stream().filter(p -> p.type().equals("QUESTION") && p.status().equals("NEEDS_PMO")
+        && which.test(p)).toList();
     asked.forEach(p -> resolve(project, id, p.id(), "APPLIED", null, null, "PMO trả lời: " + clip(text, 300), null, Actor.PMO));
     String flag = tasks.detail(project, id).task().flags().needsPmo();
     if (flag != null && flag.startsWith("Câu hỏi chờ PMO") && list(project, id).stream().noneMatch(x -> x.status().equals("NEEDS_PMO"))) {

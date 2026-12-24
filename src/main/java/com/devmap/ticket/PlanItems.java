@@ -16,9 +16,34 @@ import java.util.regex.Pattern;
  */
 public final class PlanItems {
 
-  /** estimateDays null = not written; columns tells which optional columns the table has (lint). */
+  /**
+   * estimateDays null = not written; columns tells which optional columns the table has (lint). reuse, create, diff: FR-228 "Dùng lại",
+   * "Được tạo mới", "Ước lượng diff", "" when not written.
+   */
   public record Item(String id, String repo, String title, String description, String files, List<String> acs,
-      List<String> dependsOn, Double estimateDays, String group, String jira, String text) {
+      List<String> dependsOn, Double estimateDays, String group, String jira, String text, String reuse, String create, String diff) {
+  }
+
+  /** FR-228 "Ước lượng diff": "2 file, +40/-5" (tests not counted). */
+  public record DiffSize(int files, int added, int removed) {
+    public int lines() {
+      return added + removed;
+    }
+  }
+
+  private static final Pattern FILES = Pattern.compile("(\\d+)\\s*file", Pattern.CASE_INSENSITIVE);
+  private static final Pattern ADDED = Pattern.compile("\\+\\s*(\\d+)");
+  private static final Pattern REMOVED = Pattern.compile("[-−–]\\s*(\\d+)");
+
+  /** null when the text names no number of lines. */
+  public static DiffSize diffSize(String text) {
+    Matcher a = ADDED.matcher(text == null ? "" : text);
+    Matcher r = REMOVED.matcher(text == null ? "" : text);
+    Matcher f = FILES.matcher(text == null ? "" : text);
+    int added = a.find() ? Integer.parseInt(a.group(1)) : -1;
+    int removed = r.find() ? Integer.parseInt(r.group(1)) : -1;
+    return added < 0 && removed < 0 ? null : new DiffSize(f.find() ? Integer.parseInt(f.group(1)) : 0, Math.max(0, added),
+        Math.max(0, removed));
   }
 
   public record Table(List<Item> items, Set<String> columns) {
@@ -38,7 +63,9 @@ public final class PlanItems {
       Map.entry("function", "files"), Map.entry("method", "files"), Map.entry("file", "files"), Map.entry("class", "files"),
       Map.entry("ac", "acs"),
       Map.entry("phu thuoc", "deps"), Map.entry("depends", "deps"), Map.entry("depends on", "deps"), Map.entry("uoc luong", "estimate"),
-      Map.entry("estimate", "estimate"), Map.entry("nhom", "group"), Map.entry("group", "group"), Map.entry("jira", "jira"));
+      Map.entry("estimate", "estimate"), Map.entry("nhom", "group"), Map.entry("group", "group"), Map.entry("jira", "jira"),
+      Map.entry("dung lai", "reuse"), Map.entry("reuse", "reuse"), Map.entry("duoc tao moi", "create"), Map.entry("tao moi", "create"),
+      Map.entry("uoc luong diff", "diff"), Map.entry("diff", "diff"));
 
   private PlanItems() {
   }
@@ -63,7 +90,7 @@ public final class PlanItems {
     for (DocFormat.Obj o : DocFormat.objects("plan.md", plan)) {
       if (o.id().startsWith("T-")) {
         String text = o.text().replaceFirst("^[-*#\\s|]*\\**`?" + o.id() + "`?\\**[\\s:.)–-]*", "").strip();
-        out.add(new Item(o.id(), "", firstLine(text), "", "", acs(text), others(o.id(), text), null, "", "", text));
+        out.add(new Item(o.id(), "", firstLine(text), "", "", acs(text), others(o.id(), text), null, "", "", text, "", "", ""));
       }
     }
     return new Table(out, Set.of());
@@ -101,7 +128,8 @@ public final class PlanItems {
       out.add(new Item(id, v.getOrDefault("repo", "").replace("`", "").strip(), v.getOrDefault("title", "").strip(),
           v.getOrDefault("desc", "").strip(), v.getOrDefault("files", "").strip(), acs(v.getOrDefault("acs", "")), others(id, deps),
           v.containsKey("estimate") ? days(v.get("estimate")) : null, v.getOrDefault("group", "").strip(),
-          v.getOrDefault("jira", "").strip(), text));
+          v.getOrDefault("jira", "").strip(), text, v.getOrDefault("reuse", "").strip(), v.getOrDefault("create", "").strip(),
+          v.getOrDefault("diff", "").strip()));
     }
     return new Table(out, columns);
   }

@@ -59,7 +59,7 @@ class CliTest {
     assertThat(run(0, "task", "show", "shop", "BUG-001")).contains("repo: [order-service]", "spec.json", "analysis");
 
     assertThat(run(0, "index", "shop")).contains("chưa có chỉ mục", "Graph: 2 node");
-    assertThat(run(0, "index", "shop", "--full")).contains("Quét toàn bộ:", "đọc 10", "ok");
+    assertThat(run(0, "index", "shop", "--full")).contains("Quét toàn bộ:", "đọc 12", "ok");
 
     String doctor = run(0, "doctor");
     assertThat(doctor).contains("[OK]   Java", "[OK]   Dự án shop");

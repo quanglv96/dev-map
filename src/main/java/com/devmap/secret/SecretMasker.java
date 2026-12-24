@@ -61,6 +61,24 @@ public class SecretMasker {
     return parts.length >= 3 && java.util.Arrays.stream(parts).allMatch(p -> p.isEmpty() || WORD.matcher(p).matches());
   }
 
+  /** max_tokens: 4096, min_tokens: 75, max_tokens_per_repo: 1500 (config.yml itself): a count of LLM or lint tokens, not a token. */
+  private static final Pattern TOKEN_LIMIT =
+      Pattern.compile("(?i)(?:max|min)[_-]?tokens(?:[_-]?per[_-]?repo)?[ \\t]*[:=][ \\t]*\\d{1,6}");
+
+  private static final Pattern LABEL = Pattern.compile("(?iu)" + KEY_WORDS + "|mật khẩu");
+  /** 6+ characters, no space, with a digit or symbol; not a column type (varchar(50)) or an id (YC-12). */
+  private static final Pattern VALUE = Pattern.compile("(?![A-Za-z0-9]+\\([^)]*\\)$)(?![A-Z]{1,6}[-_]\\d+$)(?=.*[0-9@#$%^&*!])\\S{6,}");
+
+  /** A table cell that names a secret (column header or the cell to the left of the value). */
+  public static boolean isSecretLabel(String cell) {
+    return cell.length() <= 40 && LABEL.matcher(cell).find();
+  }
+
+  /** Whether the value under/after such a label is an actual secret rather than a word describing the field. */
+  public static boolean looksSecret(String value) {
+    return VALUE.matcher(value).matches();
+  }
+
   public Result mask(String text) {
     return mask(text, null);
   }
@@ -84,7 +102,7 @@ public class SecretMasker {
       while (m.find()) {
         String value = m.group(r.group());
         if (value == null || value.isEmpty() || allow.stream().anyMatch(a -> a.matcher(value).matches())
-            || r.wordsOk() && madeOfWords(value)) {
+            || r.wordsOk() && madeOfWords(value) || TOKEN_LIMIT.matcher(m.group()).matches()) {
           continue;
         }
         sb.append(out, last, m.start(r.group())).append("[MASKED_").append(r.label()).append(']');

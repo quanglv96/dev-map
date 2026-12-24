@@ -12,6 +12,7 @@ import com.devmap.secret.SecretMasker;
 import com.devmap.secret.SecretsConfig;
 import com.devmap.proposal.Proposal;
 import com.devmap.ticket.PmoOnlyException;
+import com.devmap.ticket.CleanReport;
 import com.devmap.ticket.RiskLevel;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskChanged;
@@ -73,12 +74,17 @@ public class AgentService {
     }
   }
 
+  /** The usage window of a ticket that waited for tokens has reset: its sync lane goes on. */
+  public record QuotaReset(String project, String taskId) {
+  }
+
   /**
    * Published once a session ended and its slot is free: the orchestration compares the documents with how they were when the
    * session started (FR-79) and picks the next event of the ticket (FR-82). startVersions: plan.md / analysis.md version then.
+   * waiting: it ran out of tokens and DevMap resumes it when the usage window resets.
    */
   public record SessionEnded(String project, String taskId, String role, String mode, String trigger, int messageId, boolean ok,
-      TaskStatus startStatus, Map<String, Integer> startVersions, List<String> startRepos) {
+      boolean waiting, TaskStatus startStatus, Map<String, Integer> startVersions, List<String> startRepos) {
   }
 
   /** Commits in the worktrees no Dev session made since the last one (FR-77, PMO edits code by hand). */
@@ -432,6 +438,21 @@ public class AgentService {
     return t;
   }
 
+  /**
+   * FR-248 "Code rườm rà": the result is right, the code is not plain enough. Back to IMPLEMENT and the simplify step runs on the PMO's
+   * reason; when it cannot make the code smaller, Dev gets the same feedback.
+   */
+  public Task verbose(String project, String id, List<String> reasons, String location, String note) {
+    requireIdle(project, id);
+    Task t = tasks.rejectVerbose(project, id, reasons, location, note, Actor.PMO);
+    if (projects.get(project).config().cleanCode().enabled()) {
+      submit(project, id, Role.DEV, Mode.SIMPLIFY, t.feedback().text(), false, null, false);
+    } else {
+      startOnFeedback(project, id, t);
+    }
+    return t;
+  }
+
   private void startOnFeedback(String project, String id, Task t) {
     Task.Feedback f = t.feedback();
     String head = (f.from() == TaskStatus.WAIT_APPROVAL ? "PMO không chốt giải pháp" : "PMO không đồng ý kết quả") + ". Góp ý: "
@@ -534,6 +555,7 @@ public class AgentService {
     quotaWaits.remove(key); // any new session (PMO "Chạy tiếp"/"Thử lại", a sync event) replaces a pending out-of-tokens resume
     working.put(project + "/" + id, mode == Mode.VERIFY ? "VERIFY" : role.name());
     doing.put(key, trigger != null ? trigger.label() : mode == Mode.VERIFY ? "SA đang kiểm chứng diff với yêu cầu"
+        : mode == Mode.SIMPLIFY ? "Đang rút gọn code"
         : role == Role.SA ? "SA đang trả lời PMO" : "Dev đang làm việc");
     ChatMessage msg;
     TaskStatus startStatus;
@@ -562,6 +584,8 @@ public class AgentService {
       }
       if (trigger != null) {
         tasks.note(project, id, Actor.DEVMAP, "Tự mở phiên " + role + " do sự kiện " + trigger.kind() + " (#" + msg.id() + ")");
+      } else if (mode == Mode.SIMPLIFY) {
+        tasks.note(project, id, Actor.DEVMAP, "Mở phiên Rút gọn (#" + msg.id() + ")" + (question.isBlank() ? "" : " theo góp ý của PMO"));
       } else if (mode == Mode.ASK) {
         tasks.note(project, id, Actor.PMO, "Hỏi " + role + " (câu #" + msg.id() + ")");
       } else {
@@ -593,10 +617,15 @@ public class AgentService {
           working.remove(project + "/" + id);
         }
       }
+      // before SessionEnded: the sync lane must already see the wait, or it starts the next session on the empty account
+      boolean waiting = !ok && !crashed && !stopped && waitForQuota(project, id, role, mode, question, fullScan, no, trigger);
       events.publishEvent(new SessionEnded(project, id, role.name(), mode.name(), trigger == null ? null : trigger.eventId(), no, ok,
-          startStatus, Map.copyOf(startVersions), startRepos));
-      afterSession(project, id, role, mode);
-      if (trigger == null && !crashed && !stopped) {
+          waiting, startStatus, Map.copyOf(startVersions), startRepos));
+      if (mode == Mode.SIMPLIFY && !waiting && !stopped) {
+        afterSimplify(project, id, question, crashed);
+      }
+      afterSession(project, id, role, mode, stopped);
+      if (mode != Mode.SIMPLIFY && trigger == null && !crashed && !stopped && !waiting) {
         retryOrBlock(project, id, role, mode, question, fullScan, ok, no);
       }
     });
@@ -604,7 +633,7 @@ public class AgentService {
   }
 
   /**
-   * AC-57 / FR-108 agent_error: a session the agent itself failed (error, quota, lost connection) runs again after
+   * AC-57 / FR-108 agent_error: a session the agent itself failed (error, lost connection; quota: waitForQuota) runs again after
    * room.agent_retry_seconds (default 1 and 5 minutes); only when those are spent the ticket gets the blocking flag (FR-110).
    * A session that works again clears the flag. Sessions of sync events are retried by their event, not here.
    */
@@ -619,12 +648,7 @@ public class AgentService {
         }
         return;
       }
-      String last = chat(project, id).messages().stream().filter(m -> m.id() == no).map(ChatMessage::text).findFirst().orElse("");
-      long wait = quotaWait(last, quota.values(), java.time.Instant.now().getEpochSecond());
-      if (wait >= 0) {
-        resumeAfterQuota(project, id, role, mode, question, fullScan, no, wait);
-        return;
-      }
+      String last = messageText(project, id, no);
       List<Integer> delays = projects.get(project).config().room().agentRetrySeconds();
       int n = retries.merge(key, 1, Integer::sum);
       if (n <= delays.size()) {
@@ -661,7 +685,7 @@ public class AgentService {
   static final long QUOTA_MARGIN_SECONDS = 60;
   static final long QUOTA_FALLBACK_SECONDS = 1800;
   private static final Pattern QUOTA_TEXT = Pattern.compile(
-      "(?i)usage limit|limit reached|hit your limit|rate[ _]?limit|out of (extra )?usage|\\b429\\b");
+      "(?i)usage limit|limit reached|hit your (\\S+ ){0,3}limit|rate[ _]?limit|out of (extra )?usage|\\b429\\b");
   private static final Pattern QUOTA_EPOCH = Pattern.compile("\\|(\\d{10})\\b");
 
   /**
@@ -684,13 +708,33 @@ public class AgentService {
     return reset == null ? QUOTA_FALLBACK_SECONDS : Math.max(0, reset - nowEpoch) + QUOTA_MARGIN_SECONDS;
   }
 
+  private String messageText(String project, String id, int no) {
+    return chat(project, id).messages().stream().filter(m -> m.id() == no).map(ChatMessage::text).findFirst().orElse("");
+  }
+
+  /** The failed session ran out of tokens: schedules its resume and returns true. False: it failed for another reason. */
+  private boolean waitForQuota(String project, String id, Role role, Mode mode, String question, boolean fullScan, int no,
+      Trigger trigger) {
+    try {
+      long wait = quotaWait(messageText(project, id, no), quota.values(), java.time.Instant.now().getEpochSecond());
+      if (wait < 0) {
+        return false;
+      }
+      resumeAfterQuota(project, id, role, mode, question, fullScan, no, wait, trigger != null);
+      return true;
+    } catch (RuntimeException e) {
+      return false; // ticket gone or unreadable
+    }
+  }
+
   /**
    * Out of tokens: no retry budget spent and no blocking flag; the same session starts again by itself once the usage window has
-   * reset. A newer wait, a session that works in between (PMO "Thử lại") or a closed/paused ticket cancels this one.
+   * reset (sync: the session of a sync event, its event is pending again and the lane starts it on QuotaReset).
+   * A newer wait, a session that works in between (PMO "Thử lại") or a closed/paused ticket cancels this one.
    */
   // ponytail: the wait lives in memory; after a DevMap restart the PMO presses "Thử lại" (persist it in the ticket if that hurts)
   private void resumeAfterQuota(String project, String id, Role role, Mode mode, String question, boolean fullScan, int no,
-      long seconds) {
+      long seconds, boolean sync) {
     String key = key(project, id, role);
     String token = UUID.randomUUID().toString();
     quotaWaits.put(key, token);
@@ -706,13 +750,14 @@ public class AgentService {
       }
       try {
         TaskStatus st = tasks.detail(project, id).task().status();
-        if (!st.isClosed() && st != TaskStatus.PAUSED && (st.isRunning() || mode == Mode.ASK)) {
+        if (!sync && !st.isClosed() && st != TaskStatus.PAUSED && (st.isRunning() || mode == Mode.ASK)) {
           tasks.note(project, id, Actor.DEVMAP, "Hạn mức token đã làm mới, " + who + " tự tiếp tục");
           submit(project, id, role, mode, question, fullScan, null, false);
         }
       } catch (RuntimeException e) {
         tasks.note(project, id, Actor.DEVMAP, "Không tự tiếp tục được sau khi hết token: " + e.getMessage());
       }
+      events.publishEvent(new QuotaReset(project, id));
     });
   }
 
@@ -775,9 +820,20 @@ public class AgentService {
 
   private boolean run(String project, String id, Role role, Mode mode, String question, boolean fullScan, int no, Trigger trigger) {
     TaskStatus statusAtStart = tasks.detail(project, id).task().status();
-    List<String> notes = prepare(project, id, role, fullScan);
+    if (role == Role.DEV) {
+      step(project, id, no, new Step("note", "Đang chuẩn bị repo (nếu quality gate đang chạy thì chờ gate xong)"));
+    }
+    // the automatic simplify step works on exactly the code the gate passed; the PMO's own request comes later, on a newer base
+    List<String> notes = mode == Mode.SIMPLIFY && question.isBlank() ? List.of() : prepare(project, id, role, fullScan);
+    if (mode == Mode.SIMPLIFY && !dev.gatePassed(project, id)) {
+      dev.gate(project, id, Actor.DEVMAP);
+      if (!dev.gatePassed(project, id)) {
+        throw new IllegalStateException("Quality gate không đạt trên code hiện tại, chưa rút gọn được; Dev sửa trước");
+      }
+    }
     notes.forEach(n -> step(project, id, no, new Step("note", n)));
-    ContextBuilder.Context ctx = trigger == null ? context.build(project, id, role, mode, question, notes, no)
+    ContextBuilder.Context ctx = mode == Mode.SIMPLIFY ? context.buildSimplify(project, id, question, notes, no)
+        : trigger == null ? context.build(project, id, role, mode, question, notes, no)
         : context.buildSync(project, id, role, trigger, notes, no);
     Path dir = sessions.resolve(project).resolve(id);
     AgentSession s = new AgentSession(UUID.randomUUID().toString(), project, id, role, mode, no, dir.resolve(String.valueOf(no)),
@@ -813,18 +869,61 @@ public class AgentService {
       }
     }
     String answer = masker.mask(result.text(), projects.get(project).config().secrets()).text();
-    if (!s.written.contains("summary.md")) {
+    if (mode == Mode.SIMPLIFY) {
+      answer = simplified(project, id, no, s.stop != null ? "phiên bị dừng: " + s.stop : result.ok() ? null : "phiên lỗi", answer);
+    } else if (!s.written.contains("summary.md")) {
       fallbackSummary(project, id, no, question, answer);
     }
     finish(project, id, no, answer, result.usage(), result.ok() ? "done" : "error", role == Role.DEV ? heads(project, id) : null);
     Usage u = result.usage();
     tokenLog.record(Path.of(projects.get(project).dataDir()), id, role.name(), step(mode, trigger, statusAtStart), result,
         ctx.parts(), s.toolTokens);
-    tasks.note(project, id, role.actor, (mode == Mode.VERIFY ? "Kiểm chứng" : trigger != null ? "Phiên tự kích hoạt #" + no + " ("
+    tasks.note(project, id, role.actor, (mode == Mode.VERIFY ? "Kiểm chứng" : mode == Mode.SIMPLIFY ? "Rút gọn #" + no
+        : trigger != null ? "Phiên tự kích hoạt #" + no + " ("
         + trigger.kind() + ")" : "Trả lời câu #" + no) + (result.ok() ? "" : " (lỗi)")
         + ", token vào " + (u.input() + u.cacheRead() + u.cacheWrite()) + " (cache đọc " + u.cacheRead() + "), ra " + u.output());
     return result.ok();
   }
+
+  /** FR-243: DevMap runs the gate again and keeps or undoes the session's work; the room shows which. */
+  private String simplified(String project, String id, int no, String failure, String answer) {
+    step(project, id, no, new Step("note", "Chạy lại test và cổng gọn trên bản rút gọn"));
+    CleanReport.Simplified r = dev.finishSimplify(project, id, failure);
+    String result = switch (r.status()) {
+      case "accepted" -> "DevMap nhận bản rút gọn: +" + r.before().added() + " → +" + r.after().added() + " dòng, độ phức tạp thêm "
+          + r.before().complexity() + " → " + r.after().complexity() + ", test và cổng gọn đạt.";
+      case "rejected" -> "DevMap huỷ toàn bộ bản rút gọn, giữ code trước đó: " + r.note() + ".";
+      default -> "Không có gì để rút gọn; code giữ nguyên.";
+    };
+    step(project, id, no, new Step("note", result));
+    return answer.isBlank() ? result : answer + "\n\n" + result;
+  }
+
+  /**
+   * The simplify step is over: SA verifies next. When the PMO asked for it and nothing got smaller, or the gate did not pass before it
+   * could start, Dev takes over instead.
+   */
+  private void afterSimplify(String project, String id, String reason, boolean crashed) {
+    try {
+      if (tasks.detail(project, id).task().status() != TaskStatus.IMPLEMENT) {
+        return;
+      }
+      CleanReport r = tasks.clean(project, id);
+      boolean smaller = !crashed && r != null && r.simplified() != null && r.simplified().status().equals("accepted");
+      tasks.check(project, id, TicketGitService.SIMPLIFY, crashed ? null : dev.simplified(project, id), Actor.DEVMAP);
+      if (smaller || reason.isBlank() && dev.gatePassed(project, id)) {
+        tasks.transition(project, id, TaskStatus.VERIFY.code(), Actor.DEV);
+      } else {
+        submit(project, id, Role.DEV, Mode.ASK, reason.isBlank() ? RETRY_DEV : "PMO không đồng ý kết quả. Góp ý: " + reason
+            + "\n\nPhiên Rút gọn chưa làm code nhỏ hơn được. " + SIMPLER, false, null, false);
+      }
+    } catch (RuntimeException e) {
+      tasks.note(project, id, Actor.DEVMAP, "Không tự chuyển tiếp sau bước rút gọn: " + e.getMessage());
+    }
+  }
+
+  static final String SIMPLER = "Sửa đúng chỗ PMO nêu cho gọn hơn (dùng lại code có sẵn, bỏ thứ thừa, kể cả test của thứ bị bỏ), hành vi "
+      + "không đổi; không bỏ được thì nói rõ vì sao. Chạy quality gate rồi set_status verify.";
 
   /** AIR-04 / FR-24 / FR-28 / AC-09: what DevMap does before the agent starts. Failures become notes, never silent. */
   private List<String> prepare(String project, String id, Role role, boolean fullScan) {
@@ -962,8 +1061,15 @@ public class AgentService {
   }
 
   /** AIR-03: Dev handed over → SA verifies before anything reaches the PMO. */
-  private void afterSession(String project, String id, Role role, Mode mode) {
+  private void afterSession(String project, String id, Role role, Mode mode, boolean stopped) {
     try {
+      if (role == Role.DEV && mode != Mode.SIMPLIFY && !stopped && !busy(project, id, "DEV")) { // FR-241: Dev handed over
+        Task t = tasks.detail(project, id).task();
+        if (t.status() == TaskStatus.IMPLEMENT && TicketGitService.PENDING.equals(t.checks().get(TicketGitService.SIMPLIFY))) {
+          submit(project, id, Role.DEV, Mode.SIMPLIFY, "", false, null, false);
+          return;
+        }
+      }
       // also after an SA session that is not the verification: Dev may have handed over while that session ran, and was skipped
       if ((role == Role.DEV || mode != Mode.VERIFY) && tasks.detail(project, id).task().status() == TaskStatus.VERIFY
           && !busy(project, id, "SA")) {
@@ -1078,7 +1184,9 @@ public class AgentService {
         running.add(t.id());
         what.put(t.id(), working.getOrDefault(key, "SA"));
         now.put(t.id(), String.join(" · ", java.util.stream.Stream.of(Role.SA, Role.DEV)
-            .map(r -> doing.get(key(project, t.id(), r))).filter(x -> x != null).toList()));
+            .map(r -> live.values().stream().filter(s -> s.activity != null && s.project.equals(project) && s.taskId.equals(t.id())
+                && s.role == r).map(s -> s.activity).findFirst().orElse(doing.get(key(project, t.id(), r))))
+            .filter(x -> x != null).toList()));
         continue;
       }
       chats.read(tasks.folder(project, t.id())).stream().filter(m -> !m.from().equals("PMO")).reduce((a, b) -> b)

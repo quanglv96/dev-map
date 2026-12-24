@@ -37,6 +37,9 @@ echo   devmap                      ^(mo giao dien^)
 echo   devmap init ^<du-an^> --data D:/devmap-data --repo D:/code/repo@main
 echo Hoac them du an ngay tren trang chu.
 echo Khong muon cua so terminal: chay DevMap.cmd ^(bieu tuong o khay he thong^).
+echo DevMap.cmd bat kem 2 icon quota Claude o khay he thong ^(vuong: 5 gio, tron: 7 ngay^), tat cung DevMap.
+echo   Khong muon 2 icon nay: set DEVMAP_OPTS=-Ddevmap.quota.taskbar=false
+echo   Icon DevMap luon duoc ghim canh dong ho. Khong muon tu ghim: set DEVMAP_OPTS=-Ddevmap.quota.pin=false
 echo.
 set /p "=An Enter de khoi dong DevMap ngay (dong cua so de bo qua)..." <nul
 pause >nul

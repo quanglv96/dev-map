@@ -4,6 +4,7 @@ import com.devmap.agent.ClaudeCodeProvider;
 import com.devmap.agent.JavaLsp;
 import com.devmap.config.Project;
 import com.devmap.config.ProjectService;
+import com.devmap.rule.EditHook;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -33,6 +34,9 @@ class DoctorCommand implements Callable<Integer> {
     for (Project p : projects.list()) {
       List<String> problems = p.error() != null ? List.of(p.error()) : projects.problems(p.config());
       report(problems.isEmpty(), true, "Dự án " + p.name() + (problems.isEmpty() ? "" : ": " + String.join("; ", problems)));
+      if (p.error() == null && p.config().cleanCode().enabled()) {
+        p.config().repos().forEach(r -> EditHook.missing(r.dir()).forEach(m -> report(false, false, p.name() + "/" + r.name() + ": " + m)));
+      }
     }
     return failed ? 1 : 0;
   }

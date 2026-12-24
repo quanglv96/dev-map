@@ -60,6 +60,10 @@ public class TaskService {
       java.util.Map<String, Integer> rounds, String since, List<String> blocking) {
   }
 
+  /** The ticket got its own Jira key after its branch was created in some repo. */
+  public record JiraKeyed(String project, String id, String key) {
+  }
+
   public record Created(Task task, int maskedCount) {
   }
 
@@ -442,6 +446,34 @@ public class TaskService {
    * does not pick where it goes: DevMap routes it and the PMO may change the route afterwards ({@link #reroute}).
    */
   public synchronized Task reject(String project, String id, String feedback, Actor actor) {
+    return reject(project, id, feedback, null, actor);
+  }
+
+  /** FR-248: what the PMO picks on "Code rườm rà". */
+  public static final Map<String, String> VERBOSE = new java.util.TreeMap<>(Map.of("extra_function", "thừa hàm", "duplicate",
+      "trùng code có sẵn", "abstraction", "trừu tượng thừa", "complex", "quá phức tạp", "other", "khác"));
+  /** Marks the feedback, the owed lesson and the history line of a "Code rườm rà". */
+  public static final String VERBOSE_MARK = "Code rườm rà";
+
+  /** FR-248: the result is right but the code is not plain enough: back to IMPLEMENT, whatever the words would route to. */
+  public synchronized Task rejectVerbose(String project, String id, List<String> reasons, String location, String note, Actor actor) {
+    if (stored(project, id).task().status() != TaskStatus.WAIT_CONFIRM) {
+      throw new IllegalArgumentException("Chỉ báo code rườm rà khi ticket đang chờ PMO duyệt kết quả");
+    }
+    if (reasons == null || reasons.isEmpty() || !VERBOSE.keySet().containsAll(reasons)) {
+      throw new IllegalArgumentException("Chọn ít nhất một lý do: " + VERBOSE.values());
+    }
+    String more = note == null ? "" : note.strip();
+    if (reasons.equals(List.of("other")) && more.isEmpty()) {
+      throw new IllegalArgumentException("Lý do \"khác\" cần ghi chú");
+    }
+    String text = VERBOSE_MARK + ": " + String.join(", ", reasons.stream().distinct().map(VERBOSE::get).toList())
+        + (location == null || location.isBlank() ? "" : " · vị trí: " + location.strip()) + (more.isEmpty() ? "" : " · " + more);
+    return reject(project, id, text, TaskStatus.IMPLEMENT, actor);
+  }
+
+  /** to: where a result the PMO refused goes, null = DevMap guesses from the words. */
+  private Task reject(String project, String id, String feedback, TaskStatus route, Actor actor) {
     requirePmo(actor, "không chốt / không đồng ý");
     Stored s = stored(project, id);
     TaskStatus from = s.task().status();
@@ -452,17 +484,18 @@ public class TaskService {
       throw new IllegalArgumentException("Ghi góp ý (ít nhất một câu) để SA và Dev biết phải sửa gì");
     }
     String text = masker.mask(feedback.strip(), project(project).config().secrets()).text();
-    TaskStatus to = from == TaskStatus.WAIT_APPROVAL ? TaskStatus.ANALYSIS : route(text);
+    TaskStatus to = from == TaskStatus.WAIT_APPROVAL ? TaskStatus.ANALYSIS : route != null ? route : route(text);
     Task updated = s.task().withStatus(to, now())
         .withFeedback(new Task.Feedback(now(), from, to, text, from == TaskStatus.WAIT_CONFIRM));
     if (from == TaskStatus.WAIT_CONFIRM) {
-      updated = updated.withCheck("lesson_needed", "PMO không đồng ý: " + clip(text, 200)); // FR-114, also after "Đổi"
+      // FR-114, also after "Đổi"
+      updated = updated.withCheck("lesson_needed", (route != null ? "" : "PMO không đồng ý: ") + clip(text, 200));
     }
     if (from == TaskStatus.WAIT_CONFIRM && to == TaskStatus.ANALYSIS) {
       updated = updated.withFlags(updated.flags().withMidChange(true), now());
     }
     return move(project, s, updated, actor, from == TaskStatus.WAIT_APPROVAL ? "PMO không chốt (nhóm B)"
-        : "PMO không đồng ý, phân loại: " + routeLabel(to), "góp ý: " + text);
+        : route != null ? "PMO báo code rườm rà" : "PMO không đồng ý, phân loại: " + routeLabel(to), "góp ý: " + text);
   }
 
   /** FR-106 "Đổi": the PMO corrects the route of the last "Không đồng ý", as long as the ticket has not moved since. */
@@ -568,6 +601,22 @@ public class TaskService {
     repo.readDoc(s.folder(), "verify.md").ifPresent(v -> repo.writeDoc(s.folder(), "verify.md", withSkipped(v, steps)));
     changed(project, id);
     return updated;
+  }
+
+  /** FR-244 / FR-245: verify.md always carries DevMap's own numbers of the clean gate and the simplify step. */
+  private String withClean(Stored s, String verify) {
+    CleanReport r = repo.readClean(s.folder());
+    return r == null || verify.isBlank() ? verify
+        : r.into(verify, CleanReport.reasons(repo.readDoc(s.folder(), "changes.md").orElse(null)));
+  }
+
+  /** The last clean gate of the ticket, null when it never ran (or is turned off). */
+  public CleanReport clean(String project, String id) {
+    return repo.readClean(stored(project, id).folder());
+  }
+
+  String masked(String text, com.devmap.secret.SecretsConfig secrets) {
+    return masker.mask(text, secrets).text();
   }
 
   /** FR-112: verify.md always carries the section of skipped steps once the PMO skipped any. */
@@ -707,11 +756,18 @@ public class TaskService {
     Stored s = stored(project, id);
     String clean = masker.mask(text.strip().replaceAll("\\s+", " "), project(project).config().secrets()).text();
     String old = lessons(project);
+    // FR-249: owed for a "Code rườm rà": tagged clean-code whatever SA passed, and merged with a lesson that says nearly the same
+    boolean cleanCode = s.task().checks().getOrDefault("lesson_needed", "").startsWith(VERBOSE_MARK);
+    List<String> all = new ArrayList<>(tags == null ? List.of() : tags);
+    if (cleanCode) {
+      all.add(CLEAN_TAG);
+    }
     String same = old.lines().filter(l -> {
       Matcher m = LESSON.matcher(l);
-      return m.matches() && DocFormat.fold(m.group(2)).equals(DocFormat.fold(clean));
+      return m.matches() && (DocFormat.fold(m.group(2)).equals(DocFormat.fold(clean))
+          || cleanCode && m.group(1) != null && m.group(1).contains(CLEAN_TAG) && alike(m.group(2), clean));
     }).findFirst().orElse(null);
-    String tagged = tags == null || tags.isEmpty() ? "" : "[" + String.join(", ", tags.stream().map(String::strip)
+    String tagged = all.isEmpty() ? "" : "[" + String.join(", ", all.stream().map(String::strip)
         .filter(t -> !t.isEmpty()).map(t -> t.toLowerCase(java.util.Locale.ROOT)).distinct().toList()) + "] ";
     String line = same != null ? same + "\n" : "- " + now().substring(0, 10) + " · " + id + " · " + tagged + clean + "\n";
     if (same == null) {
@@ -723,9 +779,61 @@ public class TaskService {
     return line.strip();
   }
 
+  private static final String CLEAN_TAG = "clean-code";
+
+  /** Two lessons sharing most of their words say the same thing. */
+  private static boolean alike(String a, String b) {
+    Set<String> x = new LinkedHashSet<>(List.of(DocFormat.fold(a).split("[^a-z0-9]+")));
+    Set<String> y = new LinkedHashSet<>(List.of(DocFormat.fold(b).split("[^a-z0-9]+")));
+    long both = x.stream().filter(y::contains).count();
+    return both * 10 >= Math.min(x.size(), y.size()) * 7L;
+  }
+
+  /**
+   * FR-250: how plain the code got in a month: unused functions and duplicates the clean gate blocked, average cognitive complexity of a
+   * new function, share of added lines the simplify step removed, and how often the PMO pressed "Code rườm rà".
+   */
+  public record CleanStats(int unusedBlocked, int duplicatesBlocked, double avgNewComplexity, int simplifiedPct, int verbose) {
+  }
+
+  private static final Pattern COUNT = Pattern.compile("(\\w+) (\\d+)");
+
+  private static CleanStats cleanStats(List<List<String>> tickets) {
+    Map<String, Integer> blocked = new java.util.TreeMap<>();
+    int verbose = 0;
+    long functions = 0;
+    long complexity = 0;
+    long before = 0;
+    long after = 0;
+    for (List<String> lines : tickets) {
+      Matcher last = null;
+      for (String l : lines) {
+        verbose += l.contains("PMO báo code rườm rà") ? 1 : 0;
+        Matcher found = CleanReport.FOUND.matcher(l);
+        if (found.find()) {
+          COUNT.matcher(found.group(1)).results().forEach(r -> blocked.merge(r.group(1), Integer.parseInt(r.group(2)), Integer::sum));
+        }
+        Matcher fresh = CleanReport.NEW_CODE.matcher(l);
+        last = fresh.find() ? fresh : last; // every gate run repeats it: only the final code counts
+        Matcher smaller = CleanReport.SMALLER.matcher(l);
+        if (smaller.find()) {
+          before += Long.parseLong(smaller.group(1));
+          after += Long.parseLong(smaller.group(2));
+        }
+      }
+      if (last != null) {
+        functions += Long.parseLong(last.group(1));
+        complexity += Long.parseLong(last.group(2));
+      }
+    }
+    return new CleanStats(blocked.getOrDefault("unused", 0), blocked.getOrDefault("duplicate", 0),
+        functions == 0 ? 0 : Math.round(10.0 * complexity / functions) / 10.0, before == 0 ? 0 : (int) (100 * (before - after) / before),
+        verbose);
+  }
+
   /** FR-115: quality of a project in a month (yyyy-MM), counted from the history.md lines DevMap writes. */
   public record Quality(String month, int tickets, int verified, int firstPass, int pmoRejected, int reopenedForBug,
-      double avgSelfFix, java.util.Map<String, Long> avgTokensByRisk) {
+      double avgSelfFix, java.util.Map<String, Long> avgTokensByRisk, CleanStats clean) {
   }
 
   private static final Pattern TOKENS = Pattern.compile("token vào (\\d+) \\(cache đọc \\d+\\), ra (\\d+)");
@@ -738,6 +846,7 @@ public class TaskService {
     int bugs = 0;
     int selfFix = 0;
     java.util.Map<String, long[]> tokens = new java.util.TreeMap<>();
+    List<List<String>> histories = new ArrayList<>();
     for (Stored s : repo.list(dir(project))) {
       List<String> lines = repo.readDoc(s.folder(), "history.md").orElse("").lines()
           .filter(l -> l.startsWith("- " + month)).toList();
@@ -745,6 +854,7 @@ public class TaskService {
         continue;
       }
       tickets++;
+      histories.add(lines);
       String firstExit = lines.stream().filter(l -> l.contains("Chuyển trạng thái verify → ")).findFirst().orElse(null);
       if (firstExit != null) {
         verified++;
@@ -766,7 +876,8 @@ public class TaskService {
     }
     java.util.Map<String, Long> avg = new java.util.TreeMap<>();
     tokens.forEach((k, v) -> avg.put(k, v[1] == 0 ? 0 : v[0] / v[1]));
-    return new Quality(month, tickets, verified, firstPass, rejected, bugs, tickets == 0 ? 0 : (double) selfFix / tickets, avg);
+    return new Quality(month, tickets, verified, firstPass, rejected, bugs, tickets == 0 ? 0 : (double) selfFix / tickets, avg,
+        cleanStats(histories));
   }
 
   // ---------------------------------------------------------------- pause, resume, cancel, restore (group H)
@@ -840,8 +951,8 @@ public class TaskService {
       throw new IllegalArgumentException("PMO chỉ sửa tay được " + TaskDocs.PMO_EDITABLE);
     }
     SecretMasker.Result masked = masker.mask(content == null ? "" : content, project(project).config().secrets());
-    String text = DocFormat.normalize(name, name.equals("verify.md") ? withSkipped(masked.text(), s.task().flags().skippedSteps())
-        : masked.text());
+    String text = DocFormat.normalize(name, name.equals("verify.md") ? withSkipped(withClean(s, masked.text()),
+        s.task().flags().skippedSteps()) : masked.text());
     if (text.equals(repo.readDoc(s.folder(), name).orElse(null))) {
       return new Doc(name, text, repo.versionCount(s.folder(), name), true, masked.count());
     }
@@ -1072,7 +1183,9 @@ public class TaskService {
       throw new IllegalArgumentException("Branch " + s.task().branch() + " đã được tạo, không đổi tên được nữa");
     }
     String words = String.join("-", Arrays.stream(RequestCleaner.slug(english).split("-")).limit(4).toList());
-    String branch = project(project).config().branchPatterns().get(s.task().type()).replace("{code}", id).replace("{slug}", words);
+    String key = s.task().externalRef();
+    String code = key != null && s.task().branch().contains(key) ? key : id; // the branch already carries the Jira key: keep it
+    String branch = project(project).config().branchPatterns().get(s.task().type()).replace("{code}", code).replace("{slug}", words);
     if (branch.equals(s.task().branch())) {
       return s.task();
     }
@@ -1096,11 +1209,16 @@ public class TaskService {
 
   /**
    * PROMPT_JIRA FR-176 / FR-177: records the key of the ticket's top issue on Jira. While no repo has the branch yet, the branch takes
-   * the key in place of the ticket code (the project's pattern otherwise unchanged); a branch already created keeps its name.
+   * the key in place of the ticket code (the project's pattern otherwise unchanged); a branch already created is moved to the key by
+   * {@link TicketGitService#useJiraKey} ({@link JiraKeyed}).
    * renameBranch false: the key is a parent shared with other tickets, so the branch keeps the ticket code.
    */
   public synchronized Task setExternalRef(String project, String id, String key, boolean renameBranch, Actor actor) {
     Stored s = stored(project, id);
+    if (key != null && renameBranch && s.task().branch() != null && s.task().branch().contains(id)
+        && !devState(project, s).repos().isEmpty()) {
+      events.publishEvent(new JiraKeyed(project, id, key)); // also when the key is not new: a move that failed is tried again
+    }
     if (key == null || key.equals(s.task().externalRef())) {
       return s.task();
     }

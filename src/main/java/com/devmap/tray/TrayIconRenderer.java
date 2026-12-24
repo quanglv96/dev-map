@@ -55,6 +55,41 @@ public final class TrayIconRenderer {
     return image;
   }
 
+  /**
+   * Quota icon: the percent in white on green / amber (75+) / red (90+), grey with "--" while unknown. round: the 7-day icon is a
+   * circle, the 5-hour one a rounded square, so the two read apart at a glance.
+   */
+  public static BufferedImage renderPercent(int size, Integer pct, boolean round) {
+    BufferedImage image = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+    Graphics2D g = image.createGraphics();
+    try {
+      g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+      g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+      g.setColor(quotaColor(pct));
+      if (round) {
+        g.fillOval(0, 0, size, size);
+      } else {
+        g.fillRoundRect(0, 0, size, size, size / 3, size / 3);
+      }
+      String text = pct == null ? "--" : String.valueOf(Math.min(pct, 100));
+      // two digits fill the icon; "100" gets a smaller font so it still fits
+      g.setFont(new Font(Font.SANS_SERIF, Font.BOLD, Math.round(size * (text.length() > 2 ? 0.5f : 0.68f))));
+      FontMetrics m = g.getFontMetrics();
+      g.setColor(Color.WHITE);
+      g.drawString(text, (size - m.stringWidth(text)) / 2, (size - m.getHeight()) / 2 + m.getAscent());
+    } finally {
+      g.dispose();
+    }
+    return image;
+  }
+
+  static Color quotaColor(Integer pct) {
+    if (pct == null) {
+      return new Color(0x6B, 0x72, 0x80);
+    }
+    return pct >= 90 ? RED : pct >= 75 ? new Color(0xD9, 0x77, 0x06) : new Color(0x16, 0xA3, 0x4A);
+  }
+
   private static void drawBase(Graphics2D g, int size) {
     try (InputStream in = TrayIconRenderer.class.getResourceAsStream("/tray/icon-" + size + ".png")) {
       if (in != null) {

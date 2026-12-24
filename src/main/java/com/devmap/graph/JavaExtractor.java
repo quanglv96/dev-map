@@ -82,7 +82,8 @@ class JavaExtractor {
     String cls = type.getNameAsString();
     String kind = type.isEnumDeclaration() ? "enum"
         : type instanceof ClassOrInterfaceDeclaration c && c.isInterface() ? "interface" : "class";
-    out.symbols.add(new Symbol(kind, cls, typeSignature(type, kind), line(type), endLine(type)));
+    out.symbols.add(new Symbol(kind, cls, typeSignature(type, kind), line(type), endLine(type),
+        type.getComment().map(JavaExtractor::firstLine).orElse(null)));
 
     Map<String, String> fieldTypes = new HashMap<>();
     for (FieldDeclaration f : type.getFields()) {
@@ -110,7 +111,8 @@ class JavaExtractor {
 
     for (MethodDeclaration m : type.getMethods()) {
       String fn = cls + "." + m.getNameAsString();
-      out.symbols.add(new Symbol("method", fn, m.getDeclarationAsString(true, true, true), line(m), endLine(m)));
+      out.symbols.add(new Symbol("method", fn, m.getDeclarationAsString(true, true, true), line(m), endLine(m),
+          m.getComment().map(JavaExtractor::firstLine).orElse(null)));
       for (AnnotationExpr a : m.getAnnotations()) {
         String verb = MAPPINGS.get(a.getNameAsString());
         if (verb != null) {
@@ -276,6 +278,16 @@ class JavaExtractor {
 
   private static String snake(String name) {
     return name.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(Locale.ROOT);
+  }
+
+  /** FR-223: the first sentence of a Javadoc comment; other comments describe the code around, not the symbol. */
+  private static String firstLine(com.github.javaparser.ast.comments.Comment c) {
+    if (!c.isJavadocComment()) {
+      return null;
+    }
+    String text = c.getContent().replaceAll("(?m)^\\s*\\*", " ").replaceAll("\\{@\\w+\\s+([^}]*)}", "$1").replaceAll("<[^>]+>", " ")
+        .split("(?m)^\\s*@", 2)[0].replaceAll("\\s+", " ").strip();
+    return DocLine.of(text);
   }
 
   private static int line(Node n) {

@@ -234,6 +234,8 @@ class TicketGitServiceTest {
   /** D-65: a pre-existing error the PMO waived does not fail later gates of the ticket; a new error still does. */
   @Test
   void waivedErrorStaysWaivedButNewErrorFails() throws Exception {
+    // about compile errors only: the clean gate waits for the tests, so its own findings would be new ones the PMO never waived
+    projects.update("shop", projects.get("shop").config().withCleanCode(com.devmap.config.CleanCodeConfig.OFF));
     Rules def = rules.projectDefault("shop");
     rules.saveDefault("shop", new Rules("maven", def.git(), new Rules.Quality(true, true, List.of("git status"), true,
         "java Broken.java", false, "", 2), def.scope()));
@@ -526,5 +528,44 @@ class TicketGitServiceTest {
     assertThat(v.repos()).filteredOn(r -> r.repo().equals("order-service")).singleElement()
         .satisfies(r -> assertThat(Path.of(r.worktree())).isEqualTo(orderB));
     assertThat(tasksB.detail("shop", id).task().handoff()).isNull();
+  }
+
+  /** The Jira key arrives after the branch exists: renamed with the uncommitted code; a pushed branch stays and a new one is used. */
+  @Test
+  void branchTakesTheJiraKeyAfterItWasCreated() throws Exception {
+    String id = readyTicket();
+    dev.start("shop", id, Actor.PMO);
+    Path order = repos.resolve("order-service");
+    Path payment = repos.resolve("payment-service");
+    Files.writeString(order.resolve("wip.txt"), "wip\n");
+    git.run(payment, "push", "-q", "origin", "feature/NYX-7-hoan-tien");
+    git.run(payment, "fetch", "-q", "origin");
+
+    tasks.setExternalRef("shop", id, "LB-12", true, Actor.DEVMAP);
+    assertThat(events).contains(new TaskService.JiraKeyed("shop", id, "LB-12"));
+    dev.useJiraKey("shop", id, "LB-12");
+
+    String to = "feature/LB-12-hoan-tien";
+    assertThat(tasks.detail("shop", id).task().branch()).isEqualTo(to);
+    assertThat(dev.view("shop", id).repos()).extracting(TicketGitService.RepoView::branch).containsOnly(to);
+    assertThat(git.currentBranch(order)).isEqualTo(to);
+    assertThat(git.currentBranch(payment)).isEqualTo(to);
+    assertThat(order.resolve("wip.txt")).exists();
+    assertThat(git.branchExists(order, "feature/NYX-7-hoan-tien")).isFalse();
+    assertThat(git.branchExists(payment, "feature/NYX-7-hoan-tien")).isTrue();
+    // a second call changes nothing
+    dev.useJiraKey("shop", id, "LB-12");
+    assertThat(tasks.detail("shop", id).task().branch()).isEqualTo(to);
+  }
+
+  /** A branch with the Jira name already there: nothing changes in any repo. */
+  @Test
+  void jiraBranchAlreadyThereChangesNothing() throws Exception {
+    String id = readyTicket();
+    dev.start("shop", id, Actor.PMO);
+    git.run(repos.resolve("payment-service"), "branch", "feature/LB-12-hoan-tien");
+    assertThatThrownBy(() -> dev.useJiraKey("shop", id, "LB-12")).hasMessageContaining("đã có branch");
+    assertThat(git.currentBranch(repos.resolve("order-service"))).isEqualTo("feature/NYX-7-hoan-tien");
+    assertThat(tasks.detail("shop", id).task().branch()).isEqualTo("feature/NYX-7-hoan-tien");
   }
 }

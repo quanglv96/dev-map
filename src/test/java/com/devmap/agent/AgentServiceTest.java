@@ -104,6 +104,8 @@ class AgentServiceTest {
         new RepoInput(repos.resolve("order-service").toString(), "test"),
         new RepoInput(repos.resolve("payment-service").toString(), "main"),
         new RepoInput(repos.resolve("notification-service").toString(), "main")));
+    // the clean gate and the simplify step have their own flow test (CleanFlowTest); here every session is one the script expects
+    projects.update("shop", projects.get("shop").config().withCleanCode(com.devmap.config.CleanCodeConfig.OFF));
     SecretMasker masker = new SecretMasker();
     TaskRepository taskRepo = new TaskRepository();
     AuditLog audit = new AuditLog(masker);
@@ -413,8 +415,15 @@ class AgentServiceTest {
     Files.writeString(ref.getParent().resolve(".env"), "TOKEN=x\n");
     Files.createDirectories(ref.getParent().resolve("node_modules/x"));
     Files.writeString(ref.getParent().resolve("node_modules/x/tunnel.js"), "quick");
+    Files.write(ref.getParent().resolve("yeu-cau.xlsx"), ExcelTextTest.workbook(new org.apache.poi.xssf.usermodel.XSSFWorkbook()));
     assertThatThrownBy(() -> projects.setReferences("shop", List.of("relative/path"))).isInstanceOf(IllegalArgumentException.class);
     projects.setReferences("shop", List.of(ref.getParent().toString()));
+
+    Path order = repos.resolve("order-service"); // D-107: a workbook committed in a repo, read from git
+    git.run(order, "checkout", "-q", "test");
+    Files.copy(ref.getParent().resolve("yeu-cau.xlsx"), order.resolve("spec.xlsx"));
+    git.run(order, "add", "spec.xlsx");
+    git.run(order, "commit", "-q", "-m", "spec");
 
     String id = ticket("NYX-30", "Đổi cách đăng ký tunnel theo fb-crawler");
     fake.scripts.add(c -> {
@@ -426,6 +435,10 @@ class AgentServiceTest {
           .doesNotContain("node_modules");
       assertThat(tool(c, "read_reference", Map.of("ref", "fb-crawler", "file", "src/tunnel.js")))
           .contains("1: const quick", "[MASKED_TOKEN]").doesNotContain("ghp_");
+      assertThat(tool(c, "list_reference", Map.of("ref", "fb-crawler", "contains", "HOÀN TIỀN"))).contains("yeu-cau.xlsx: dòng [4]");
+      assertThat(tool(c, "read_reference", Map.of("ref", "fb-crawler", "file", "yeu-cau.xlsx", "from", 4, "to", 6)))
+          .contains("4: Yêu cầu!4 | A=YC-1", "[MASKED_SECRET]").doesNotContain("P@ss0rd99");
+      assertThat(tool(c, "get_snippet", Map.of("repo", "order-service", "file", "spec.xlsx"))).contains("Yêu cầu!4 | A=YC-1");
       assertThat(tool(c, "read_reference", Map.of("ref", "fb-crawler", "file", ".env"))).startsWith("ERR");
       assertThat(tool(c, "read_reference", Map.of("ref", "fb-crawler", "file", "../repos/order-service/pom.xml"))).startsWith("ERR");
       assertThat(tool(c, "read_reference", Map.of("ref", "other", "file", "a.js"))).startsWith("ERR").contains("Thư mục tham khảo");

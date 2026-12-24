@@ -594,6 +594,29 @@ class TelegramFlowTest {
     assertThat(s.tasks.detail("shop", id).task().status()).isEqualTo(TaskStatus.WAIT_CONFIRM);
   }
 
+  /** AC-126 on Telegram: "Code rườm rà" → reason → optional place; the ticket is back in Implement with that feedback. */
+  @Test
+  void verboseCodeFromTelegram() {
+    String id = ticket("Hoàn tiền");
+    status(id, "wait_confirm");
+    turnOn();
+    press("🧹 Code rườm rà");
+    press("trừu tượng thừa");
+    press("Gửi luôn");
+    assertThat(s.tasks.detail("shop", id).task().status()).isEqualTo(TaskStatus.IMPLEMENT);
+    assertThat(s.tasks.detail("shop", id).task().feedback().text()).isEqualTo("Code rườm rà: trừu tượng thừa");
+    assertThat(s.tasks.detail("shop", id).task().checks().get("lesson_needed")).startsWith("Code rườm rà");
+
+    status(id, "wait_confirm");
+    say("/pending");
+    press("🧹 Code rườm rà");
+    press("thừa hàm");
+    press("Nhập vị trí");
+    say("OrderService.helper");
+    press("Gửi");
+    assertThat(s.tasks.detail("shop", id).task().feedback().text()).isEqualTo("Code rườm rà: thừa hàm · vị trí: OrderService.helper");
+  }
+
   @Test
   void ac111WhatLeavesForTelegramIsCleaned() {
     String token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";

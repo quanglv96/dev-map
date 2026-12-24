@@ -18,7 +18,8 @@ public record ProjectConfig(
     SecretsConfig secrets,
     RoomConfig room,
     DocsConfig docs,
-    JiraConfig jira) {
+    JiraConfig jira,
+    CleanCodeConfig cleanCode) {
 
   /** manual: PMO may type a code, blank means auto-generate; auto: always generate. */
   public static final List<String> TICKET_CODE_MODES = List.of("manual", "auto");
@@ -37,6 +38,14 @@ public record ProjectConfig(
     room = room == null ? RoomConfig.DEFAULT : room;
     docs = docs == null ? DocsConfig.DEFAULT : docs;
     jira = jira == null ? JiraConfig.OFF : jira;
+    cleanCode = cleanCode == null ? CleanCodeConfig.DEFAULT : cleanCode;
+  }
+
+  /** Without a clean_code section (default thresholds). */
+  public ProjectConfig(String project, String color, String ticketCode, String ticketPattern, Map<String, String> branchPatterns,
+      List<RepoConfig> repos, List<String> environments, boolean scanFullProject, SecretsConfig secrets, RoomConfig room,
+      DocsConfig docs, JiraConfig jira) {
+    this(project, color, ticketCode, ticketPattern, branchPatterns, repos, environments, scanFullProject, secrets, room, docs, jira, null);
   }
 
   /** Without a jira section (Jira off). */
@@ -59,32 +68,37 @@ public record ProjectConfig(
   }
 
   public static ProjectConfig create(String project, String color, List<RepoConfig> repos) {
-    return new ProjectConfig(project, color, null, null, null, repos, null, false, null, null, null, null);
+    return new ProjectConfig(project, color, null, null, null, repos, null, false, null, null, null, null, null);
   }
 
   public ProjectConfig withRoom(RoomConfig r) {
     return new ProjectConfig(project, color, ticketCode, ticketPattern, branchPatterns, repos, environments, scanFullProject, secrets, r,
-        docs, jira);
+        docs, jira, cleanCode);
   }
 
   public ProjectConfig withDocs(DocsConfig d) {
     return new ProjectConfig(project, color, ticketCode, ticketPattern, branchPatterns, repos, environments, scanFullProject, secrets, room,
-        d, jira);
+        d, jira, cleanCode);
   }
 
   public ProjectConfig withProject(String name) {
     return new ProjectConfig(name, color, ticketCode, ticketPattern, branchPatterns, repos, environments, scanFullProject, secrets,
-        room, docs, jira);
+        room, docs, jira, cleanCode);
   }
 
   /** Repos replaced (paths added or removed), every other section kept. */
   public ProjectConfig withRepos(List<RepoConfig> r) {
     return new ProjectConfig(project, color, ticketCode, ticketPattern, branchPatterns, r, environments, scanFullProject, secrets, room,
-        docs, jira);
+        docs, jira, cleanCode);
   }
 
   public ProjectConfig withJira(JiraConfig j) {
     return new ProjectConfig(project, color, ticketCode, ticketPattern, branchPatterns, repos, environments, scanFullProject, secrets, room,
-        docs, j);
+        docs, j, cleanCode);
+  }
+
+  public ProjectConfig withCleanCode(CleanCodeConfig c) {
+    return new ProjectConfig(project, color, ticketCode, ticketPattern, branchPatterns, repos, environments, scanFullProject, secrets, room,
+        docs, jira, c);
   }
 }

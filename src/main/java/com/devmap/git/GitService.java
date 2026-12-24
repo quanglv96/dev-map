@@ -167,6 +167,25 @@ public class GitService {
     }
   }
 
+  /**
+   * Local branch from → to, with its parked code; checked out or not, files on disk stay as they are. keepOld: from was pushed, so it
+   * stays where it is and to starts at its tip.
+   */
+  public void moveBranch(Path repo, String from, String to, boolean keepOld) {
+    if (!keepOld) {
+      must(repo, "branch", "-m", from, to);
+    } else if (from.equals(currentBranch(repo))) {
+      must(repo, "checkout", "-q", "--no-track", "-b", to); // same commit: uncommitted code stays on disk
+    } else {
+      must(repo, "branch", "--no-track", to, from);
+    }
+    String parked = parked(repo, from);
+    if (parked != null) {
+      must(repo, "update-ref", PARKED + to, parked);
+      must(repo, "update-ref", "-d", PARKED + from);
+    }
+  }
+
   /** Drops a clean worktree left from before code moved into the service repo; the branch and its commits stay. */
   public void removeWorktree(Path repo, Path worktree) {
     must(repo, "worktree", "remove", worktree.toString());
@@ -278,6 +297,29 @@ public class GitService {
       throw new UncheckedIOException(e);
     } finally {
       deleteQuietly(index);
+    }
+  }
+
+  /** Puts the files on disk back to a snapshot of {@link #workTree}: what was added since goes, everything else returns (FR-243). */
+  public void restoreTree(Path dir, String branch, String tree) {
+    for (String line : must(dir, "-c", "core.quotepath=off", "diff", "--name-status", "--no-renames", tree, workTree(dir, branch))
+        .split("\n")) {
+      String[] c = line.split("\t", 2);
+      if (c.length < 2) {
+        continue;
+      }
+      if (c[0].equals("A")) {
+        try {
+          Files.deleteIfExists(dir.resolve(c[1]));
+        } catch (IOException e) {
+          throw new UncheckedIOException(e);
+        }
+      } else {
+        must(dir, "restore", "--source=" + tree, "--worktree", "--", c[1]);
+      }
+    }
+    if (!tree.equals(workTree(dir, branch))) {
+      throw new IllegalStateException("Không đưa được " + dir + " về bản trước (cây " + tree.substring(0, 8) + "); PMO kiểm tay");
     }
   }
 

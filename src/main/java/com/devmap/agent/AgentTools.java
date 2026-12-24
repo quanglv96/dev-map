@@ -2,22 +2,29 @@ package com.devmap.agent;
 
 import com.devmap.agent.AgentSession.Mode;
 import com.devmap.agent.AgentSession.Role;
+import com.devmap.config.CleanCodeConfig;
 import com.devmap.config.Project;
 import com.devmap.config.ProjectService;
 import com.devmap.config.RepoConfig;
 import com.devmap.git.GitService;
+import com.devmap.graph.CodeShape;
 import com.devmap.graph.Graph;
 import com.devmap.graph.Graph.Direction;
 import com.devmap.graph.Graph.Node;
 import com.devmap.graph.Graph.Subgraph;
 import com.devmap.graph.GraphService;
+import com.devmap.graph.JavaCalls;
+import com.devmap.graph.SourceIndexer;
+import com.devmap.graph.Utilities;
 import com.devmap.proposal.Proposal;
 import com.devmap.proposal.ProposalService;
+import com.devmap.rule.EditHook;
 import com.devmap.rule.QualityGate;
 import com.devmap.rule.ToolOutput;
 import com.devmap.rule.RuleService;
 import com.devmap.secret.SecretFiles;
 import com.devmap.secret.SecretMasker;
+import com.devmap.ticket.CleanReport;
 import com.devmap.ticket.DocFormat;
 import com.devmap.ticket.DocLint;
 import com.devmap.ticket.RiskLevel;
@@ -47,6 +54,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.springframework.stereotype.Component;
 
@@ -66,6 +74,8 @@ class AgentTools {
   static final int REF_FILES = 300;
   private static final Set<String> SKIP_DIRS = Set.of("node_modules", "target", "build", "dist", "out", "vendor", "__pycache__");
   private static final int MAX_TEXT = 40_000;
+  private static final String EXCEL = "File Excel (.xlsx, .xlsm, .xls) đọc được như văn bản: dòng 1 là danh sách sheet kèm khoảng dòng, "
+      + "sau đó mỗi hàng một dòng dạng Sheet!5 | A=… | C=…; không đọc được ảnh, biểu đồ.";
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final Pattern COMMIT = Pattern.compile("[0-9a-fA-F]{7,40}");
   private static final Pattern DIFF_FILE = Pattern.compile("(?m)^diff --git a/(.+?) b/");
@@ -78,6 +88,11 @@ class AgentTools {
   private static final Map<Role, List<String>> MOVES = Map.of(
       Role.SA, List.of(TaskStatus.WAIT_APPROVAL.code(), TaskStatus.IMPLEMENT.code(), TaskStatus.WAIT_CONFIRM.code()),
       Role.DEV, List.of(TaskStatus.VERIFY.code()));
+
+  /** FR-242: all a simplify session needs; no documents (Dev's own account), no status, no gate. */
+  private static final Set<String> SIMPLIFY = Set.of("search_graph", "get_signatures", "get_snippet", "find_similar", "git_diff",
+      "write_file", "edit_file", "delete_file", "java_definition", "java_references", "java_diagnostics");
+  private final SourceIndexer indexer = new SourceIndexer();
 
   private final List<Tool> tools = List.of(
       tool("get_spec", "spec.json của ticket: yêu cầu PMO đã làm sạch (không có nguyên văn).", Set.of(Role.SA, Role.DEV)),
@@ -94,14 +109,20 @@ class AgentTools {
       tool("get_signatures", "Chữ ký class/method của một node (class/service) hoặc của một file.", Set.of(Role.SA, Role.DEV),
           "node?:string:Id node, ví dụ cls:order-service:OrderService", "repo?:string:Tên repo", "file?:string:Đường dẫn trong repo"),
       tool("get_snippet", "Đoạn code của một method (node fn:...) hoặc một khoảng dòng tối đa " + SNIPPET_LINES
-          + " dòng; đã che bí mật. Không trả nguyên file.", Set.of(Role.SA, Role.DEV),
+          + " dòng; đã che bí mật. Không trả nguyên file. " + EXCEL, Set.of(Role.SA, Role.DEV),
           "node?:string:Id node fn:...", "repo?:string:Tên repo", "file?:string:Đường dẫn trong repo",
           "from?:integer:Dòng đầu", "to?:integer:Dòng cuối"),
+      tool("find_similar", "Hàm có sẵn trong repo của ticket gần giống hàm bạn định viết (theo tên, kiểu tham số/trả về, từ khoá mô tả), "
+          + "tối đa 5. Gọi trước khi lập \"Được tạo mới\" hoặc tạo hàm mới.", Set.of(Role.SA, Role.DEV),
+          "name:string:Tên hàm định viết", "signature?:string:Chữ ký, ví dụ BigDecimal roundAmount(BigDecimal amount)",
+          "description?:string:Hàm làm gì, một câu", "repo?:string:Chỉ tìm trong repo này"),
       tool("list_reference", "Thư mục tham khảo PMO chỉ định (ngoài repo dự án, chỉ đọc). Không tham số: danh sách thư mục; có ref: "
-          + "liệt kê file (tối đa " + REF_FILES + "); có contains: chỉ file chứa chuỗi đó kèm số dòng khớp.", Set.of(Role.SA, Role.DEV),
+          + "liệt kê file (tối đa " + REF_FILES + "); có contains: chỉ file chứa chuỗi đó kèm số dòng khớp (tìm cả trong Excel).",
+          Set.of(Role.SA, Role.DEV),
           "ref?:string:Tên thư mục tham khảo", "dir?:string:Thư mục con", "contains?:string:Chuỗi cần tìm (không phân biệt hoa thường)"),
       tool("read_reference", "Đọc tối đa " + SNIPPET_LINES + " dòng của một file trong thư mục tham khảo; đã che bí mật. Chỉ đọc, "
-          + "không sửa được.", Set.of(Role.SA, Role.DEV), "ref:string:Tên thư mục tham khảo", "file:string:Đường dẫn trong thư mục",
+          + "không sửa được. " + EXCEL, Set.of(Role.SA, Role.DEV),
+          "ref:string:Tên thư mục tham khảo", "file:string:Đường dẫn trong thư mục",
           "from?:integer:Dòng đầu", "to?:integer:Dòng cuối"),
       tool("write_ticket_doc", "Ghi tài liệu của ticket (SA: analysis.md, plan.md, summary.md, verify.md; "
           + "Dev: summary.md, trace.md, api-tests.md). Bí mật bị che.",
@@ -146,6 +167,9 @@ class AgentTools {
           "file?:string:Chỉ xem diff của file này (dùng khi diff dài bị cắt)"),
       tool("run_quality_gate", "Chạy quality gate (tách lớp, phân tích tĩnh, unit test) ở mọi repo của ticket, ghi tests.md.",
           Set.of(Role.DEV)),
+      tool("explain_change", "Ghi vào changes.md lý do một dòng cho thứ tạo ngoài \"Được tạo mới\", hàm chỉ framework gọi, hoặc cảnh báo "
+          + "của cổng gọn để lại. Có lý do thì cổng gọn cho qua; SA và PMO đọc lý do này.", Set.of(Role.DEV),
+          "item:string:Tên hàm (Class.method), class, file hoặc khoá cấu hình như cổng gọn nêu", "reason:string:Lý do cụ thể, một câu"),
       tool("write_file", "Tạo/ghi đè một file trong worktree của ticket.", Set.of(Role.DEV),
           "repo:string:Tên repo", "path:string:Đường dẫn trong repo", "content:string:Nội dung đầy đủ"),
       tool("edit_file", "Thay đúng một chỗ old bằng new trong một file của worktree.", Set.of(Role.DEV),
@@ -191,6 +215,10 @@ class AgentTools {
     this.verifier = verifier;
   }
 
+  List<Tool> list(AgentSession s) {
+    return list(s.role).stream().filter(t -> s.mode != Mode.SIMPLIFY || SIMPLIFY.contains(t.name())).toList();
+  }
+
   List<Tool> list(Role role) {
     return tools.stream().filter(t -> allowed(t, role)).toList();
   }
@@ -199,7 +227,7 @@ class AgentTools {
   String call(AgentSession s, String name, JsonNode args) {
     Tool tool = tools.stream().filter(t -> t.name().equals(name)).findFirst()
         .orElseThrow(() -> new IllegalArgumentException("Không có công cụ " + name));
-    if (!allowed(tool, s.role)) {
+    if (!allowed(tool, s.role) || s.mode == Mode.SIMPLIFY && !SIMPLIFY.contains(name)) {
       throw new IllegalArgumentException("Vai " + s.role + " không dùng được " + name);
     }
     if (s.stop != null) {
@@ -213,6 +241,11 @@ class AgentTools {
       case "search_graph" -> search(s, text(args, "query"), args.path("depth").asInt(1), args.path("direction").asText("both"));
       case "get_signatures" -> signatures(s, args);
       case "get_snippet" -> snippet(s, args);
+      case "find_similar" -> findSimilar(s, args);
+      case "explain_change" -> {
+        dev.explain(s.project, s.taskId, text(args, "item"), text(args, "reason"), s.role.actor);
+        yield "Đã ghi lý do vào changes.md";
+      }
       case "list_reference" -> listReference(s, args.path("ref").asText(""), args.path("dir").asText(""),
           args.path("contains").asText(""));
       case "read_reference" -> readReference(s, text(args, "ref"), text(args, "file"), args.path("from").asInt(1),
@@ -223,7 +256,7 @@ class AgentTools {
       case "set_status" -> setStatus(s, text(args, "to"));
       case "set_risk" -> setRisk(s, text(args, "level"), args.path("reason").asText(""));
       case "set_depends_on" -> dependsOn(s, args.path("tasks"));
-      case "run_mutation" -> mutation(s);
+      case "run_mutation" -> QualityGate.cancellable(() -> s.ended, () -> mutation(s));
       case "add_lesson" -> "Đã thêm vào lessons.md: " + tasks.addLesson(s.project, s.taskId, text(args, "text"),
           strings(args.path("tags")), s.role.actor);
       case "set_repos" -> setRepos(s, args.path("repos"), args.path("branch").asText(""), args.path("title").asText(""));
@@ -233,11 +266,11 @@ class AgentTools {
             text(args, "affects"), args.path("note").asText(null), null, s.role.actor);
         yield "Đề xuất " + p.id() + " → " + p.status() + " (" + p.affects() + ")";
       }
-      case "verify_facts" -> facts(s).markdown() + evidenceList(s);
+      case "verify_facts" -> facts(s).markdown() + cleanFacts(s) + evidenceList(s);
       case "git_diff" -> narrowDiff(
           args.hasNonNull("commit") ? show(s, text(args, "repo"), text(args, "commit")) : diff(s, text(args, "repo")),
           args.hasNonNull("file") ? safePath(text(args, "file")) : null);
-      case "run_quality_gate" -> gate(s);
+      case "run_quality_gate" -> QualityGate.cancellable(() -> s.ended, () -> gate(s));
       case "write_file" -> writeFile(s, text(args, "repo"), text(args, "path"), text(args, "content"));
       case "edit_file" -> editFile(s, text(args, "repo"), text(args, "path"), text(args, "old"), text(args, "new"));
       case "delete_file" -> deleteFile(s, text(args, "repo"), text(args, "path"));
@@ -258,6 +291,7 @@ class AgentTools {
   }
 
   void forget(AgentSession s) {
+    s.ended = true;
     facts.remove(s.token);
   }
 
@@ -431,14 +465,26 @@ class AgentTools {
     if (w != null) {
       Path f = Path.of(w.worktree()).resolve(path);
       try {
-        return Files.exists(f) ? Files.readString(f).replace("\r\n", "\n") : null;
+        return Files.exists(f) ? readText(f) : null;
       } catch (IOException e) {
         throw new UncheckedIOException(e);
       }
     }
     RepoConfig rc = repoConfig(s, repo);
     String head = git.resolveBranch(rc.dir(), rc.baseBranch());
+    if (head != null && ExcelText.isExcel(path)) {
+      List<String> found = new ArrayList<>(); // git.show decodes as text, a workbook needs its bytes
+      git.readFiles(rc.dir(), head, path::equals, (p, bytes) -> found.add(ExcelText.read(bytes)));
+      return found.isEmpty() ? null : found.get(0);
+    }
     return head == null ? null : git.show(rc.dir(), head, path);
+  }
+
+  private static String readText(Path f) throws IOException {
+    if (!ExcelText.isExcel(f.toString())) {
+      return Files.readString(f).replace("\r\n", "\n");
+    }
+    return ExcelText.read(Files.readAllBytes(f));
   }
 
   /** D-70: files of a PMO-named reference folder; hidden, build and secret files never show up. */
@@ -490,7 +536,7 @@ class AgentTools {
     }
     String[] lines;
     try {
-      lines = Files.readString(inside(root, rel)).replace("\r\n", "\n").split("\n", -1);
+      lines = readText(inside(root, rel)).split("\n", -1);
     } catch (NoSuchFileException e) {
       throw new NoSuchElementException(ref + ":" + rel + " không tồn tại");
     } catch (IOException e) {
@@ -532,10 +578,11 @@ class AgentTools {
 
   private static List<Integer> matchingLines(Path f, String needle) {
     try {
-      if (Files.size(f) > 1_000_000) {
+      boolean excel = ExcelText.isExcel(f.toString());
+      if (Files.size(f) > (excel ? ExcelText.MAX_BYTES : 1_000_000)) {
         return List.of();
       }
-      String[] lines = new String(Files.readAllBytes(f), StandardCharsets.UTF_8).split("\n", -1);
+      String[] lines = (excel ? readText(f) : new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).split("\n", -1);
       List<Integer> out = new ArrayList<>();
       for (int i = 0; i < lines.length; i++) {
         if (lines[i].toLowerCase(Locale.ROOT).contains(needle)) {
@@ -543,7 +590,7 @@ class AgentTools {
         }
       }
       return out;
-    } catch (IOException e) {
+    } catch (IOException | IllegalArgumentException e) {
       return List.of(); // unreadable file: not a match
     }
   }
@@ -613,6 +660,18 @@ class AgentTools {
     }
     if (t.status() == TaskStatus.VERIFY) {
       requireVerified(s, t, to.equals(TaskStatus.WAIT_CONFIRM.code()));
+    }
+    if (s.role == Role.DEV && t.status() == TaskStatus.IMPLEMENT) {
+      List<String> open = dev.openWarnings(s.project, s.taskId);
+      if (!open.isEmpty()) {
+        throw new IllegalArgumentException("Cổng gọn còn cảnh báo chưa sửa và chưa có lý do (explain_change):\n- "
+            + String.join("\n- ", open));
+      }
+      if (dev.needsSimplify(s.project, s.taskId)) {
+        tasks.check(s.project, s.taskId, TicketGitService.SIMPLIFY, TicketGitService.PENDING, Actor.DEVMAP);
+        return "Đã nhận: gate đạt. DevMap chạy phiên Rút gọn rồi tự chuyển ticket sang verify; ghi summary.md và kết thúc phiên, "
+            + "không sửa code nữa";
+      }
     }
     Task moved = tasks.transition(s.project, s.taskId, to, s.role.actor);
     return "Ticket chuyển sang " + moved.status().code() + (moved.status().code().equals(to) ? ""
@@ -724,6 +783,19 @@ class AgentTools {
     }
   }
 
+  /** FR-245: what SA must tie to the plan, and what the clean gate left. */
+  private String cleanFacts(AgentSession s) {
+    CleanReport r = tasks.clean(s.project, s.taskId);
+    if (r == null) {
+      return "";
+    }
+    StringBuilder sb = new StringBuilder("\n### Hàm/class mới (mục \"Tối thiểu\": mỗi thứ một dòng với T-n hoặc AC-n)\n");
+    r.created().forEach(c -> sb.append("- ").append(c.kind().equals("class") ? "class " : "").append('`').append(c.symbol()).append("` ")
+        .append(c.file()).append(':').append(c.line()).append('\n'));
+    return sb.append(r.created().isEmpty() ? "- (không có)\n" : "").append("\n### Cổng gọn\n")
+        .append(r.markdown(dev.reasons(s.project, s.taskId))).toString();
+  }
+
   /** FR-111: the evidence files DevMap saved for this ticket, newest first, so verify.md links real names instead of guessing. */
   private String evidenceList(AgentSession s) {
     List<String> files = tasks.detail(s.project, s.taskId).docs().stream().filter(d -> d.startsWith("evidence/"))
@@ -778,6 +850,19 @@ class AgentTools {
       }
       if (section(verify, "kịch bản xuyên service") == null) {
         throw new IllegalArgumentException("Mức DEEP: verify.md cần mục \"Kịch bản xuyên service\" theo plan.md");
+      }
+    }
+    CleanReport clean = projects.get(s.project).config().cleanCode().enabled() ? tasks.clean(s.project, s.taskId) : null;
+    if (clean != null) { // FR-245
+      if (DocFormat.section("verify.md", verify, "toi-thieu") == null) {
+        throw new IllegalArgumentException("verify.md cần mục \"Tối thiểu {#toi-thieu}\": mỗi hàm/class mới gắn với T-n/AC-n (FR-245)");
+      }
+      Set<String> known = new java.util.HashSet<>(acIds(optDoc(s, "analysis.md")));
+      com.devmap.ticket.PlanItems.table(optDoc(s, "plan.md")).items().forEach(i -> known.add(i.id()));
+      List<String> untied = clean.untied(verify, known, dev.reasons(s.project, s.taskId));
+      if (!untied.isEmpty()) {
+        throw new IllegalArgumentException("Mục \"Tối thiểu\" chưa gắn " + untied + " với T-n hoặc AC-n nào có thật. Không gắn được thì "
+            + "là code thừa: trả về Dev (implement)");
       }
     }
     if (t.checks().get("lesson_needed") != null) {
@@ -870,16 +955,146 @@ class AgentTools {
     return out.toString();
   }
 
+  /** FR-226: local search over the signature index of the ticket's repos (every repo while SA has picked none). */
+  private String findSimilar(AgentSession s, JsonNode args) {
+    String only = args.path("repo").asText("");
+    List<String> repos = only.isBlank() ? tasks.detail(s.project, s.taskId).task().repos() : List.of(repoConfig(s, only).name());
+    if (repos.isEmpty()) {
+      repos = projects.get(s.project).config().repos().stream().map(RepoConfig::name).toList();
+    }
+    List<Utilities.Similar> found = graphs.similar(s.project, repos, text(args, "name"), args.path("signature").asText(null),
+        args.path("description").asText(""), Set.of());
+    return found.isEmpty() ? "Không thấy hàm nào gần giống trong " + repos
+        : String.join("\n", found.stream().map(x -> "- " + x).toList());
+  }
+
+  /** FR-227: an edit that adds a function DevMap already knows a twin of. before: null for a new file. */
+  private String reuseHint(AgentSession s, String repo, String path, String before, String after) {
+    if (!indexer.indexable(path) || !projects.get(s.project).config().cleanCode().enabled()) {
+      return "";
+    }
+    CodeShape now = CodeShape.of(path, after);
+    if (now == null) {
+      return "";
+    }
+    CodeShape was = CodeShape.of(path, before);
+    Set<String> old = was == null ? Set.of() : was.functions().stream().map(CodeShape.Fn::symbol).collect(Collectors.toSet());
+    Set<String> own = now.functions().stream().map(CodeShape.Fn::symbol).collect(Collectors.toSet());
+    StringBuilder sb = new StringBuilder();
+    now.functions().stream().filter(f -> !old.contains(f.symbol()) && !f.accessor() && !f.annotations().contains("Override")).limit(20)
+        .forEach(f -> graphs.similar(s.project, List.of(repo), f.symbol(), f.signature(), "", own).stream().limit(2).forEach(x -> sb
+            .append("\nĐã có ").append(x).append(": thay cho `").append(f.name())
+            .append("` thì dùng lại, hoặc ghi lý do không dùng (explain_change)")));
+    return sb.toString();
+  }
+
+  /** FR-251, then FR-227; before: the file's text before the edit, null for a new file. */
+  private String edited(AgentSession s, String repo, String path, Path f, String before) {
+    CleanCodeConfig cfg = projects.get(s.project).config().cleanCode();
+    Path root = Path.of(worktree(s, repo).worktree());
+    String hook = cfg.enabled() ? EditHook.after(root, safePath(path), before, cfg.hooks()) : "";
+    String now = read(f);
+    if (s.mode == Mode.SIMPLIFY) {
+      int n = s.lines.addAndGet((int) (now.lines().count() - (before == null ? 0 : before.lines().count())));
+      s.activity = "Đang rút gọn: " + (n > 0 ? "+" + n : n < 0 ? "−" + -n : "0") + " dòng";
+      return hook;
+    }
+    return hook + reuseHint(s, repo, safePath(path), before, now);
+  }
+
+  /** null when there is no such text file. */
+  private static String read(Path f) {
+    try {
+      return Files.isRegularFile(f) ? Files.readString(f) : null;
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  /**
+   * FR-242: a simplify session stays inside the files of the diff, leaves the tests alone (they are what proves the behaviour did not
+   * change) and keeps every endpoint and every function that code outside the diff calls. after: null = the file is deleted.
+   */
+  private void requireSimplifies(AgentSession s, String repo, String path, Path f, String after) {
+    if (s.mode != Mode.SIMPLIFY) {
+      return;
+    }
+    RepoView w = worktree(s, repo);
+    Path root = Path.of(w.worktree());
+    Set<String> diff = s.diffFiles.computeIfAbsent(repo, k -> Stream.concat(w.files().stream(), w.uncommitted().stream())
+        .collect(Collectors.toCollection(java.util.TreeSet::new)));
+    if (!diff.contains(path)) {
+      throw new IllegalArgumentException("Rút gọn chỉ sửa file trong diff của ticket: " + path + " nằm ngoài");
+    }
+    if (VerifyFacts.isTest(path)) {
+      throw new IllegalArgumentException("Rút gọn không sửa file test: test là bằng chứng hành vi không đổi");
+    }
+    if (after == null && git.show(root, w.baseCommit(), path) != null) {
+      throw new IllegalArgumentException("Rút gọn chỉ xoá được file do ticket tạo: " + path + " có từ trước");
+    }
+    String before = read(f);
+    CodeShape was = CodeShape.of(path, before);
+    if (was == null) {
+      return;
+    }
+    if (after != null) {
+      List<String> now = endpoints(path, after);
+      List<String> gone = endpoints(path, before).stream().filter(e -> !now.contains(e)).toList();
+      if (!gone.isEmpty()) {
+        throw new IllegalArgumentException("Rút gọn không được đổi hay bỏ endpoint " + gone);
+      }
+    }
+    CodeShape now = after == null ? null : CodeShape.of(path, after);
+    Set<String> kept = now == null ? Set.of() : now.functions().stream().map(x -> x.key() + x.signature()).collect(Collectors.toSet());
+    Set<String> types = now == null ? Set.of() : now.types().stream().map(CodeShape.Type::name).collect(Collectors.toSet());
+    for (CodeShape.Fn x : was.functions()) {
+      if (!kept.contains(x.key() + x.signature()) && usedOutside(root, x.name(), x.params().size(), diff)) {
+        throw new IllegalArgumentException("Rút gọn không được đổi chữ ký hay bỏ `" + x.symbol() + "`: file ngoài diff đang gọi");
+      }
+    }
+    was.types().stream().map(CodeShape.Type::name).filter(x -> !types.contains(x) && usedOutside(root, x, -1, diff)).findFirst()
+        .ifPresent(x -> {
+          throw new IllegalArgumentException("Rút gọn không được bỏ `" + x + "`: file ngoài diff đang dùng");
+        });
+  }
+
+  private List<String> endpoints(String path, String text) {
+    try {
+      return indexer.extract(path, text.getBytes(StandardCharsets.UTF_8)).endpoints().stream()
+          .map(e -> e.method() + " " + e.path()).toList();
+    } catch (RuntimeException | LinkageError e) {
+      return List.of();
+    }
+  }
+
+  /** args: number of arguments, -1 for a type. Java calls are matched by name and arguments, anything else by the word. */
+  private boolean usedOutside(Path root, String name, int args, Set<String> diff) {
+    List<String> files = git.run(root, "-c", "core.quotepath=off", "grep", "-lwIF", "--untracked", "-e", name).output().lines()
+        .filter(x -> !diff.contains(x) && !SecretFiles.isSecret(x) && CodeShape.supports(x)).toList();
+    if (args < 0) {
+      return !files.isEmpty();
+    }
+    Map<String, String> java = new java.util.HashMap<>();
+    files.stream().filter(x -> x.endsWith(".java")).forEach(x -> java.put(x, String.valueOf(read(root.resolve(x)))));
+    return files.stream().anyMatch(x -> !x.endsWith(".java")) || new JavaCalls(java).calledOutside(name, args, diff);
+  }
+
   private String gate(AgentSession s) {
     if (tasks.detail(s.project, s.taskId).task().status() != TaskStatus.IMPLEMENT) {
       throw new IllegalArgumentException("Chỉ chạy quality gate khi ticket đang triển khai (PMO đã chốt)");
     }
     StringBuilder sb = new StringBuilder();
-    for (QualityGate.Result r : dev.gate(s.project, s.taskId, s.role.actor)) {
+    List<QualityGate.Result> results = dev.gate(s.project, s.taskId, s.role.actor);
+    long violations = results.stream().flatMap(r -> r.steps().stream()).filter(st -> st.name().equals("clean_code") && !st.passed())
+        .flatMap(st -> st.output().lines()).filter(l -> l.contains(": error [")).count();
+    s.activity = violations == 0 ? null : "Dev đang sửa " + violations + " vi phạm cổng gọn";
+    for (QualityGate.Result r : results) {
       sb.append(r.service()).append(": ").append(r.passed() ? "ĐẠT" : "KHÔNG ĐẠT").append('\n');
       // the command too: otherwise the agent repeats the one an older summary.md names
       r.steps().forEach(st -> sb.append("- ").append(st.name()).append(" (").append(st.command()).append("): ")
-          .append(st.passed() ? "đạt" : "không đạt\n" + ToolOutput.digest(st.output())).append('\n'));
+          // clean_code: one short line per violation already (FR-239), warnings included, so nothing is cut
+          .append(st.passed() ? "đạt" : "không đạt").append(st.name().equals("clean_code") ? st.output().isBlank() ? "" : "\n" + st.output()
+              : st.passed() ? "" : "\n" + ToolOutput.digest(st.output())).append('\n'));
     }
     Task t = tasks.detail(s.project, s.taskId).task();
     if (t.flags().needsPmo() != null && t.flags().needsPmo().startsWith("Dev tự sửa thất bại")) {
@@ -905,20 +1120,26 @@ class AgentTools {
 
   private String writeFile(AgentSession s, String repo, String path, String content) {
     Path f = editable(s, repo, path);
+    if (ExcelText.isExcel(path)) {
+      throw new IllegalArgumentException("File Excel chỉ đọc, không ghi được: " + path);
+    }
     if (content.contains("[MASKED_")) {
       throw new IllegalArgumentException("Nội dung có giá trị đã che [MASKED_…]: không ghi giá trị che vào code; PMO tự điền nếu cần");
     }
+    requireSimplifies(s, repo, safePath(path), f, content);
+    String before = read(f);
     try {
       Files.createDirectories(f.getParent());
       Files.writeString(f, content);
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
-    return "Đã ghi " + repo + ":" + path + scopeWarning(s, repo, path);
+    return "Đã ghi " + repo + ":" + path + scopeWarning(s, repo, path) + edited(s, repo, path, f, before);
   }
 
   private String deleteFile(AgentSession s, String repo, String path) {
     Path f = editable(s, repo, path);
+    requireSimplifies(s, repo, safePath(path), f, null);
     try {
       if (!Files.deleteIfExists(f)) {
         throw new NoSuchElementException("Không có file " + path);
@@ -931,11 +1152,15 @@ class AgentTools {
 
   private String editFile(AgentSession s, String repo, String path, String old, String now) {
     Path f = editable(s, repo, path);
+    if (ExcelText.isExcel(path)) {
+      throw new IllegalArgumentException("File Excel chỉ đọc, không sửa được: " + path);
+    }
     if (old.contains("[MASKED_") || now.contains("[MASKED_")) {
       throw new IllegalArgumentException("Đoạn có giá trị đã che [MASKED_…]: dòng chứa bí mật do PMO tự sửa");
     }
+    String raw;
     try {
-      String raw = Files.readString(f);
+      raw = Files.readString(f);
       boolean crlf = raw.contains("\r\n");
       String text = crlf ? raw.replace("\r\n", "\n") : raw;
       int at = text.indexOf(old);
@@ -943,11 +1168,12 @@ class AgentTools {
         throw new IllegalArgumentException("old phải khớp đúng một lần trong " + path + "; lấy lại đoạn code bằng get_snippet");
       }
       String out = text.substring(0, at) + now + text.substring(at + old.length());
+      requireSimplifies(s, repo, safePath(path), f, out);
       Files.writeString(f, crlf ? out.replace("\n", "\r\n") : out); // keep the file's line endings: no whole-file diff
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
-    return "Đã sửa " + repo + ":" + path + scopeWarning(s, repo, path);
+    return "Đã sửa " + repo + ":" + path + scopeWarning(s, repo, path) + edited(s, repo, path, f, raw);
   }
 
   /** FR-34 + NFR-06: inside the ticket worktree only, never a secret file, only while the ticket is in development. */

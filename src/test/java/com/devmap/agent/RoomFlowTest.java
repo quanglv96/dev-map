@@ -127,6 +127,7 @@ class RoomFlowTest {
     final Deque<Function<Call, String>> scripts = new ArrayDeque<>();
     int failures;
     String failure = "API Error: 529 overloaded";
+    boolean outOfTokens; // set by a script: this session ends on the usage limit
 
     @Override
     public Result run(Call call, java.util.function.Consumer<Event> sink) {
@@ -135,7 +136,12 @@ class RoomFlowTest {
         failures--;
         return new Result(false, failure, Usage.ZERO);
       }
-      return new Result(true, scripts.isEmpty() ? "ok" : scripts.poll().apply(call), new Usage(100, 20, 300, 50, 0.01));
+      String text = scripts.isEmpty() ? "ok" : scripts.poll().apply(call);
+      if (outOfTokens) {
+        outOfTokens = false;
+        return new Result(false, "You've hit your 5-hour limit · resets 1:10pm (Asia/Ho_Chi_Minh)", Usage.ZERO);
+      }
+      return new Result(true, text, new Usage(100, 20, 300, 50, 0.01));
     }
   }
 
@@ -152,6 +158,8 @@ class RoomFlowTest {
         new RepoInput(repos.resolve("order-service").toString(), "test"),
         new RepoInput(repos.resolve("payment-service").toString(), "main"),
         new RepoInput(repos.resolve("notification-service").toString(), "main")));
+    // the clean gate and the simplify step have their own flow test (CleanFlowTest); here every session is one the script expects
+    projects.update("shop", projects.get("shop").config().withCleanCode(com.devmap.config.CleanCodeConfig.OFF));
     masker = new SecretMasker();
     TaskRepository taskRepo = new TaskRepository();
     AuditLog audit = new AuditLog(masker);
@@ -164,6 +172,9 @@ class RoomFlowTest {
       }
       if (sync != null && e instanceof AgentService.SessionEnded se) {
         sync.onSessionEnded(se);
+      }
+      if (sync != null && e instanceof AgentService.QuotaReset qr) {
+        sync.onQuotaReset(qr);
       }
       if (sync != null && e instanceof ProposalService.Created pc) {
         sync.onProposal(pc);
@@ -308,6 +319,26 @@ class RoomFlowTest {
     summary = tasks.readDoc("shop", id, "summary.md").content();
     assertThat(summary).doesNotContain("Câu hỏi chờ PMO").contains("- Giới hạn số lần hoàn?\n\n@Dev tối đa 3 lần");
     assertThat(agents.activity("shop").questions()).doesNotContainKey(id);
+  }
+
+  /** D-106: skipping the gate also settles the gate question, its proposal and the gate flags; other questions stay. */
+  @Test
+  void waivingTheGateSettlesItsQuestionsAndFlags() {
+    String id = implementing("R-Q3");
+    String gate = "Gate order-service: bấm \"Bỏ qua gate\" (lý do: 7 test lỗi có sẵn), hay làm ticket riêng?";
+    tasks.writeDoc("shop", id, "summary.md", "# Tóm tắt\n\n### Câu hỏi chờ PMO\n\n1. " + gate + "\n2. Giới hạn số lần hoàn?\n", Actor.DEV);
+    proposals.create("shop", id, new ProposalService.Input("DEV", "QUESTION", gate, null, null, null, List.of(), null));
+    tasks.block("shop", id, "env_unavailable", "Môi trường test không chạy được");
+
+    dev.waiveGate("shop", id, "7 test lỗi có sẵn", Actor.PMO);
+    proposals.gateWaived("shop", id, "7 test lỗi có sẵn");
+
+    assertThat(status(id)).isEqualTo(TaskStatus.VERIFY);
+    assertThat(flags(id).needsPmo()).isNull();
+    assertThat(flags(id).envUnavailable()).isNull();
+    assertThat(proposals.list("shop", id)).noneMatch(p -> p.status().equals("NEEDS_PMO"));
+    assertThat(agents.activity("shop").questions()).containsEntry(id, 1);
+    assertThat(tasks.readDoc("shop", id, "summary.md").content()).contains("2. Giới hạn số lần hoàn?", "PMO đã bỏ qua quality gate");
   }
 
   /** AC-33 + AC-35: Dev's technical finding → SA updates plan.md v2 by itself → Dev gets only the changed step. */
@@ -1114,9 +1145,39 @@ class RoomFlowTest {
     assertThat(agents.waitingQuota("shop", id)).isFalse();
   }
 
+  /** The session of a sync event runs out of tokens: the event waits (not FAILED) and runs again, SA's half-done edits still count. */
+  @Test
+  void outOfTokensKeepsSyncEventPending() {
+    String id = implementing("R-QUOTA2");
+    fake.scripts.add(c -> { // Dev, asked by the PMO
+      tool(c, "write_proposal", Map.of("type", "BUG_FOUND", "summary", "refund nhận số âm", "proposal", "Chặn số âm",
+          "affects", "TECHNICAL_ONLY", "refs", List.of("plan.md#Bước 2")));
+      return "Đã báo SA";
+    });
+    fake.scripts.add(c -> { // SA: updates plan.md, then the account runs out
+      tool(c, "write_ticket_doc", Map.of("name", "plan.md", "content", PLAN.replace("- Bước 2: gọi PaymentClient.refund",
+          "- Bước 2: gọi PaymentClient.refund, chặn số âm trước")));
+      fake.outOfTokens = true;
+      return "";
+    });
+    agents.ask("shop", id, "dev", "Làm tiếp", false);
+    assertThat(fake.calls).hasSize(2); // not started again on the empty account
+    assertThat(sync.list("shop", id)).singleElement().satisfies(e -> assertThat(e.status()).isEqualTo("PENDING"));
+    assertThat(agents.waitingQuota("shop", id)).isTrue();
+    sync.kick("shop", id);
+    assertThat(fake.calls).hasSize(2);
+
+    agents.ask("shop", id, "sa", "Tiếp tục", false); // tokens are back: the PMO's session ends the wait, the event follows
+    assertThat(agents.waitingQuota("shop", id)).isFalse();
+    assertThat(sync.list("shop", id)).allMatch(e -> e.status().equals("DONE"));
+    assertThat(done(id)).contains(Kind.DEV_PROPOSAL, Kind.DOC_CHANGED); // Dev heard about the plan change of the cut session
+  }
+
   @Test
   void quotaWaitReadsResetTime() {
     long now = 1_000_000_000L;
+    assertThat(AgentService.quotaWait("You've hit your 5-hour limit · resets 1:10pm (Asia/Ho_Chi_Minh)", List.of(), now))
+        .isEqualTo(AgentService.QUOTA_FALLBACK_SECONDS);
     assertThat(AgentService.quotaWait("API Error: 529 overloaded", List.of(), now)).isEqualTo(-1);
     assertThat(AgentService.quotaWait("Claude AI usage limit reached|1000003600", List.of(), now))
         .isEqualTo(3600 + AgentService.QUOTA_MARGIN_SECONDS);

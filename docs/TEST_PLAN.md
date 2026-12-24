@@ -579,3 +579,36 @@ Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotF
 - [ ] **K-T15 (AC-113)** 4 sự kiện cùng ticket trong 1 phút → 1 tin; đổi trạng thái vào bản tin 30 phút; đặt giờ yên lặng → tin không kêu.
 - [ ] Khay (Windows): menu có "Ra ngoài (Telegram)…" / "Tắt chế độ ra ngoài"; khi bật, popup khay không hiện; tắt thì popup trở lại.
 - [ ] Máy không ngủ khi chế độ bật (`powercfg /requests` thấy yêu cầu SYSTEM của powershell); tắt chế độ thì hết.
+
+## D-106 Nút Bỏ qua gate
+- [ ] Ticket `implement` có gate không đạt, Dev đã dừng → thẻ "Quality gate chưa đạt: <repo>". Bấm "Bỏ qua gate" → ticket sang SA kiểm chứng,
+      thẻ, câu hỏi về gate và cờ đỏ của gate đều mất. Test tự động: `RoomFlowTest.waivingTheGateSettlesItsQuestionsAndFlags`, `flow.test.js`.
+
+## D-107 Đọc file Excel
+- [x] Test tự động: `ExcelTextTest` (xlsx, xls, ngày, công thức, sheet ẩn, che mật khẩu), `AgentServiceTest.referenceFolderIsReadOnlyAndMasked`.
+- [ ] Để một file Excel yêu cầu thật vào thư mục tham khảo, hỏi SA "đọc file … và tóm tắt" → SA trả đúng nội dung các sheet.
+
+## D-108 Branch theo mã Jira
+- [x] Test tự động trong `TicketGitServiceTest`: branch chưa push được đổi tên, branch đã push thì tạo branch mới, code chưa commit đi theo.
+- [ ] Ticket thật chưa có mã Jira, đã có branch → đẩy lên Jira → branch mang mã Jira ở mọi repo.
+
+## Code gọn (SRS bổ sung: FR-223 → FR-252, AC-114 → AC-128, D-109 → D-111)
+- [x] **AC-114** `GraphServiceTest.utilitiesMapFollowsGitDiff`
+- [x] **AC-115** `CleanFlowTest` (nhắc `MoneyUtils.round` khi Dev viết `roundAmount`), `GraphServiceTest.utilitiesMapFollowsGitDiff`
+- [x] **AC-116** `DocLintTest.workItemsNameWhatTheyReuseAndCreate`, `CleanGateTest.createdOutsideThePlanIsReported`, `CleanFlowTest`
+- [x] **AC-117** `CleanGateTest.newMethodNobodyCallsIsBlockedButEntryPointsAreNot`
+- [x] **AC-118** `CleanGateTest.complexityOfTouchedMethodsOnly`, `oldViolationsAreNeverReported`
+- [x] **AC-119** `CleanGateTest.copiedLinesNameTheirOrigin`
+- [x] **AC-120** `CleanGateTest.needlessAbstractionIsAWarning`; lý do cho qua: `CleanFlowTest`
+- [x] **AC-121** `CleanGateTest.controllerCallingRepositoryIsBlockedOnNewLinesOnly` (luật của DevMap, không phải ArchUnit: D-109)
+- [x] **AC-122** `CleanGateTest.oldViolationsAreNeverReported`
+- [x] **AC-123** `CleanFlowTest.simplifyMakesTheDiffSmallerThenSaChecksItIsMinimal`
+- [x] **AC-124** `CleanFlowTest.simplifyThatBreaksATestIsUndoneCompletely`; chặn file ngoài diff và chữ ký: test của AC-123
+- [x] **AC-125** `CleanFlowTest.simplifyThatBreaksATestIsUndoneCompletely`
+- [x] **AC-126** `CleanFlowTest.simplifyMakesTheDiffSmallerThenSaChecksItIsMinimal`, `TelegramFlowTest.verboseCodeFromTelegram`
+- [x] **AC-127** `EditHookTest` (định dạng Java dựng sẵn, lệnh khai báo riêng). Chưa có test với Prettier, ESLint, ruff, gofmt thật.
+- [ ] **AC-128** Phần thời gian: `CleanGateTest.bigDiffStaysFarUnderAMinute`. Phần token phải làm tay: chạy lại 5 ticket mẫu với agent thật, so
+      `devmap tokens report` trước và sau, tổng tăng ≤ 15%.
+- [ ] Một ticket thật của nyxhub hoặc lendbiz đi hết luồng; xem mục Tối thiểu trong `verify.md` có đúng và có chặn oan không.
+- [x] Trên Chrome (dữ liệu mẫu): nút **Code rườm rà** mở form, mục **Chất lượng code** hiện đủ và lưu vào `config.yml`.
+- [ ] Trên trình duyệt với ticket thật: gửi form Code rườm rà, xem phần độ gọn trong Báo cáo có số liệu.

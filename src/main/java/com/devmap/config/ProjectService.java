@@ -308,6 +308,34 @@ public class ProjectService {
     }
   }
 
+  /**
+   * Git repos next to the project's repos (same parent folder) that no registered project has yet. Only lists folders and build
+   * file names, never reads code (AIR-05), and writes nothing: the PMO decides what to add. Skips data folders, worktrees
+   * (.git is a file) and second clones of a repo the project already has.
+   */
+  public List<RepoConfig> newRepos(String project) {
+    Project p = get(project);
+    if (p.config() == null) {
+      throw new IllegalStateException(p.error());
+    }
+    Map<Path, String> used = usedPaths();
+    Set<String> keys = new HashSet<>(p.config().repos().stream().map(r -> r.key(project)).toList());
+    List<Path> parents = p.config().repos().stream().filter(r -> r.path() != null && !r.path().isBlank())
+        .map(r -> Path.of(r.path()).toAbsolutePath().normalize().getParent())
+        .filter(d -> d != null && Files.isDirectory(d)).distinct().toList();
+    List<RepoConfig> out = new ArrayList<>();
+    for (Path parent : parents) {
+      try (Stream<Path> children = Files.list(parent)) {
+        children.filter(c -> Files.isDirectory(c.resolve(".git")) && !c.getFileName().toString().startsWith("."))
+            .filter(c -> !used.containsKey(c) && !projects.exists(c))
+            .sorted().map(this::found).filter(r -> !keys.contains(r.key(project))).forEach(out::add);
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    }
+    return out;
+  }
+
   private RepoConfig found(Path repo) {
     String branch = git.currentBranch(repo);
     return toRepo(new RepoInput(repo.toString(), branch == null ? "main" : branch));
@@ -344,6 +372,13 @@ public class ProjectService {
         out.add("Mẫu trong secrets không phải regex hợp lệ: " + p);
       }
     });
+    CleanCodeConfig.Gate gate = config.cleanCode().gate();
+    Map.of("unused_new_function", gate.unusedNewFunction(), "unplanned_creation", gate.unplannedCreation(), "speculative_abstraction",
+        gate.speculativeAbstraction(), "uncovered_new_lines", gate.uncoveredNewLines(), "layering", gate.layering()).forEach((k, v) -> {
+          if (!CleanCodeConfig.LEVELS.contains(v)) {
+            out.add("clean_code.gate." + k + " phải là một trong " + CleanCodeConfig.LEVELS + ": " + v);
+          }
+        });
     for (String type : ProjectConfig.DEFAULT_BRANCH_PATTERNS.keySet()) {
       String p = config.branchPatterns().get(type);
       if (p == null || !p.contains("{code}")) {

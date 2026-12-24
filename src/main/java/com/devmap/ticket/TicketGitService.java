@@ -1,5 +1,6 @@
 package com.devmap.ticket;
 
+import com.devmap.config.CleanCodeConfig;
 import com.devmap.config.Project;
 import com.devmap.config.RepoConfig;
 import com.devmap.git.GitService;
@@ -7,6 +8,7 @@ import com.devmap.rule.QualityGate;
 import com.devmap.rule.RuleService;
 import com.devmap.rule.RuleService.ScopeReport;
 import com.devmap.secret.SecretFiles;
+import com.devmap.secret.SecretsConfig;
 import com.devmap.ticket.DevState.RepoWork;
 import com.devmap.ticket.TaskRepository.Stored;
 import com.devmap.ticket.TaskService.Actor;
@@ -23,6 +25,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 /**
@@ -191,6 +194,62 @@ public class TicketGitService {
     events.publishEvent(new BasePulled(project));
     tasks.changed(project, id);
     return view(project, id);
+  }
+
+  /** In the background: a gate may hold the git lock for minutes, the Jira push must not wait for it. */
+  @EventListener
+  public void onJiraKeyed(TaskService.JiraKeyed e) {
+    Thread worker = new Thread(() -> {
+      try {
+        useJiraKey(e.project(), e.id(), e.key());
+      } catch (RuntimeException ex) {
+        tasks.note(e.project(), e.id(), Actor.DEVMAP, "Chưa đổi được branch theo mã Jira " + e.key() + ": " + ex.getMessage());
+      }
+    }, "devmap-jira-branch");
+    worker.setDaemon(true);
+    worker.start();
+  }
+
+  /**
+   * The ticket got its Jira key after its branch was created: the branch takes the key in place of the ticket code in every repo.
+   * Not pushed yet = renamed; already on origin = a new branch from its tip is checked out and the old one stays (never deleted on
+   * the remote). Uncommitted and parked code moves along. A closed, handed-over or direct ticket keeps its branch.
+   */
+  public synchronized void useJiraKey(String project, String id, String key) {
+    Stored s = tasks.stored(project, id);
+    Task t = s.task();
+    DevState dev = tasks.devState(project, s);
+    String old = t.branch();
+    if (old == null || !old.contains(id) || dev.direct() || dev.repos().isEmpty() || t.status().isClosed() || t.handoff() != null) {
+      return;
+    }
+    String to = old.replace(id, key);
+    Project p = tasks.project(project);
+    List<RepoWork> move = dev.repos().stream().filter(w -> t.repos().contains(w.repo()) && w.branch().equals(old)
+        && git.branchExists(repoConfig(p, w.repo()).dir(), old)).toList();
+    // checked in every repo before the first one changes
+    if (rules.isProtected(project, to)) {
+      throw new IllegalStateException("branch " + to + " là branch được bảo vệ");
+    }
+    for (RepoWork w : move) {
+      Path main = repoConfig(p, w.repo()).dir();
+      if (git.resolveBranch(main, to) != null) {
+        throw new IllegalStateException(w.repo() + ": đã có branch " + to);
+      }
+    }
+    for (RepoWork w : move) {
+      Path main = repoConfig(p, w.repo()).dir();
+      boolean pushed = w.pushedHead() != null || git.run(main, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + old).ok();
+      git.moveBranch(main, old, to, pushed);
+      dev = dev.with(w.movedTo(to));
+      repo.writeDevState(s.folder(), dev);
+      tasks.history(s, Actor.DEVMAP, w.repo(), "branch theo mã Jira", w.repo() + ": " + (pushed
+          ? "tạo branch " + to + " từ " + old + " (branch cũ đã push nên giữ lại)" : "đổi tên branch " + old + " → " + to));
+    }
+    Stored now = tasks.stored(project, id);
+    repo.writeTask(now.folder(), now.task().withBranch(to, now()), repo.readTaskBody(now.folder()));
+    writeChanges(project, id);
+    tasks.changed(project, id);
   }
 
   /**
@@ -491,6 +550,12 @@ public class TicketGitService {
 
   /** FR-31 / AIR-13: runs the quality gate of every repo of the ticket, writes tests.md, remembers which commit passed. */
   public synchronized List<QualityGate.Result> gate(String project, String id, Actor actor) {
+    return gate(project, id, actor, false);
+  }
+
+  /** trial: DevMap tries the simplified code (FR-243); a failure is rolled back by the caller, so it is no self-fix attempt of Dev. */
+  private List<QualityGate.Result> gate(String project, String id, Actor actor, boolean trial) {
+    QualityGate.checkCancelled(); // the session may have ended while this call waited for the lock
     Stored s = tasks.stored(project, id);
     DevState dev = tasks.devState(project, s);
     // dev.json also keeps repos of earlier rounds (a reopened ticket may touch fewer): only the ticket's repos now need the gate
@@ -505,14 +570,18 @@ public class TicketGitService {
     List<String> outputs = new ArrayList<>();
     StringBuilder md = new StringBuilder("# Test và quality gate – " + id + "\n\n_Chạy lúc " + now() + "_\n"
         + (skipped.isEmpty() ? "" : "\n_PMO bỏ qua (môi trường test không chạy được): " + skipped + "_\n"));
+    CleanCodeConfig clean = tasks.project(project).config().cleanCode();
+    List<CleanReport.Part> parts = new ArrayList<>();
     for (RepoWork w : current) {
       Path wt = Path.of(w.worktree());
       String code = git.workTree(wt, w.branch()); // before the run: an edit made while the gate runs is not what passed
-      List<QualityGate.Result> results = rules.runGate(project, w.repo(), wt, git.changedLines(wt, w.baseCommit()));
+      List<QualityGate.Result> results = new ArrayList<>(rules.runGate(project, w.repo(), wt, git.changedLines(wt, w.baseCommit())));
+      if (clean.enabled() && passes(results, skipped, w)) { // FR-231: only once the tests pass
+        parts.add(cleanGate(project, s, w, code, clean, results));
+      }
       List<String> failures = results.stream().flatMap(r -> r.steps().stream())
           .filter(st -> !st.passed() && !skipped.contains(st.name())).flatMap(st -> errors(st).stream()).distinct().toList();
-      boolean passed = results.stream().allMatch(r -> r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())
-          || waived(st, w.waived())));
+      boolean passed = passes(results, skipped, w);
       dev = dev.with(w.withGate(passed ? code : null, failures));
       all.addAll(results);
       md.append("\n## ").append(w.repo()).append(" – ").append(passed ? "ĐẠT" : "KHÔNG ĐẠT").append("\n\n");
@@ -521,8 +590,8 @@ public class TicketGitService {
         r.steps().forEach(st -> md.append("| ").append(st.name()).append(" | `").append(st.command()).append("` | ")
             .append(st.passed() ? "đạt" : "không đạt (" + st.exitCode() + ")" + (waived(st, w.waived()) ? ", chỉ lỗi PMO đã bỏ qua" : ""))
             .append(" | ").append(st.millis()).append(" ms |\n"));
-        r.steps().stream().filter(st -> (!st.passed() || st.name().equals("layering")) && !st.output().isBlank())
-            .forEach(st -> {
+        r.steps().stream().filter(st -> (!st.passed() || List.of("layering", CleanCheck.STEP).contains(st.name()))
+                && !st.output().isBlank()).forEach(st -> {
               outputs.add(st.output()); // FR-151: tests.md gets the digest, evidence/ the full log
               md.append("\n<details><summary>").append(st.name()).append("</summary>\n\n```\n").append(OUT).append(outputs.size() - 1)
                   .append(OUT).append("\n```\n\n</details>\n");
@@ -546,13 +615,184 @@ public class TicketGitService {
     tasks.evidence(project, id, "gate", "Code (commit nền + cây file chưa commit): " + heads.toString().strip() + "\n\n"
         + outputs(md.toString(), outputs, false));
     boolean passed = dev.repos().stream().filter(w -> names.contains(w.repo())).allMatch(w -> w.gateHead() != null);
+    recordClean(s, clean, parts, passed, trial);
     tasks.history(s, actor, null, "quality: tách lớp, phân tích tĩnh, unit test", "Chạy quality gate: " + (passed ? "đạt" : "không đạt"));
     writeChanges(project, id); // the code is not committed: changes.md is the record of what the gate ran on
     tasks.changed(project, id);
-    if (!passed) {
+    if (!passed && !trial) {
       failed(project, id, all, skipped); // CR-04 FR-128: Dev fixes it by itself, no pop-up; past the limit it becomes a blocking flag
     }
     return all;
+  }
+
+  private static boolean passes(List<QualityGate.Result> results, List<String> skipped, RepoWork w) {
+    return results.stream().allMatch(r -> r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())
+        || waived(st, w.waived())));
+  }
+
+  /** FR-231: runs the clean gate of one repo and adds its step to the results. */
+  private CleanReport.Part cleanGate(String project, Stored s, RepoWork w, String code, CleanCodeConfig clean,
+      List<QualityGate.Result> results) {
+    long t0 = System.currentTimeMillis();
+    SecretsConfig secrets = tasks.project(project).config().secrets();
+    PlanItems.Table plan = PlanItems.table(repo.readDoc(s.folder(), "plan.md").orElse(""));
+    CleanReport.Part part;
+    try {
+      part = CleanCheck.run(git, w, code, plan.items(), plan.columns().contains("create"), clean, s.task().riskLevel(),
+          t -> tasks.masked(t, secrets));
+    } catch (RuntimeException e) {
+      part = CleanCheck.broken(w, e);
+    }
+    results.add(CleanCheck.step(part, reasons(s), System.currentTimeMillis() - t0));
+    return part;
+  }
+
+  /** FR-239 / FR-250: evidence/clean-gate.json and the history lines the monthly numbers come from. */
+  private void recordClean(Stored s, CleanCodeConfig clean, List<CleanReport.Part> parts, boolean passed, boolean trial) {
+    if (!clean.enabled()) {
+      repo.writeClean(s.folder(), null); // turned off: an old result must not reach verify.md
+      return;
+    }
+    if (parts.isEmpty()) {
+      return; // the tests failed first
+    }
+    CleanReport report = new CleanReport(now(), parts, null);
+    String found = report.newErrors(repo.readClean(s.folder()));
+    repo.writeClean(s.folder(), report);
+    if (!trial && !found.isEmpty()) {
+      tasks.history(s, Actor.DEVMAP, "Cổng gọn chặn: " + found);
+    }
+    if (passed) {
+      tasks.history(s, Actor.DEVMAP, "Cổng gọn đạt. " + report.newCode());
+    }
+  }
+
+  /** What Dev explained in changes.md, thing → reason (FR-230, FR-235). */
+  public Map<String, String> reasons(String project, String id) {
+    return reasons(tasks.stored(project, id));
+  }
+
+  private Map<String, String> reasons(Stored s) {
+    return CleanReport.reasons(repo.readDoc(s.folder(), "changes.md").orElse(null));
+  }
+
+  /** FR-230: one line in changes.md on why something new was created or why a warning stays. */
+  public synchronized void explain(String project, String id, String item, String reason, Actor actor) {
+    String what = item == null ? "" : item.strip().replace("`", "");
+    String why = reason == null ? "" : reason.strip().replaceAll("\\s+", " ");
+    if (what.isEmpty() || why.length() < 10) {
+      throw new IllegalArgumentException("Cần tên hàm/class/cấu hình và lý do cụ thể một dòng (ít nhất 10 ký tự)");
+    }
+    Stored s = tasks.stored(project, id);
+    if (s.task().status() != TaskStatus.IMPLEMENT) {
+      throw new IllegalArgumentException("Chỉ ghi lý do khi ticket đang triển khai");
+    }
+    Map<String, String> all = new java.util.LinkedHashMap<>(reasons(s));
+    all.put(what, why);
+    writeChanges(project, id, all);
+    tasks.history(s, actor, "Lý do cho " + what + ": " + why);
+  }
+
+  /** The gate passed on exactly the code every repo of the ticket has now. */
+  public boolean gatePassed(String project, String id) {
+    Stored s = tasks.stored(project, id);
+    List<RepoWork> mine = tasks.devState(project, s).repos().stream().filter(w -> s.task().repos().contains(w.repo())).toList();
+    return !mine.isEmpty() && mine.stream().allMatch(this::gatePassed);
+  }
+
+  /** Self-check key of the simplify step: PENDING while it waits to run, then "done @hash" of the code it left. */
+  public static final String SIMPLIFY = "simplify";
+  public static final String PENDING = "pending";
+
+  /** FR-240: warnings of the last clean gate that Dev neither fixed nor explained; none for lines the PMO waived. */
+  public List<String> openWarnings(String project, String id) {
+    Stored s = tasks.stored(project, id);
+    CleanReport r = tasks.project(project).config().cleanCode().enabled() ? repo.readClean(s.folder()) : null;
+    return r == null ? List.of() : r.unexplained(reasons(s)).stream().filter(v -> v.level().equals("warn")).map(Object::toString).toList();
+  }
+
+  /**
+   * FR-236 / FR-241: the code passed the gate and was not simplified yet, and the ticket's level always runs the step or the gate had
+   * something to say. False when the gate has not passed: the move to VERIFY then refuses as usual.
+   */
+  public boolean needsSimplify(String project, String id) {
+    Stored s = tasks.stored(project, id);
+    CleanCodeConfig cfg = tasks.project(project).config().cleanCode();
+    CleanReport r = cfg.enabled() ? repo.readClean(s.folder()) : null;
+    return r != null && r.numbers().added() > 0 && gatePassed(project, id)
+        && !simplified(project, id).equals(s.task().checks().get(SIMPLIFY))
+        && (cfg.simplify().runOn().contains(s.task().riskLevel().name()) || r.over() || !r.violations().isEmpty());
+  }
+
+  /** Value of the SIMPLIFY check for the code on disk. */
+  public String simplified(String project, String id) {
+    return "done @" + DocFormat.hash(fingerprint(project, id));
+  }
+
+  /** The code of the ticket as one string; equal strings = equal code. */
+  public String fingerprint(String project, String id) {
+    Stored s = tasks.stored(project, id);
+    return String.join(",", tasks.devState(project, s).repos().stream().filter(w -> s.task().repos().contains(w.repo()))
+        .map(w -> w.repo() + "@" + git.workTree(Path.of(w.worktree()), w.branch())).sorted().toList());
+  }
+
+  /**
+   * FR-243 / NFR-19: judges what the simplify session left. All of it is kept only when the whole gate passes again and the diff is
+   * smaller (fewer added lines or less complexity); otherwise every file goes back to the code of the last passing gate. failure: the
+   * session itself broke, null when it ended well.
+   */
+  public synchronized CleanReport.Simplified finishSimplify(String project, String id, String failure) {
+    Stored s = tasks.stored(project, id);
+    DevState before = tasks.devState(project, s);
+    CleanReport old = repo.readClean(s.folder());
+    CleanReport.Numbers was = old == null ? new CleanReport.Numbers(0, 0, 0, 0) : old.numbers();
+    CleanReport.Simplified out;
+    if (gatePassed(project, id)) {
+      out = new CleanReport.Simplified("unchanged", was, was, "");
+    } else {
+      String tests = repo.readDoc(s.folder(), "tests.md").orElse(null);
+      String why;
+      CleanReport.Numbers now = was;
+      try {
+        if (failure != null) {
+          throw new IllegalStateException(failure);
+        }
+        List<QualityGate.Result> results = gate(project, id, Actor.DEVMAP, true);
+        CleanReport after = repo.readClean(s.folder());
+        now = after == null ? was : after.numbers();
+        why = !gatePassed(project, id) ? "không đạt lại " + results.stream().flatMap(r -> r.steps().stream())
+            .filter(st -> !st.passed()).map(QualityGate.Step::name).distinct().toList()
+            : now.added() < was.added() || now.complexity() < was.complexity() ? null : "diff không nhỏ hơn (+" + was.added() + " → +"
+                + now.added() + " dòng, độ phức tạp " + was.complexity() + " → " + now.complexity() + ")";
+        old = why == null ? after : old;
+      } catch (RuntimeException e) {
+        why = "không kiểm lại được: " + firstLine(String.valueOf(e.getMessage()));
+      }
+      if (why != null) {
+        for (RepoWork w : before.repos()) {
+          if (s.task().repos().contains(w.repo()) && w.gateHead() != null) {
+            git.restoreTree(Path.of(w.worktree()), w.branch(), w.gateHead());
+          }
+        }
+        repo.writeDevState(s.folder(), before);
+        if (tests != null) {
+          tasks.writeDoc(project, id, "tests.md", tests, Actor.DEVMAP);
+          tasks.evidence(project, id, "gate", tests); // the newest evidence is about the code that stayed, not the one undone
+        }
+        writeChanges(project, id);
+      }
+      out = new CleanReport.Simplified(why == null ? "accepted" : "rejected", was, now, why == null ? "" : why);
+    }
+    if (old != null) {
+      repo.writeClean(s.folder(), old.withSimplified(out));
+    }
+    tasks.history(tasks.stored(project, id), Actor.DEVMAP, switch (out.status()) {
+      case "accepted" -> "Rút gọn đạt: +" + out.before().added() + " → +" + out.after().added() + " dòng, độ phức tạp "
+          + out.before().complexity() + " → " + out.after().complexity();
+      case "rejected" -> "Rút gọn bị huỷ, giữ bản trước: " + out.note();
+      default -> "Rút gọn: không có gì để bỏ";
+    });
+    return out;
   }
 
   /** The step's error lines, keyed by step so the same line under another step is not waived. */
@@ -903,6 +1143,10 @@ public class TicketGitService {
 
   /** FR-26: changes.md = branch, commits and files per repo, regenerated from git after every step. */
   public void writeChanges(String project, String id) {
+    writeChanges(project, id, reasons(project, id));
+  }
+
+  private void writeChanges(String project, String id, Map<String, String> reasons) {
     StringBuilder md = new StringBuilder("# Thay đổi – " + id + "\n");
     for (RepoView r : view(project, id).repos()) {
       md.append("\n## ").append(r.repo()).append("\n\n- Branch: `").append(r.branch()).append("` (nhánh nền `").append(r.baseBranch())
@@ -916,7 +1160,7 @@ public class TicketGitService {
         md.append("- Chưa commit: ").append(String.join(", ", r.uncommitted())).append('\n');
       }
     }
-    tasks.writeDoc(project, id, "changes.md", md.toString(), Actor.DEVMAP);
+    tasks.writeDoc(project, id, "changes.md", md + CleanReport.reasonsSection(reasons), Actor.DEVMAP);
   }
 
   /**

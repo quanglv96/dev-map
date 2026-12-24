@@ -222,6 +222,7 @@ public class PendingItems {
     }
     out.add(new Option("🕓 Duyệt khi tôi quay lại", "later", null));
     out.add(new Option("✏️ Không đồng ý", "reject", null));
+    out.add(new Option("🧹 Code rườm rà", "verbose", null)); // FR-248
     return out;
   }
 

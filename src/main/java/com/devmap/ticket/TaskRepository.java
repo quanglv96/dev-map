@@ -34,7 +34,7 @@ public class TaskRepository {
   private static final Pattern STATUS_LINE = Pattern.compile("(?m)^status: \"?([a-z_]+)\"?\\s*$");
   private static final Pattern RISK_LINE = Pattern.compile("(?m)^risk_level: ");
   private static final Pattern LEGACY_REOPENED = Pattern.compile("(?m)^status: \"?reopened\"?\\s*$");
-  private static final Pattern BUG_DOC = Pattern.compile("bugs/[A-Z]+-\\d{2,}\\.md|evidence/[\\w-]+\\.md");
+  private static final Pattern BUG_DOC = Pattern.compile("bugs/[A-Z]+-\\d{2,}\\.md|evidence/[\\w-]+\\.md|evidence/clean-gate\\.json");
   private static final Logger LOG = LoggerFactory.getLogger(TaskRepository.class);
 
   private final Set<Path> warned = ConcurrentHashMap.newKeySet();
@@ -159,6 +159,28 @@ public class TaskRepository {
   public void writeDevState(Path folder, DevState state) {
     try {
       Yaml.writeText(folder.resolve("dev.json"), JSON.writeValueAsString(state) + "\n");
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  /** FR-239: evidence/clean-gate.json, the last clean gate of the ticket; null when it never ran or reads no more. */
+  public CleanReport readClean(Path folder) {
+    Path f = folder.resolve(CleanReport.FILE);
+    try {
+      return Files.exists(f) ? JSON.readValue(Files.readAllBytes(f), CleanReport.class) : null;
+    } catch (IOException e) {
+      return null; // evidence of an older layout: the next gate rewrites it
+    }
+  }
+
+  public void writeClean(Path folder, CleanReport report) {
+    try {
+      if (report == null) {
+        Files.deleteIfExists(folder.resolve(CleanReport.FILE));
+      } else {
+        Yaml.writeText(folder.resolve(CleanReport.FILE), JSON.writeValueAsString(report) + "\n");
+      }
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }

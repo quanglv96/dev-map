@@ -66,6 +66,8 @@ public final class TestStack {
         new RepoInput(repos.resolve("order-service").toString(), "test"),
         new RepoInput(repos.resolve("payment-service").toString(), "main"),
         new RepoInput(repos.resolve("notification-service").toString(), "main")));
+    // the clean gate and the simplify step have their own flow test (CleanFlowTest); here every session is one the script expects
+    projects.update("shop", projects.get("shop").config().withCleanCode(com.devmap.config.CleanCodeConfig.OFF));
     TaskRepository taskRepo = new TaskRepository();
     AuditLog audit = new AuditLog(masker);
     Orchestrator[] sync = new Orchestrator[1];

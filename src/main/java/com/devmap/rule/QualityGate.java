@@ -12,7 +12,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
@@ -49,6 +52,34 @@ public class QualityGate {
     return String.join("\n", v.stream().map(LayerChecker.Violation::toString).toList());
   }
   private static final boolean WINDOWS = System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("win");
+
+  private static final ThreadLocal<BooleanSupplier> CANCELLED = new ThreadLocal<>();
+
+  /**
+   * Commands started by work on this thread are killed, and work throws CancellationException, once cancelled says so: the agent
+   * session that asked for the gate is gone, nobody reads the result and the gate must not keep the git lock until its timeout.
+   */
+  public static <T> T cancellable(BooleanSupplier cancelled, Supplier<T> work) {
+    CANCELLED.set(cancelled);
+    try {
+      return work.get();
+    } finally {
+      CANCELLED.remove();
+    }
+  }
+
+  /** Throws when the session behind this thread's gate has ended. */
+  public static void checkCancelled() {
+    BooleanSupplier c = CANCELLED.get();
+    if (c != null && c.getAsBoolean()) {
+      throw new CancellationException("Phiên agent đã kết thúc, dừng lệnh đang chạy");
+    }
+  }
+
+  private static void kill(Process p) {
+    p.descendants().forEach(ProcessHandle::destroyForcibly);
+    p.destroyForcibly();
+  }
 
   public Result run(String service, Path dir, Rules.Quality q) {
     return run(service, dir, q, null);
@@ -301,6 +332,7 @@ public class QualityGate {
   }
 
   private static Step exec(String name, String command, Path dir, int timeoutMinutes, Map<String, Set<Integer>> changed) {
+    checkCancelled();
     long t0 = System.currentTimeMillis();
     Path log = null;
     try {
@@ -315,9 +347,18 @@ public class QualityGate {
         pb.environment().remove("CI");
       }
       Process p = pb.start();
-      if (!p.waitFor(timeoutMinutes, TimeUnit.MINUTES)) {
-        p.descendants().forEach(ProcessHandle::destroyForcibly);
-        p.destroyForcibly();
+      long end = System.nanoTime() + TimeUnit.MINUTES.toNanos(timeoutMinutes);
+      while (!p.waitFor(1, TimeUnit.SECONDS)) {
+        try {
+          checkCancelled();
+        } catch (CancellationException e) {
+          kill(p);
+          throw e;
+        }
+        if (System.nanoTime() < end) {
+          continue;
+        }
+        kill(p);
         return new Step(name, command, false, -1, System.currentTimeMillis() - t0,
             "Quá " + timeoutMinutes + " phút, đã dừng\n" + tail(log));
       }

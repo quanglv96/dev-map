@@ -201,7 +201,7 @@ public final class JiraDraftBuilder {
 
   private static PlanItems.Item withoutTestNote(PlanItems.Item i) {
     return new PlanItems.Item(i.id(), i.repo(), stripTestNote(i.title()), stripTestNote(i.description()), i.files(), i.acs(),
-        i.dependsOn(), i.estimateDays(), i.group(), i.jira(), stripTestNote(i.text()));
+        i.dependsOn(), i.estimateDays(), i.group(), i.jira(), stripTestNote(i.text()), i.reuse(), i.create(), i.diff());
   }
 
   private static Item item(Task task, JiraConfig cfg, Text text, String ref, String kind, String parent, String title, String type,

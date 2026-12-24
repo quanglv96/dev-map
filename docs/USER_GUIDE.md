@@ -25,6 +25,7 @@ devmap init nyxhub --data D:/devmap-data \
 
 - `--repo đường_dẫn@nhánh_nền`: nhánh nền là nhánh Dev luôn pull trước khi làm (mặc định `main`).
 - Cũng thêm được trên trang chủ (form "Thêm dự án"): ô **Folder dự án** (folder cha chứa các service): bấm **Chọn…**, chọn xong DevMap quét các repo git bên trong và điền sẵn danh sách repo (nhánh nền mặc định là nhánh đang checkout, service tự phát hiện); **Bỏ khỏi DevMap** chỉ bỏ repo khỏi danh sách quản lý, không xoá gì trên máy (ở trang Cấu hình dự án cũng vậy). Ô folder dữ liệu: nút **Chọn…** mở hộp thoại chọn folder của hệ điều hành (File Explorer trên Windows); chỉ khi chọn xong DevMap mới liệt kê (chỉ để xem) các folder đang có trong folder dữ liệu và dự án nào đang dùng; DevMap không xoá folder nào trên máy.
+- Repo mới đặt cùng folder với các repo của dự án: mỗi lần khởi động (mở trang), DevMap tự phát hiện, trang chủ ghi "N repo mới". Vào dự án, kiểm nhánh nền rồi bấm **Thêm vào dự án**. Nút **Quét dự án** ở màn hình Tổng quan quét lại bất cứ lúc nào. Ở **Cấu hình dự án → Repo**, nút **Quét và thêm repo mới** điền sẵn mọi repo mới vào danh sách; bấm **Lưu** mới ghi.
 
 DevMap không tự quét code khi thêm dự án. Muốn có graph đầy đủ ngay: màn hình **Graph** → "Quét toàn bộ dự án" (một lần, chỉ trích chữ ký, không gửi gì cho agent), hoặc `devmap index nyxhub --full`.
 Sau đó chỉ mục tự cập nhật theo git diff mỗi lần SA làm việc.
@@ -86,6 +87,19 @@ Tick "Quét toàn bộ dự án cho câu này" khi graph thiếu quan hệ: qué
 Gate chạy cho mọi service mà ticket chạm: kiểm tách lớp Controller → Service → Repository (chỉ chặn vi phạm trong file ticket sửa; vi phạm cũ được liệt kê để làm ticket riêng), lệnh phân tích tĩnh, unit test.
 Lệnh lấy từ rule của service (preset theo loại dự án). Lệnh `mvn …`/`gradle …` tự chạy qua wrapper của repo (`mvnw`/`gradlew`) nếu có; wrapper hỏng thì gate tự chạy lại bằng `mvn`/`gradle` cài sẵn. Máy không có cả hai thì gate báo file wrapper cần sửa hoặc công cụ cần cài.
 Kiểm bằng dòng lệnh: `devmap rules check nyxhub --repo order-service`.
+
+### Cổng gọn và bước rút gọn
+
+Sau khi test đạt, gate chấm thêm độ gọn của phần code ticket vừa sửa; code cũ không bị chấm. Các kiểm tra: hàm mới không ai gọi, hàm/class tạo
+ngoài kế hoạch, hàm quá phức tạp hoặc quá dài, đoạn chép lại từ chỗ khác, trừu tượng thừa, dòng mới không có test, diff lớn hơn ước lượng.
+
+- Lỗi thì Dev tự sửa. Cảnh báo thì Dev sửa hoặc ghi lý do; lý do hiện trong `verify.md`, mục **Tối thiểu**.
+- Trước khi SA kiểm chứng, một phiên **Rút gọn** bỏ phần thừa trong diff. Làm hỏng test thì DevMap trả code về bản trước.
+- Kết quả đúng nhưng code dài dòng: bấm **Code rườm rà** (trên máy hoặc Telegram), chọn lý do, có thể chỉ chỗ. Ticket quay lại Triển khai, rút
+  gọn theo lý do đó, và bài học được nhớ cho ticket sau.
+
+Chỉnh ở **Cấu hình → Chất lượng code** hoặc mục `clean_code` trong `config.yml`. Bị chặn oan nhiều thì đổi mức `error` thành `warn`; mục có ngưỡng
+số thì tăng số, hoặc đặt 0 để tắt; tắt hẳn bằng `enabled: false`. `devmap doctor` cho biết repo nào thiếu công cụ định dạng, lint hoặc báo cáo coverage.
 
 ## 7. Dòng lệnh
 

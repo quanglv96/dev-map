@@ -22,8 +22,9 @@ final class AgentSession {
     }
   }
 
-  /** ask: answer the PMO; verify: SA checks Dev's diff against the request (FR-43); sync: started by an event (FR-77). */
-  enum Mode { ASK, VERIFY, SYNC }
+  /** ask: answer the PMO; verify: SA checks Dev's diff against the request (FR-43); sync: started by an event (FR-77);
+   * simplify: makes the diff smaller, nothing else (FR-241). */
+  enum Mode { ASK, VERIFY, SYNC, SIMPLIFY }
 
   final String token;
   final String project;
@@ -37,6 +38,14 @@ final class AgentSession {
   final String trigger;
   /** FR-94: set when DevMap asks the session to stop after its current file edit; every later tool call is refused. */
   volatile String stop;
+  /** The agent process is gone: a gate or mutation run it started is killed. */
+  volatile boolean ended;
+  /** What the activity line shows instead of the usual text, null = the usual one ("Đang rút gọn: −38 dòng"). */
+  volatile String activity;
+  /** SIMPLIFY: repo → files of the diff when the session started, the only ones it may touch (FR-242). */
+  final Map<String, Set<String>> diffFiles = new ConcurrentHashMap<>();
+  /** SIMPLIFY: lines added minus removed by the session's edits. */
+  final java.util.concurrent.atomic.AtomicInteger lines = new java.util.concurrent.atomic.AtomicInteger();
   /** Ticket documents the agent wrote in this session. */
   final Set<String> written = ConcurrentHashMap.newKeySet();
   /** FR-131: estimated tokens of tool results per "tool:name", for the token log. */

@@ -76,7 +76,7 @@ public class GraphService {
   private final TaskService tasks;
   private final ApplicationEventPublisher events;
   /** Graph per project, valid while the project config (repos/services) it was built from is unchanged. */
-  private record Cached(ProjectConfig config, Graph graph) {
+  private record Cached(ProjectConfig config, Graph graph, Map<String, RepoIndex> indexes, Map<String, List<Utilities.Utility>> shared) {
   }
 
   private final Map<String, Cached> cache = new ConcurrentHashMap<>();
@@ -152,6 +152,7 @@ public class GraphService {
       }
     }
     cache.remove(project);
+    cached(project); // also refreshes utilities.json from the new index (FR-223)
     Report report = new Report(full, reports, System.currentTimeMillis() - t0);
     lastReport.put(project, report);
     return report;
@@ -233,15 +234,40 @@ public class GraphService {
   }
 
   public Graph graph(String project) {
+    return cached(project).graph();
+  }
+
+  /** FR-223 / FR-224: shared code of one repo, most called first; empty when the repo has no index. */
+  public List<Utilities.Utility> utilities(String project, String repo) {
+    return cached(project).shared().getOrDefault(repo, List.of());
+  }
+
+  /** FR-226: functions of these repos that look like the one asked for (at most 5); reads the index only, no LLM. */
+  public List<Utilities.Similar> similar(String project, java.util.Collection<String> repos, String name, String signature,
+      String description, Set<String> own) {
+    Map<String, RepoIndex> indexes = cached(project).indexes();
+    return repos.stream().filter(indexes::containsKey)
+        .flatMap(r -> Utilities.similar(r, Utilities.functions(indexes.get(r)), name, signature, description, own).stream())
+        .sorted(java.util.Comparator.comparingDouble(Utilities.Similar::score).reversed()).limit(5).toList();
+  }
+
+  private Cached cached(String project) {
     Project p = project(project);
     Cached c = cache.get(project);
     if (c == null || !c.config().equals(p.config())) {
       Path dir = Path.of(p.dataDir());
       List<RepoIndex> indexes = p.config().repos().stream().map(rc -> store.load(dir, rc.name())).flatMap(Optional::stream).toList();
-      c = new Cached(p.config(), GraphBuilder.build(p.config(), indexes, store.manualEdges(dir)));
+      Map<String, RepoIndex> byRepo = new TreeMap<>();
+      Map<String, List<Utilities.Utility>> shared = new TreeMap<>();
+      for (RepoIndex i : indexes) {
+        byRepo.put(i.repo(), i);
+        shared.put(i.repo(), Utilities.shared(i, p.config().cleanCode().utilities()));
+        store.saveUtilities(dir, i.repo(), shared.get(i.repo()));
+      }
+      c = new Cached(p.config(), GraphBuilder.build(p.config(), indexes, store.manualEdges(dir)), byRepo, shared);
       cache.put(project, c);
     }
-    return c.graph();
+    return c;
   }
 
   /** Services a ticket touches (spec.json target_modules + task repos), for highlighting and blast radius. */

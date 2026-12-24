@@ -46,7 +46,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class TelegramCommandRouter {
 
-  enum FormKind { REJECT, ANSWER, SKIP, ASK_SA, ASK_DEV, REPLY, PUSH_PIN }
+  enum FormKind { REJECT, VERBOSE, ANSWER, SKIP, ASK_SA, ASK_DEV, REPLY, PUSH_PIN }
 
   /** One open form (FR-216): input → review (Gửi / Sửa / Huỷ) → done; 30 minutes. origin: the item message it came from. */
   record Form(FormKind kind, String project, String ticket, String itemKey, String subject, String text, boolean review,
@@ -594,6 +594,20 @@ public class TelegramCommandRouter {
         roomSend(p, id, r.text(), null, r.arg());
       }
       case "reject" -> open(new Form(FormKind.REJECT, p, id, r.itemKey(), null, null, false, expiry(), msg, null));
+      case "verbose" -> choose(r, "🧹 Code rườm rà ở điểm nào?", TaskService.VERBOSE.entrySet().stream()
+          .map(e -> new PendingItems.Option(e.getValue(), "verbose_pick", e.getKey())).toList());
+      case "verbose_pick" -> {
+        if (r.arg().equals("other")) {
+          open(new Form(FormKind.VERBOSE, p, id, r.itemKey(), r.arg(), null, false, expiry(), msg, null));
+        } else {
+          choose(r, "🧹 " + TaskService.VERBOSE.get(r.arg()) + ". Chỉ rõ vị trí (tuỳ chọn)?", List.of(
+              new PendingItems.Option("Gửi luôn", "verbose_send", r.arg()),
+              new PendingItems.Option("Nhập vị trí", "verbose_where", r.arg())));
+        }
+      }
+      case "verbose_where" -> open(new Form(FormKind.VERBOSE, p, id, r.itemKey(), r.arg(), null, false, expiry(), msg, null));
+      case "verbose_send" -> done(msg, fallback, "🧹 <b>Code rườm rà:</b> " + TaskService.VERBOSE.get(r.arg()), p,
+          () -> agents.verbose(p, id, List.of(r.arg()), null, null));
       case "answer_other" -> open(new Form(FormKind.ANSWER, p, id, r.itemKey(), item(r).subject(), null, false, expiry(), msg, null));
       case "skip" -> open(new Form(FormKind.SKIP, p, id, r.itemKey(), item(r).subject(), null, false, expiry(), msg, null));
       case "reply" -> open(new Form(FormKind.REPLY, p, id, r.itemKey(), null, null, false, expiry(), msg, null));
@@ -606,6 +620,14 @@ public class TelegramCommandRouter {
       case "form_drop" -> formDrop(msg, "yes".equals(r.arg()));
       default -> away.say("Nút không rõ.");
     }
+  }
+
+  /** A follow-up question about the same item, one button per option. */
+  private void choose(Ref r, String question, List<PendingItems.Option> options) {
+    String key = r.project() + "/" + r.ticket();
+    String html = TelegramNotifier.header(PendingItems.YELLOW, r.project(), r.ticket(), title(r.project(), r.ticket())) + "\n"
+        + TelegramClient.html(question);
+    notifier.track(notifier.send(html, notifier.keyboard(r.project(), r.ticket(), r.itemKey(), options, List.of(), 0), key), html, key);
   }
 
   private Item item(Ref r) {
@@ -747,6 +769,8 @@ public class TelegramCommandRouter {
     String html = TelegramNotifier.header(PendingItems.YELLOW, f.project(), f.ticket(), title(f.project(), f.ticket())) + "\n"
         + switch (f.kind()) {
           case REJECT -> "Nhập góp ý (bắt buộc, ít nhất 5 ký tự). Trả lời tin này.";
+          case VERBOSE -> f.subject().equals("other") ? "Code rườm rà ở điểm nào? Nhập lý do (bắt buộc)."
+              : "Nhập vị trí (class, hàm hoặc file).";
           case ANSWER -> "Nhập câu trả lời cho: " + TelegramClient.html(PendingItems.clip(f.subject(), 300));
           case SKIP -> "Bỏ qua bước " + TelegramClient.html(f.subject()) + ". Nhập lý do (bắt buộc, ghi vào verify.md).";
           case ASK_SA -> "Nhập câu hỏi cho SA.";
@@ -827,6 +851,8 @@ public class TelegramCommandRouter {
     try {
       switch (f.kind()) {
         case REJECT -> act(() -> agents.reject(f.project(), f.ticket(), f.text()));
+        case VERBOSE -> act(() -> agents.verbose(f.project(), f.ticket(), List.of(f.subject()),
+            f.subject().equals("other") ? null : f.text(), f.subject().equals("other") ? f.text() : null));
         case ANSWER -> {
           notifier.finish(msg, "", "✅ <b>Đã ghi</b>");
           answered(f.origin(), "", "✅ <b>Trả lời:</b> " + TelegramClient.html(PendingItems.clip(pending.clean(f.text(), null), 200)),
@@ -922,6 +948,7 @@ public class TelegramCommandRouter {
   private static String label(FormKind k) {
     return switch (k) {
       case REJECT -> "Không chốt / không đồng ý";
+      case VERBOSE -> "Code rườm rà";
       case ANSWER -> "Trả lời khác";
       case SKIP -> "Bỏ qua bước";
       case ASK_SA -> "Hỏi SA";

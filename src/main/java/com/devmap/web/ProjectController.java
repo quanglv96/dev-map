@@ -81,6 +81,12 @@ public class ProjectController {
     service.remove(name);
   }
 
+  /** Repos next to the project's repos that are not in DevMap yet; read-only. */
+  @GetMapping("/projects/{name}/repos/new")
+  public List<RepoConfig> newRepos(@PathVariable String name) {
+    return service.newRepos(name);
+  }
+
   public record RepoFolder(String path) {
   }
 

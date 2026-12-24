@@ -66,6 +66,16 @@ class SecretMaskerTest {
     assertThat(masker.mask("k aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3-zA5bC7").text()).isEqualTo("k [MASKED_TOKEN]");
   }
 
+  /** The clean_code section of config.yml must not block its own sync; anything but a small count is still masked. */
+  @Test
+  void tokenLimitsAreNotTokens() {
+    String limits = "max_tokens_per_repo: 1500\nmin_tokens: 75\nmaxTokens=4096\n";
+    assertThat(masker.mask(limits).text()).isEqualTo(limits);
+    assertThat(masker.mask("access_token: 123456").text()).doesNotContain("123456");
+    assertThat(masker.mask("max_tokens: 12345678").text()).doesNotContain("12345678");
+    assertThat(masker.mask("max_tokens_password: 123456").text()).doesNotContain("123456");
+  }
+
   @Test
   void leavesCodeAndAllowedValuesAlone() {
     String text = """
