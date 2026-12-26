@@ -10,8 +10,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileTime;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 import org.springframework.stereotype.Repository;
 
@@ -21,12 +24,37 @@ public class ChatRepository {
 
   private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
 
+  private record Slim(FileTime modified, List<ChatMessage> messages) {
+  }
+
+  private final Map<Path, Slim> slim = new ConcurrentHashMap<>();
+
   public List<ChatMessage> read(Path ticketFolder) {
     Path f = ticketFolder.resolve("chat.json");
     try {
       return Files.exists(f) ? JSON.readValue(Files.readAllBytes(f), new TypeReference<List<ChatMessage>>() { }) : List.of();
     } catch (IOException e) {
       throw new UncheckedIOException("chat.json hỏng: " + e.getMessage(), e);
+    }
+  }
+
+  /** D-112: chat.json without texts and steps (enough for token sums and the last state), read again only when the file changes. */
+  public List<ChatMessage> readUsage(Path ticketFolder) {
+    Path f = ticketFolder.resolve("chat.json");
+    if (!Files.exists(f)) {
+      return List.of();
+    }
+    try {
+      FileTime modified = Files.getLastModifiedTime(f);
+      Slim known = slim.get(f);
+      if (known == null || !known.modified().equals(modified)) {
+        known = new Slim(modified, read(ticketFolder).stream().map(m -> new ChatMessage(m.id(), m.at(), m.from(), m.mode(), "", null,
+            null, m.usage(), m.state(), null)).toList());
+        slim.put(f, known);
+      }
+      return known.messages();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
     }
   }
 

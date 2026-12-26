@@ -40,6 +40,7 @@ devmap serve --port 7071 --no-open
 Trình duyệt tự mở và đăng nhập sẵn (token đổi mỗi lần chạy, không hiện trên URL). Trang báo chưa đăng nhập thì chạy lại `devmap` hoặc bấm menu khay. Gõ `devmap` lần nữa khi server đang chạy thì chỉ mở lại trang. Mỗi dự án một tab: `localhost:7070/nyxhub`, `localhost:7070/lendbiz`.
 
 - Tiêu đề tab: `(số việc chờ PMO) tên dự án · trạng thái`. Biểu tượng có chấm xanh (agent đang chạy), vàng (chờ PMO), đỏ (lỗi).
+- Ticket Done hoặc Đã huỷ quá 10 ngày không được mở lại chỉ hiện mã và tiêu đề trong danh sách; bấm vào mới tải nội dung.
 - Bấm "Bật thông báo" một lần để nhận thông báo trình duyệt khi agent cần PMO quyết, chạy xong hoặc lỗi; bấm thông báo để mở đúng ticket.
 - Đóng hết tab DevMap thì server tự tắt sau khoảng 10–25 giây. Tải lại trang, chuyển trang hay còn tab khác đang mở thì không tắt. Muốn server chạy tiếp sau khi đóng tab: `devmap serve --keep-running`.
 - Đóng tab không dừng agent: còn agent hoặc lần quét chỉ mục đang chạy thì server chờ xong rồi mới tự tắt. Tắt `serve` bằng Ctrl+C; nếu agent còn chạy, DevMap cảnh báo và cần Ctrl+C lần nữa trong 10 giây.

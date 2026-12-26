@@ -994,3 +994,8 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
 - Mục "Code mẫu" của quy ước do DevMap chọn bằng luật trên code có sẵn, không gọi agent; PMO duyệt như các mục quy ước khác.
 - Bộ lọc bí mật bỏ qua đúng dạng `max_tokens: <số>`, `min_tokens: <số>`, `max_tokens_per_repo: <số>` (tối đa 6 chữ số). Không có ngoại lệ này
   thì mục `clean_code` trong `config.yml` chặn đồng bộ dữ liệu của chính dự án. Mọi khoá khác có chữ "token" vẫn bị che.
+
+## D-112 Ticket đã đóng quá 10 ngày chỉ hiện tiêu đề
+- Ticket Done hoặc Đã huỷ, quá 10 ngày không cập nhật (mở lại là một lần cập nhật), không có cờ chặn: danh sách chỉ hiện mã và tiêu đề, bấm
+  vào mới tải nội dung. DevMap không đọc phòng chat của chúng để tính trạng thái, `task.md` chỉ đọc lại khi file đổi.
+- Tổng token dự án vẫn tính đủ; số liệu lấy từ `chat.json` của mọi ticket được giữ trong bộ nhớ, chỉ đọc lại file nào đổi.

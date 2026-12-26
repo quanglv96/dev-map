@@ -2,10 +2,17 @@
 // Runs in mvn verify (npm test) with the project-local Node.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { acProgress, actionButtons, gateQuestion, grouped, needsYou, steps, tone } from "../../main/resources/static/assets/flow.js";
+import { acProgress, actionButtons, dormant, gateQuestion, grouped, needsYou, steps, tone } from "../../main/resources/static/assets/flow.js";
 
 const task = (id, status, extra = {}) => ({ id, status, riskLevel: "STANDARD", approvalRound: 0, updated: "2026-11-16 10:00",
   flags: { fileOverlap: [], dependsOn: [], skippedSteps: [] }, ...extra });
+
+test("D-112: only a closed ticket untouched for 10 days shows by title only", () => {
+  const now = new Date("2026-11-27T10:00");
+  assert.equal(dormant(task("A", "done"), now), true);
+  assert.equal(dormant(task("B", "done", { updated: "2026-11-20 10:00" }), now), false);
+  assert.equal(dormant(task("C", "analysis"), now), false);
+});
 
 test("AC-70: 'Cần bạn' first, longest wait on top; blocked and asking tickets join it", () => {
   const list = [

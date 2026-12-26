@@ -707,4 +707,31 @@ class TaskServiceTest {
     assertThat(d.since()).isEqualTo("2026-10-02 11:00");
     assertThat(d.blocking()).containsExactly("agent_error");
   }
+
+  /** D-112: only a closed ticket untouched for 10 days is dormant; a change of its task.md (reopen) shows at once. */
+  @Test
+  void closedTicketGoesDormantAfterTenDaysUntilReopened() throws Exception {
+    tasks.create("shop", "FEAT", "OLD-1", "Cũ", "Việc đã xong");
+    Path md = folder("OLD-1").resolve("task.md");
+    String open = Files.readString(md).replaceFirst("(?m)^updated: .*$", "updated: \"" + stamp(11) + "\"");
+    Files.writeString(md, open);
+    assertThat(tasks.list("shop").get(0).dormant()).as("open ticket").isFalse();
+
+    String done = open.replaceFirst("(?m)^status: .*$", "status: \"done\"");
+    Files.writeString(md, done.replace(stamp(11), stamp(9)));
+    assertThat(tasks.list("shop").get(0).dormant()).as("closed 9 days ago").isFalse();
+
+    Files.writeString(md, done);
+    assertThat(tasks.list("shop").get(0).dormant()).isTrue();
+    assertThat(tasks.list("shop").get(0).dormant()).as("second read, from the cache").isTrue();
+
+    tasks.reopen("shop", "OLD-1", "bug", "Lỗi lại", Actor.PMO);
+    assertThat(tasks.list("shop").get(0).status()).isEqualTo(TaskStatus.ANALYSIS);
+    assertThat(tasks.list("shop").get(0).dormant()).isFalse();
+    assertThat(Files.readString(md)).doesNotContain("dormant");
+  }
+
+  private static String stamp(int daysAgo) {
+    return java.time.LocalDate.now().minusDays(daysAgo) + " 10:00";
+  }
 }

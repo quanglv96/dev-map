@@ -33,6 +33,11 @@ export function hoursSince(stamp, now = new Date()) {
   return Number.isNaN(t.getTime()) ? 0 : Math.floor((now - t) / 3600000);
 }
 
+/** D-112: closed and not reopened for 10 days (same rule as Task.dormant() on the server): the list shows its title only. */
+export function dormant(task, now = new Date()) {
+  return ["done", "cancelled"].includes(task.status) && blocking(task).length === 0 && hoursSince(task.updated ?? "", now) >= 240;
+}
+
 export const GROUPS = ["needs", "working", "paused", "done", "cancelled"];
 
 /** FR-117 group of the task list. */

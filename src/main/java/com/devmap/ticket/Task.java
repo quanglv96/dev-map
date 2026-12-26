@@ -1,5 +1,7 @@
 package com.devmap.ticket;
 
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -185,6 +187,15 @@ public record Task(
   /** FR-100: the ticket shows in "Cần bạn": a gate waits for the PMO or a blocking flag is up. */
   public boolean needsYou() {
     return status.waitsForPmo() || !flags.blocking().isEmpty();
+  }
+
+  private static final int DORMANT_DAYS = 10;
+  private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+  /** D-112: closed and not reopened for 10 days: shown by title only and left out of the repeated file reads. Never an open ticket. */
+  public boolean dormant() {
+    return status.isClosed() && !needsYou() && updated != null
+        && updated.compareTo(LocalDateTime.now().minusDays(DORMANT_DAYS).format(TIME)) < 0;
   }
 
   /** FR-107: one more failed self-check in IMPLEMENT (0 resets it). */

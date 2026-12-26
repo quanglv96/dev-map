@@ -99,6 +99,11 @@ public class TaskService {
         .sorted(Comparator.comparing(Task::created).reversed()).toList();
   }
 
+  /** Every ticket with its folder, in one pass: folder(project, id) in a loop would list the project once per ticket. */
+  public List<Stored> stored(String project) {
+    return repo.list(dir(project));
+  }
+
   public Detail detail(String project, String id) {
     Stored s = stored(project, id);
     TaskStatus from = s.task().status();

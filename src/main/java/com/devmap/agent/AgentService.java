@@ -16,6 +16,7 @@ import com.devmap.ticket.CleanReport;
 import com.devmap.ticket.RiskLevel;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskChanged;
+import com.devmap.ticket.TaskRepository;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
 import com.devmap.ticket.TaskStatus;
@@ -1178,7 +1179,8 @@ public class AgentService {
     List<String> failed = new ArrayList<>();
     Map<String, Integer> questions = new LinkedHashMap<>();
     Map<String, String> now = new LinkedHashMap<>();
-    for (Task t : tasks.list(project)) {
+    for (TaskRepository.Stored stored : tasks.stored(project)) {
+      Task t = stored.task();
       String key = project + "/" + t.id();
       if (busy(project, t.id())) {
         running.add(t.id());
@@ -1189,7 +1191,10 @@ public class AgentService {
             .filter(x -> x != null).toList()));
         continue;
       }
-      chats.read(tasks.folder(project, t.id())).stream().filter(m -> !m.from().equals("PMO")).reduce((a, b) -> b)
+      if (t.dormant()) {
+        continue; // D-112
+      }
+      chats.readUsage(stored.folder()).stream().filter(m -> !m.from().equals("PMO")).reduce((a, b) -> b)
           .filter(m -> m.state().equals("error")).ifPresent(m -> failed.add(t.id()));
       int n = t.status().isClosed() ? 0 : openQuestions(project, t.id());
       if (n > 0) {
@@ -1357,7 +1362,8 @@ public class AgentService {
   }
 
   private List<ChatMessage> projectMessages(String project) {
-    return tasks.list(project).stream().flatMap(t -> chats.read(tasks.folder(project, t.id())).stream()).toList();
+    return tasks.stored(project).stream()
+        .flatMap(s -> chats.readUsage(s.folder()).stream()).toList();
   }
 
   private void quota(String json) {

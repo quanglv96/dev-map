@@ -8,8 +8,11 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -38,6 +41,11 @@ public class TaskRepository {
   private static final Logger LOG = LoggerFactory.getLogger(TaskRepository.class);
 
   private final Set<Path> warned = ConcurrentHashMap.newKeySet();
+  /** D-112: dormant tickets already read, by folder; read again only when task.md changes. */
+  private final Map<Path, Dormant> dormant = new ConcurrentHashMap<>();
+
+  private record Dormant(FileTime modified, long size, Task task) {
+  }
 
   record Queue(List<String> order) {
     Queue {
@@ -54,7 +62,7 @@ public class TaskRepository {
     List<Stored> out = new ArrayList<>();
     for (Path d : folders(projectDir)) {
       try {
-        out.add(new Stored(d, readTask(d)));
+        out.add(new Stored(d, readListed(d)));
       } catch (RuntimeException e) {
         if (warned.add(d)) {
           LOG.warn("Bỏ qua ticket lỗi {}: {}", d, e.getMessage());
@@ -62,6 +70,26 @@ public class TaskRepository {
       }
     }
     return out;
+  }
+
+  private Task readListed(Path folder) {
+    BasicFileAttributes at;
+    try {
+      at = Files.readAttributes(folder.resolve("task.md"), BasicFileAttributes.class);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    Dormant known = dormant.get(folder);
+    if (known != null && known.size() == at.size() && known.modified().equals(at.lastModifiedTime())) {
+      return known.task();
+    }
+    Task t = readTask(folder);
+    if (t.dormant()) {
+      dormant.put(folder, new Dormant(at.lastModifiedTime(), at.size(), t));
+    } else {
+      dormant.remove(folder);
+    }
+    return t;
   }
 
   /** Every ticket folder ({@code <id>-<slug>}) with a task.md, readable or not. */

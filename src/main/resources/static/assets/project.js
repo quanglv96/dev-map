@@ -2,7 +2,7 @@
 // Routes: #  overview · #config · #rules · #graph · #log · #new · #task=<id>
 import { applyI18n, mountLangSwitch, t } from "./i18n.js";
 import { WAITS_FOR_PMO, api, el, fill, notify, setFavicon, showError, workState } from "./lib.js";
-import { GROUPS, blocking, displayKey, grouped, hoursSince, needsYou, tone, waitingSince } from "./flow.js";
+import { GROUPS, blocking, displayKey, dormant, grouped, hoursSince, needsYou, tone, waitingSince } from "./flow.js";
 import { renderConfig } from "./views/config.js";
 import { onAgentEvent, tokens } from "./views/chat.js";
 import { renderGraph } from "./views/graph.js";
@@ -232,6 +232,11 @@ const RISK_ICON = { LIGHT: "○", STANDARD: "◐", DEEP: "●" };
 const folded = new Map(); // group → folded, kept across refreshes
 
 function row(x, r) {
+  if (dormant(x)) {
+    return el("li", { class: r.id === x.id ? "active" : "" },
+      el("a", { href: `#task=${encodeURIComponent(x.id)}`, "data-task": x.id },
+        el("div", { class: "row" }, el("strong", {}, x.id), el("span", { class: "grow ellipsis", title: x.title }, x.title), conflictPill(x))));
+  }
   const wait = needsYou(x, activity) ? hoursSince(waitingSince(x)) : 0;
   const line = activityLine(x);
   return el("li", { class: r.id === x.id ? "active" : "" },
@@ -606,6 +611,7 @@ try {
     throw new Error(project.error);
   }
   await refreshTasks();
+  renderList(); // titles at once; what the agents are doing comes next, the content of a ticket on click
   await refreshActivity(null);
   setHeader();
   trayNotifies = await trayActive();
