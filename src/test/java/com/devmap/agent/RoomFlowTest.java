@@ -135,6 +135,8 @@ class RoomFlowTest {
   org.springframework.context.ApplicationEventPublisher publish;
   com.devmap.view.TicketViews views;
   com.devmap.view.TicketGuard guard;
+  com.devmap.ticket.OutputService outputs;
+  com.devmap.knowledge.KnowledgeService knowledge;
   final List<com.devmap.view.ViewChanged> shown = java.util.Collections.synchronizedList(new ArrayList<>());
   /** Not null = that machine holds the lock and this one only shows. */
   String lockedBy;
@@ -209,6 +211,9 @@ class RoomFlowTest {
       if (sync != null && e instanceof TaskChanged tc) {
         sync.onTaskChanged(tc);
       }
+      if (knowledge != null && e instanceof TaskChanged tc) {
+        knowledge.onTaskChanged(tc);
+      }
       if (sync != null && e instanceof AgentService.SessionEnded se) {
         sync.onSessionEnded(se);
       }
@@ -247,8 +252,16 @@ class RoomFlowTest {
         proposals, PLUGINS, new JavaLsp(List.of(), home, 1));
     context = new ContextBuilder(tasks, graphs, new ConventionService(projects, new RuleRepository(), git, masker), rules,
         projects, new RequestCleaner(), masker, dev, PLUGINS);
+    outputs = new com.devmap.ticket.OutputService(tasks, new com.devmap.ticket.OutputRepository(), masker);
+    tools.outputs(outputs);
+    context.outputs(outputs);
     agents = new AgentService(tasks, dev, graphs, git, projects, context, tools, fake, new ChatRepository(), masker, publish,
         new MockEnvironment(), home, Runnable::run);
+    var store = new com.devmap.knowledge.KnowledgeRepository();
+    knowledge = new com.devmap.knowledge.KnowledgeService(tasks, projects, dev, git, outputs,
+        new com.devmap.knowledge.ScanService(projects, graphs, git, store, masker), store, masker, Runnable::run);
+    tools.knowledge(knowledge);
+    agents.knowledge(knowledge, outputs);
     mcp = new McpServer(agents, tools);
     eventRepo = new EventRepository();
     sync = new Orchestrator(tasks, proposals, agents, dev, projects, eventRepo, Runnable::run);
@@ -260,6 +273,7 @@ class RoomFlowTest {
   /** The summaries and the guard over the services as they are now; again after a test replaced one of them. */
   void connect() {
     views = new com.devmap.view.TicketViews(tasks, agents, sync, dev, proposals, projects, otherMachine, publish);
+    views.outputs(outputs);
     guard = new com.devmap.view.TicketGuard(views, dev);
   }
 
@@ -333,8 +347,8 @@ class RoomFlowTest {
   void vagueMessageAsksWithoutAnyLlmCall() {
     String id = implementing("R-31");
     RoomService.Sent sent = room.send("shop", id, "xem giúp cái này với", "", null);
-    assertThat(sent.ask()).isEqualTo("role");
-    assertThat(sent.options()).containsExactly("sa", "dev");
+    assertThat(sent.ask()).isEqualTo("intent"); // BR-40
+    assertThat(sent.options()).containsExactly("question", "tweak", "scope");
     assertThat(fake.calls).isEmpty();
     assertThat(agents.chat("shop", id).messages()).isEmpty();
 

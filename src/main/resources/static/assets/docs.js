@@ -3,7 +3,7 @@
 // the right; its headings open as a table of contents under it in the nav. Editing (analysis, plan, summary) and versions + diff
 // (FR-09) sit in the head of each document.
 import { applyI18n, mountLangSwitch, t } from "./i18n.js";
-import { acProgress, gateBadge } from "./flow.js";
+import { acProgress, gateBadge, levelOf } from "./flow.js";
 import { changedFunctions, duration, historyStats, testStats } from "./docstats.js";
 import { GLOSSARY, HOME, REF, acStatus, changedSections, compareVersions, formatted, objects, requirementDoc, sections } from "./docview.js";
 import { api, diffView, el, fill, markdown, setFavicon, showError } from "./lib.js";
@@ -70,7 +70,7 @@ function overview(task, docs, stats, dev) {
   const evidence = docs.filter((n) => n.startsWith("evidence/")).length;
   const facts = [
     [t("type"), task.type], [t("reader.status"), t(`status.${task.status}`)],
-    [t("reader.risk"), task.riskLevel ? t(`risk.${task.riskLevel}`) : "–"],
+    [t("reader.risk"), task.riskLevel ? t(`risk.${levelOf(task)}`) : "–"],
     [t("reader.version"), `v${task.version} · ${t("reader.approved")} ${task.approvalRound} · ${t("reader.reopened")} ${task.reopened}`],
     [t("reader.repos"), task.repos?.join(", ") || "–"], [t("reader.branch"), task.branch || "–"],
     [t("reader.created"), task.created], [t("reader.updated"), task.updated]];
@@ -308,7 +308,7 @@ function headerCard(doc) {
   const item = (key, value) => el("span", {}, el("span", { class: "muted" }, `${t(key)}: `), value);
   return el("div", { class: "doc-card row small" }, item("reader.card.type", task.type),
     item("reader.card.status", el("span", { class: `badge ${task.status}` }, t(`status.${task.status}`))),
-    task.riskLevel ? item("reader.card.risk", t(`risk.${task.riskLevel}`)) : null,
+    task.riskLevel ? item("reader.card.risk", t(`risk.${levelOf(task)}`)) : null,
     item("reader.card.repos", task.repos?.length ? task.repos.join(", ") : "–"),
     item("reader.card.version", `v${doc.versions || 1}`));
 }

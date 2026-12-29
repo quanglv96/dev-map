@@ -45,6 +45,20 @@ public enum TaskStatus {
     return NEXT.get(this);
   }
 
+  /** BR-41: the way of a ticket without code: analysis → done (a question), analysis → wait_confirm → done (a document, a scan). */
+  private static final Map<TaskStatus, Set<TaskStatus>> ASSIST = Map.of(
+      NEW, EnumSet.of(ANALYSIS, PAUSED, CANCELLED),
+      ANALYSIS, EnumSet.of(WAIT_CONFIRM, DONE, PAUSED, CANCELLED),
+      WAIT_CONFIRM, EnumSet.of(DONE, ANALYSIS, PAUSED, CANCELLED),
+      DONE, EnumSet.of(ANALYSIS),
+      PAUSED, EnumSet.of(NEW, ANALYSIS, WAIT_CONFIRM, CANCELLED),
+      CANCELLED, EnumSet.of(ANALYSIS));
+
+  /** The same for a ticket that has no code (BR-41). */
+  public Set<TaskStatus> next(boolean assist) {
+    return assist ? ASSIST.getOrDefault(this, Set.of()) : next();
+  }
+
   /** FR-130 (1): the two PMO gates, approve the solution and approve the result (push). */
   public boolean isPmoGate(TaskStatus to) {
     return this == WAIT_APPROVAL && (to == READY || to == IMPLEMENT) || this == WAIT_CONFIRM && to == DONE;

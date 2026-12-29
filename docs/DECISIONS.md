@@ -1098,3 +1098,48 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
   nhớ các giá trị trông như bí mật (không che "localhost", vì sẽ che cả code). Dev cố tình biến đổi giá trị rồi in ra thì không che được: vì vậy
   form nhắc chỉ dùng giá trị môi trường test.
 - **Quay về bản cũ:** `<home>/env`, `<home>/tools` bị bỏ qua, không đổi định dạng dữ liệu ticket (thêm khoá `env_skip` trong `checks`).
+
+## D-125 Mức xử lý và luồng không ra code (BR-36 → BR-41)
+- Sáu mức: Hỏi, Tài liệu, Quét (luồng `assist`) và Sửa nhỏ, Sửa thường, Sửa rủi ro (chính là LIGHT, STANDARD, DEEP cũ, dữ liệu không đổi).
+- `flow` nằm trong `checks` của task.md (`flow: assist`, `work: ASK|DOC|SCAN`), không phải trường riêng: bản DevMap cũ từ chối mở task.md có trường
+  lạ. Không có `flow` = `code`.
+- Hỏi: trả lời xong thì đóng; nhắn tiếp vẫn được trả lời mà không mở lại (BRD Q3). Tài liệu, Quét: chỉ sang chờ duyệt khi `output/` có bản mới.
+- SA đề xuất bằng `set_risk`, bắt buộc một câu lý do. PMO đã tự chọn mức thì agent không đổi được nữa. Ticket đã có code không đổi sang luồng `assist`.
+- **Khác SRS FR-43:** Sửa nhỏ không mở phiên SA kiểm chứng (BRD Q1). DevMap kiểm: gate đạt trên đúng code, mọi file đã đổi có trong tài liệu, không đổi chữ
+  ký hay API đang được gọi, không có file nhạy cảm. Có điểm nào không tự kết luận được, gate bị bỏ qua hay một bước bị bỏ qua (BR-39) thì vẫn mở phiên SA.
+  Tắt hẳn: chạy với `-Ddevmap.agent.verify-small-fix=true`.
+
+## D-126 Nâng mức theo diff thật (BR-38), thay luật từ khoá của FR-103
+- **Khác SRS FR-103:** từ khoá trong brief, plan không còn nâng mức. Chỉ tính dòng thêm/bớt trong diff, bỏ qua file test: file migration, `.sql`, câu lệnh
+  tạo/đổi bảng, `@Entity`/`@Column`, phân quyền, module nhạy cảm → Sửa rủi ro; OpenAPI/proto, `@…Mapping`, hơn 5 file → Sửa thường. Từ 2 repo vẫn là ít nhất
+  Sửa thường ngay lúc phân tích.
+- Xét khi Dev giao (implement → verify). Phải nâng thì ticket về cổng 1 với lý do, code giữ nguyên. Mỗi mức chỉ báo một lần: PMO hạ xuống lại thì không nâng
+  lại. PMO tự bỏ qua gate thì chỉ nâng mức, không dừng.
+- Giới hạn: dò theo mẫu trong diff, có thể sót schema khai báo kiểu khác (ví dụ Prisma, XML mapping).
+
+## D-127 Phân loại tin nhắn (BR-40)
+- Câu hỏi (kết thúc bằng "?" hoặc có từ để hỏi mà không có từ yêu cầu sửa): phiên chỉ đọc, không giữ quyền ghi, lỗi thì không tự thử lại.
+- Góp ý nhỏ chỉ nhận chắc khi có từ về chữ và hình thức (chính tả, màu, căn lề, đổi nhãn…); câu đổi logic vẫn đi đường cũ: SA phân loại rồi cổng 1.
+- Không chắc: ba nút "Chỉ hỏi / Góp ý nhỏ / Đổi phạm vi" thay cho "Gửi SA / Gửi Dev", cả trên Telegram. Khi đang chờ duyệt kết quả, mọi góp ý không rõ đều
+  hỏi lại, vì chọn rồi là ticket rời bước duyệt.
+
+## D-128 Quét dự án (BR-42, BR-43)
+- Module = thư mục có file code trong chỉ mục, bỏ file test. File chỉ được tính là "đã đọc" khi phiên quét đã mở nó bằng `get_snippet`; lời agent không
+  đủ. "Đã đọc" nghĩa là mở ít nhất một đoạn, không phải đọc hết file.
+- `knowledge/scan.json` giữ commit, file đã đọc và tóm tắt của từng module. Lần sau so `git diff` từ commit đó; module không đổi thì không đọc lại.
+- `pham-vi-quet.md` do DevMap viết: commit từng repo, phần đã đọc, phần chưa đọc.
+- Repo chưa có chỉ mục: ticket Quét tự tạo chỉ mục chữ ký lần đầu. Vẫn đúng mặc định "không tự quét", vì PMO đã tạo ticket Quét.
+
+## D-129 Tài liệu dự án (BR-44)
+- Khi PMO duyệt ticket Tài liệu hoặc Quét, `tong-quan.md` và `tinh-nang-*.md` được chép vào `knowledge/docs/`; các file khác chỉ nằm trong ticket.
+- `write_output` từ chối dẫn chứng `repo/file:dòng` không có thật trên nhánh nền. Dòng thiếu dẫn chứng và thiếu nhãn "(chưa chắc)" thì chỉ nhắc agent,
+  không chặn: code không phân biệt chắc được câu nào là nhận định.
+- Ticket code xong mà đổi file một tài liệu đang dẫn: thêm một dòng đề xuất cập nhật tài liệu đó. Bấm "Làm" ra ticket Tài liệu.
+- Xuất vào repo (BRD Q2): ghi `docs/<tên>` ở thư mục đang checkout, không commit. Từ chối khi repo đang có code của ticket khác, hoặc ở đó đã có nội dung
+  không phải do DevMap ghi. File chưa commit sẽ chặn ticket code sau trên repo đó, nên màn hình nhắc commit.
+
+## D-130 Đề xuất thay đổi (BR-45)
+- `knowledge/suggestions.json`. Bằng chứng phải có thật. Trùng tiêu đề hoặc trùng bằng chứng đầu tiên thì không thêm lại, kể cả khi PMO đã bỏ.
+- "Làm" tạo đúng một ticket MAINT kèm `brief.md` nháp rồi cho SA phân tích. Bản nháp thiếu cột "Phải xử lý thế nào" nên không gửi duyệt được khi SA chưa
+  viết đủ. Không bước nào tự sửa code.
+- **Quay về bản cũ:** `knowledge/` và `output/` bị bỏ qua, không mất. Ticket `assist` sẽ hiện như ticket code thường ở bản cũ: đừng chạy tiếp chúng ở đó.

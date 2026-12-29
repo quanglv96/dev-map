@@ -1,8 +1,8 @@
 // Project workspace (localhost:7070/<project>): task list | task content | details and PMO decisions.
-// Routes: #  overview · #config · #rules · #graph · #log · #new · #task=<id>
+// Routes: #  overview · #config · #knowledge · #rules · #graph · #log · #new · #task=<id>
 import { applyI18n, mountLangSwitch, t } from "./i18n.js";
 import { api, el, fill, guardActions, notify, setFavicon, showError } from "./lib.js";
-import { GROUPS, dormant, grouped, headline, hoursSince, tone, waitingSince, workState } from "./flow.js";
+import { GROUPS, LEVELS, dormant, grouped, headline, hoursSince, levelOf, tone, waitingSince, workState } from "./flow.js";
 import { createStore, needsPmo } from "./store.js";
 import { renderConfig } from "./views/config.js";
 import { onAgentEvent, tokens } from "./views/chat.js";
@@ -12,6 +12,7 @@ import { reportFocus, trayActive } from "./tray.js";
 import { mountAway } from "./away.js";
 import { mountQuota } from "./quota.js";
 import { jiraChip } from "./views/jira.js";
+import { renderKnowledge } from "./views/knowledge.js";
 import { renderLog } from "./views/log.js";
 import { renderRules } from "./views/rules.js";
 import { decide, flagList, renderNewTask, renderTask } from "./views/task.js";
@@ -55,7 +56,7 @@ search.placeholder = t("searchTask");
 fill(filterType, el("option", { value: "" }, t("allTypes")),
   ["FEAT", "MAINT", "BUG"].map((v) => el("option", { value: v }, v)));
 fill(filterRisk, el("option", { value: "" }, t("allRisks")),
-  ["LIGHT", "STANDARD", "DEEP"].map((v) => el("option", { value: v }, t(`risk.${v}`))));
+  LEVELS.map((v) => el("option", { value: v }, t(`risk.${v}`))));
 [search, filterType, filterRisk].forEach((f) => f.addEventListener("input", renderList));
 
 // FR-116: the right column folds away; the left and middle columns always show
@@ -86,7 +87,7 @@ function route() {
   if (hash.startsWith("task=")) {
     return { view: "task", id: decodeURIComponent(hash.slice(5)) };
   }
-  return { view: ["config", "new", "graph", "rules", "log", "conflicts"].includes(hash) ? hash : "overview" };
+  return { view: ["config", "new", "graph", "rules", "knowledge", "log", "conflicts"].includes(hash) ? hash : "overview" };
 }
 
 function setHeader() {
@@ -232,7 +233,7 @@ async function implement(id) {
 /** FR-118 line 2: the headline of the ticket, with the agent's own activity line while one works. */
 const activityLine = (v) => (v.activity?.text ? `${line(headline(v))}: ${v.activity.text}` : line(headline(v)));
 
-const RISK_ICON = { LIGHT: "○", STANDARD: "◐", DEEP: "●" };
+const RISK_ICON = { ASK: "?", DOC: "≡", SCAN: "⌕", LIGHT: "○", STANDARD: "◐", DEEP: "●" };
 const folded = new Map(); // group → folded, kept across refreshes
 
 function row(v, r) {
@@ -251,7 +252,7 @@ function row(v, r) {
         el("small", { class: `label ${tone(v)}` }, t(tone(v) === "block" ? "disp.blocked" : `disp.${v.status}`))),
       el("div", { class: "task-activity", title: text }, text),
       el("div", { class: "row small muted" },
-        el("span", { title: t("riskLevel") }, `${RISK_ICON[x.riskLevel] ?? ""} ${t(`risk.${x.riskLevel}`)}`),
+        el("span", { title: t("riskLevel") }, `${RISK_ICON[levelOf(x)] ?? ""} ${t(`risk.${levelOf(x)}`)}`),
         conflictPill(x),
         wait >= 1 ? el("span", { class: "flag" }, t("waitedHours", { n: wait })) : null,
         flagList(x))));
@@ -262,7 +263,7 @@ function renderList() {
   const r = route();
   const q = search.value.trim().toLowerCase();
   const shown = tasks.filter((x) => (!q || x.id.toLowerCase().includes(q) || x.title.toLowerCase().includes(q))
-    && (!filterType.value || x.type === filterType.value) && (!filterRisk.value || x.riskLevel === filterRisk.value));
+    && (!filterType.value || x.type === filterType.value) && (!filterRisk.value || levelOf(x) === filterRisk.value));
   const groups = grouped(shown.map((x) => store.get(x.id)).filter(Boolean));
   fill(list, GROUPS.map((g) => {
     if (g !== "needs" && groups[g].length === 0) {
@@ -511,11 +512,16 @@ function renderOverview() {
 
 async function render() {
   await Promise.all([refreshTasks(), store.reloadAll()]);
+  state.repos = project.config.repos.map((x) => x.name);
   const r = route();
   document.querySelectorAll("nav .tab").forEach((b) => b.classList.toggle("active", b.dataset.view === r.view));
   renderList();
   renderLive();
   refreshGraph = null;
+  if (r.view === "knowledge") {
+    await renderKnowledge(mid, right, api$, render);
+    return;
+  }
   if (r.view === "task") {
     await renderTask(mid, right, name, r.id, state);
     return;

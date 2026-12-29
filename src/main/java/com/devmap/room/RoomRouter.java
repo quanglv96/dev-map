@@ -19,19 +19,69 @@ import org.springframework.stereotype.Component;
 @Component
 public class RoomRouter {
 
-  /** ASK: answer; CHANGE: PMO changes logic while implementing (SA classifies A1/A2); BUG: PMO reports a bug (case B1–B4). */
-  public enum Kind { ASK, CHANGE, BUG }
+  /**
+   * ASK: talk to the role; TWEAK: a small remark inside the agreed scope, straight to Dev (BR-40); CHANGE: PMO changes logic
+   * while implementing (SA classifies A1/A2); BUG: PMO reports a bug (case B1–B4).
+   */
+  public enum Kind { ASK, TWEAK, CHANGE, BUG }
 
   public record Assignment(String role, String text, Kind kind) {
   }
 
-  /** ask: not sure, show "Gửi SA" / "Gửi Dev" (to is then empty). */
-  public record Route(List<Assignment> to, boolean ask) {
+  /**
+   * ask: not sure what the PMO wants, show the choices (to is then empty); question: the PMO only asks, the session answers and changes
+   * nothing (BR-40).
+   */
+  public record Route(List<Assignment> to, boolean ask, boolean question) {
+    public Route(List<Assignment> to, boolean ask) {
+      this(to, ask, false);
+    }
+  }
+
+  private static final Pattern QUESTION = Pattern.compile("(?iu)(?<!\\p{L})(là gì|vì sao|tại sao|thế nào|như nào|ra sao|bao nhiêu|bao giờ"
+      + "|khi nào|ở đâu|có phải|đã .{1,40} chưa|có .{1,60} không)(?!\\p{L})");
+  /** Remarks on looks and wording: no business rule can hide in them. */
+  private static final List<String> TWEAKS = List.of("chính tả", "căn lề", "căn giữa", "canh lề", "màu", "font", "cỡ chữ", "icon",
+      "khoảng cách", "đổi tên biến", "đổi tên hàm", "đổi nhãn", "nội dung log", "comment", "thụt lề");
+  /** Words that mean the agreed scope or a case moves. */
+  private static final Pattern SCOPE = Pattern.compile("(?iu)(\\bac-?\\d|(?<!\\p{L})(phạm vi|nghiệp vụ|quy tắc|tiêu chí|yêu cầu|chính sách)"
+      + "(?!\\p{L}))");
+
+  /** Ends with a question mark, or asks without asking for a change. */
+  static boolean question(String text, RoomConfig cfg) {
+    String t = MENTION.matcher(text).replaceAll("").strip();
+    return t.endsWith("?") || QUESTION.matcher(t).find() && hits(t.toLowerCase(Locale.ROOT), cfg.changeKeywords()) == 0
+        && hits(t.toLowerCase(Locale.ROOT), cfg.bugKeywords()) == 0;
+  }
+
+  /** The role that knows the answer: code words → Dev, else SA. */
+  static String answers(String text, RoomConfig cfg) {
+    String lower = text.toLowerCase(Locale.ROOT);
+    return hits(lower, cfg.devKeywords()) > hits(lower, cfg.saKeywords()) ? "DEV" : "SA";
   }
 
   private static final Pattern MENTION = Pattern.compile("(?i)@(sa|dev|all)\\b");
 
   public Route route(String text, TaskStatus status, RoomConfig cfg) {
+    boolean mentioned = MENTION.matcher(text).find();
+    if (question(text, cfg)) {
+      return new Route(mentioned ? decide(text, status, cfg).to().stream().map(a -> new Assignment(a.role(), a.text(), Kind.ASK)).toList()
+          : List.of(new Assignment(answers(text, cfg), text.strip(), Kind.ASK)), false, true);
+    }
+    boolean agreed = status == TaskStatus.READY || status == TaskStatus.IMPLEMENT || status == TaskStatus.VERIFY
+        || status == TaskStatus.WAIT_CONFIRM;
+    if (agreed && !mentioned) {
+      if (hits(text.toLowerCase(Locale.ROOT), TWEAKS) > 0 && !SCOPE.matcher(text).find()) {
+        return one("DEV", text, Kind.TWEAK);
+      }
+      if (status == TaskStatus.WAIT_CONFIRM) { // a remark on the result sends it back: only on the PMO's word
+        return new Route(List.of(), true);
+      }
+    }
+    return decide(text, status, cfg);
+  }
+
+  private Route decide(String text, TaskStatus status, RoomConfig cfg) {
     String lower = text.toLowerCase(Locale.ROOT);
     boolean implementing = status == TaskStatus.IMPLEMENT || status == TaskStatus.VERIFY;
     Matcher m = MENTION.matcher(text);

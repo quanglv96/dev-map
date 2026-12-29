@@ -249,10 +249,51 @@ public class AgentService {
       throw new IllegalArgumentException("Chưa nhập câu hỏi");
     }
     Task t = tasks.detail(project, id).task();
-    Role r = role(role, t.status(), projects.get(project).config().room().devCanProposeBeforeApproval());
+    Role r = t.assist() && t.status() != TaskStatus.CANCELLED ? Role.SA
+        : role(role, t.status(), projects.get(project).config().room().devCanProposeBeforeApproval());
     String q = masker.mask(question.strip(), projects.get(project).config().secrets()).text();
     boolean verify = t.status() == TaskStatus.VERIFY && r == Role.SA && !busy(project, id);
-    return submit(project, id, r, verify ? Mode.VERIFY : Mode.ASK, q, fullScan, null, withPmo, true);
+    return submit(project, id, r, verify ? Mode.VERIFY : Mode.ASK, q, fullScan, null, withPmo, Access.BESIDE);
+  }
+
+  /** BR-40: the PMO only asked: a session that reads and answers; no document, status or code changes, whatever else is running. */
+  public ChatMessage reply(String project, String id, String role, String question) {
+    Task t = tasks.detail(project, id).task();
+    Role r = t.assist() ? Role.SA : Role.valueOf(role.toUpperCase(Locale.ROOT));
+    if (t.status() == TaskStatus.CANCELLED) {
+      throw new IllegalArgumentException("Ticket đã huỷ, không mở phiên agent");
+    }
+    String q = masker.mask(question.strip(), projects.get(project).config().secrets()).text();
+    return submit(project, id, r, Mode.ASK, q, false, null, false, Access.ANSWER);
+  }
+
+  /** BR-40: a small remark inside the agreed scope goes to Dev; a ticket already verified or waiting for the push goes back to it first. */
+  public ChatMessage tweak(String project, String id, String text) {
+    Task t = tasks.detail(project, id).task();
+    if (t.status() == TaskStatus.WAIT_CONFIRM) {
+      requireIdle(project, id);
+      startOnFeedback(project, id, tasks.rejectTo(project, id, text, TaskStatus.IMPLEMENT, Actor.PMO));
+      return last(project, id);
+    }
+    if (t.status() == TaskStatus.VERIFY) {
+      halt(project, id, "PMO góp ý khi đang kiểm chứng");
+      tasks.transition(project, id, TaskStatus.IMPLEMENT.code(), Actor.DEVMAP);
+    }
+    return answer(project, id, "dev", TWEAK + text, false, false);
+  }
+
+  /** BR-40: the PMO changes scope or a case while the result waits: back to analysis, then gate 1. */
+  public void changeScope(String project, String id, String text) {
+    requireIdle(project, id);
+    startOnFeedback(project, id, tasks.rejectTo(project, id, text, TaskStatus.ANALYSIS, Actor.PMO));
+  }
+
+  static final String TWEAK = "PMO góp ý nhỏ, trong phạm vi đã chốt: sửa rồi chạy quality gate và set_status verify như thường. Nếu góp ý "
+      + "này thật ra đổi AC hay phạm vi thì không sửa, ghi write_proposal. Góp ý: ";
+
+  private ChatMessage last(String project, String id) {
+    List<ChatMessage> all = chat(project, id).messages();
+    return all.get(all.size() - 1);
   }
 
   /** What an answer did: left = questions still open; message: the session it started, null when none did yet. */
@@ -685,12 +726,16 @@ public class AgentService {
     Task.Feedback f = t.feedback();
     String head = (f.from() == TaskStatus.WAIT_APPROVAL ? "PMO không chốt giải pháp" : "PMO không đồng ý kết quả") + ". Góp ý: "
         + f.text() + "\n\n";
-    if (t.status() == TaskStatus.IMPLEMENT) {
+    if (t.assist()) {
+      submit(project, id, Role.SA, Mode.ASK, head + ASSIST_FEEDBACK, false, null, false);
+    } else if (t.status() == TaskStatus.IMPLEMENT) {
       submit(project, id, Role.DEV, Mode.ASK, head + FIX_ON_FEEDBACK, false, null, false);
     } else {
       submit(project, id, Role.SA, Mode.ASK, head + (f.from() == TaskStatus.WAIT_APPROVAL ? REVISE : REANALYZE), false, null, false);
     }
   }
+
+  static final String ASSIST_FEEDBACK = "Sửa tài liệu theo góp ý bằng write_output (ghi lại cùng tên file), giữ phần PMO không nhắc tới.";
 
   /**
    * FR-102 / group H "Đổi mức rủi ro" by the PMO. Raising a LIGHT ticket that skipped the solution gate while READY or IMPLEMENT
@@ -850,7 +895,7 @@ public class AgentService {
         tasks.note(project, current, Actor.DEVMAP, "DevMap khởi động lại: Dev làm tiếp ticket đang dở trong hàng đợi");
         submit(project, current, Role.DEV, Mode.ASK, RESTARTED_DEV, false, null, false);
       } else if (cut && t.status() == TaskStatus.VERIFY) {
-        submit(project, current, Role.SA, Mode.VERIFY, "", false, null, false);
+        startVerify(project, current);
       }
     } catch (RuntimeException e) {
       // it shows as standing still (INV-6); the queue goes on
@@ -933,13 +978,18 @@ public class AgentService {
 
   private ChatMessage submit(String project, String id, Role role, Mode mode, String question, boolean fullScan, Trigger trigger,
       boolean withPmo) {
-    return submit(project, id, role, mode, question, fullScan, trigger, withPmo, false);
+    return submit(project, id, role, mode, question, fullScan, trigger, withPmo, Access.WRITE);
   }
 
-  /** mayRead: a question of the PMO that is still worth answering when another session holds the ticket (INV-3: it only reads). */
+  /**
+   * WRITE: refused while another session holds the ticket; BESIDE: a message of the PMO that is still worth answering then (INV-3: it only
+   * reads); ANSWER: only reads and answers in any case (BR-40).
+   */
+  private enum Access { WRITE, BESIDE, ANSWER }
+
   private ChatMessage submit(String project, String id, Role role, Mode mode, String question, boolean fullScan, Trigger trigger,
-      boolean withPmo, boolean mayRead) {
-    if (environment != null && role == Role.DEV && mode == Mode.ASK) { // BR-29: before the session, not at the gate
+      boolean withPmo, Access access) {
+    if (access != Access.ANSWER && environment != null && role == Role.DEV && mode == Mode.ASK) { // BR-29: not at the gate
       TaskStatus st = tasks.detail(project, id).task().status();
       String missing = st == TaskStatus.READY || st == TaskStatus.IMPLEMENT ? environment.before(project, id) : null;
       if (missing != null) {
@@ -954,13 +1004,14 @@ public class AgentService {
       busy.remove(key);
       throw new IllegalArgumentException("Ticket " + id + " đang được đóng, không mở phiên mới");
     }
-    Role holder = writers.putIfAbsent(project + "/" + id, role);
-    boolean reader = holder != null;
-    if (reader && !mayRead) {
+    boolean answerOnly = access == Access.ANSWER;
+    Role holder = answerOnly ? null : writers.putIfAbsent(project + "/" + id, role);
+    boolean reader = holder != null || answerOnly;
+    if (reader && access == Access.WRITE) {
       busy.remove(key);
       throw new IllegalArgumentException("Agent " + holder + " đang chạy cho " + id + "; chờ phiên này xong");
     }
-    if (waits.remove(key) != null) { // any new session (PMO "Chạy tiếp"/"Thử lại", a sync event) replaces a scheduled one
+    if (!answerOnly && waits.remove(key) != null) { // any new session (PMO "Chạy tiếp"/"Thử lại", a sync event) replaces a scheduled one
       save(project);
     }
     working.put(project + "/" + id, mode == Mode.VERIFY ? "VERIFY" : role.name());
@@ -973,8 +1024,15 @@ public class AgentService {
     TaskStatus startStatus;
     Map<String, Integer> startVersions = new LinkedHashMap<>();
     List<String> startRepos;
+    boolean assist;
+    String asked = question;
     try {
       Task t = tasks.detail(project, id).task();
+      assist = t.assist();
+      if (assist && (role == Role.DEV || mode == Mode.VERIFY)) {
+        throw new IllegalArgumentException("Ticket này không ra code: chỉ SA trả lời và viết tài liệu");
+      }
+      asked = assist && CODE_STEPS.contains(question) ? ASSIST_START.get(com.devmap.ticket.Level.of(t)) : question;
       startStatus = t.status();
       startRepos = t.repos();
       for (String doc : List.of(tasks.requirement(project, id), "plan.md")) {
@@ -985,9 +1043,10 @@ public class AgentService {
         }
       }
       String modeName = mode.name().toLowerCase(Locale.ROOT);
+      String shownAs = asked;
       synchronized (this) {
         if (withPmo && mode == Mode.ASK) {
-          append(project, id, no -> new ChatMessage(no, now(), "PMO", "ask", question, List.of(), List.of(), null, "done", null));
+          append(project, id, no -> new ChatMessage(no, now(), "PMO", "ask", shownAs, List.of(), List.of(), null, "done", null));
         }
         msg = append(project, id, no -> new ChatMessage(no, now(), role.name(), modeName, "", List.of(),
             List.of(new Step("note", trigger != null ? "Tự kích hoạt: " + trigger.label()
@@ -1010,13 +1069,14 @@ public class AgentService {
       throw e;
     }
     int no = msg.id();
+    String text = asked;
     progress(project, id, no, "running");
     runner.execute(() -> {
       boolean ok = false;
       boolean crashed = false;
       boolean stopped = false;
       try {
-        ok = run(project, id, role, mode, question, fullScan, no, trigger, reader);
+        ok = run(project, id, role, mode, text, fullScan, no, trigger, reader, answerOnly);
       } catch (RuntimeException e) {
         crashed = true; // DevMap's own preparation refused (repo, overlap, dependency): not an agent error, nothing to retry
         finish(project, id, no, "Lỗi: " + masker.mask(String.valueOf(e.getMessage())).text(), Usage.ZERO, "error", null);
@@ -1026,13 +1086,119 @@ public class AgentService {
         release(project, id, role);
       }
       try {
-        after(project, id, role, mode, question, fullScan, no, trigger, ok, crashed, stopped, startStatus, startVersions, startRepos);
+        if (answerOnly) { // a question changes nothing, so nothing follows it; an error shows in its message
+          afterSession(project, id, role, mode, stopped);
+        } else {
+          after(project, id, role, mode, text, fullScan, no, trigger, ok, crashed, stopped, startStatus, startVersions, startRepos);
+          if (ok && !stopped) {
+            afterAssist(project, id, assist);
+          }
+        }
       } finally {
         settling.compute(project + "/" + id, (k, n) -> n == null || n <= 1 ? null : n - 1);
         progress(project, id, no, "settled");
       }
     });
     return msg;
+  }
+
+  /** Sessions DevMap starts by itself on a code ticket; a ticket without code gets its own words instead (BR-41). */
+  private static final Set<String> CODE_STEPS = Set.of(AUTO_ANALYZE, REANALYZE, REVISE, RESUME_SA, STALLED_SA, RETRY_SA);
+  static final Map<com.devmap.ticket.Level, String> ASSIST_START = Map.of(
+      com.devmap.ticket.Level.ASK, "Trả lời câu hỏi của PMO trong spec.json, ngay trong câu trả lời cuối. Không ghi tài liệu.",
+      com.devmap.ticket.Level.DOC, "Viết tài liệu PMO yêu cầu trong spec.json bằng write_output. Đã có bản đang dở thì viết "
+          + "tiếp từ bản đó.",
+      com.devmap.ticket.Level.SCAN, "Quét dự án theo yêu cầu trong spec.json và ghi kết quả bằng write_output. Đã có phần đang dở thì làm "
+          + "tiếp phần chưa đọc.");
+
+  /** BR-41: what a finished session means for work without code. wasAssist: the flow when the session started. */
+  private void afterAssist(String project, String id, boolean wasAssist) {
+    try {
+      Task t = tasks.detail(project, id).task();
+      if (t.status() != TaskStatus.ANALYSIS || busy(project, id) || !tasks.questions(project, id).isEmpty()) {
+        return;
+      }
+      if (!t.assist()) {
+        if (wasAssist) { // SA found out that it needs code
+          submit(project, id, Role.SA, Mode.ASK, AUTO_ANALYZE, false, null, false);
+        }
+      } else if (com.devmap.ticket.Level.of(t) == com.devmap.ticket.Level.ASK) {
+        tasks.transition(project, id, TaskStatus.DONE.code(), Actor.DEVMAP);
+      } else if (scanned(project, t) || t.checks().containsKey(TaskService.OUTPUT_NEW)) {
+        tasks.transition(project, id, TaskStatus.WAIT_CONFIRM.code(), Actor.DEVMAP);
+      } else if (!wasAssist) {
+        submit(project, id, Role.SA, Mode.ASK, AUTO_ANALYZE, false, null, false);
+      }
+    } catch (RuntimeException e) {
+      tasks.note(project, id, Actor.DEVMAP, "Không tự chuyển tiếp ticket không code: " + e.getMessage());
+    }
+  }
+
+  /** BR-43: a scan always leaves the page saying what was read and what was not, written by DevMap from the files really opened. */
+  private boolean scanned(String project, Task t) {
+    if (knowledge == null || com.devmap.ticket.Level.of(t) != com.devmap.ticket.Level.SCAN
+        || !knowledge.scans().touched(project, t.id())) {
+      return false;
+    }
+    outputs.write(project, t.id(), "pham-vi-quet.md", knowledge.scans().report(project), Actor.DEVMAP);
+    return tasks.detail(project, t.id()).task().checks().containsKey(TaskService.OUTPUT_NEW);
+  }
+
+  private com.devmap.knowledge.KnowledgeService knowledge;
+  private com.devmap.ticket.OutputService outputs;
+
+  @Autowired(required = false)
+  void knowledge(com.devmap.knowledge.KnowledgeService service, com.devmap.ticket.OutputService out) {
+    this.knowledge = service;
+    this.outputs = out;
+  }
+
+  /** BR-36: the PMO changes the level: between code levels as before, to or from work without code the right session starts again. */
+  public Task setLevel(String project, String id, String level) {
+    Task t = tasks.detail(project, id).task();
+    com.devmap.ticket.Level to = com.devmap.ticket.Level.parse(level);
+    if (!to.assist() && !t.assist()) {
+      setRisk(project, id, level);
+      return tasks.setLevel(project, id, level, null, Actor.PMO);
+    }
+    if (to == com.devmap.ticket.Level.of(t)) {
+      return t;
+    }
+    Task moved = tasks.setLevel(project, id, level, null, Actor.PMO); // refused before any session is stopped
+    if (busy(project, id)) {
+      halt(project, id, "PMO đổi mức sang " + to.label());
+    }
+    if (moved.status() == TaskStatus.ANALYSIS) {
+      submit(project, id, Role.SA, Mode.ASK, AUTO_ANALYZE, false, null, false);
+    }
+    return tasks.detail(project, id).task();
+  }
+
+  /**
+   * After Dev handed over: SA verifies, except a small change DevMap can judge itself (BRD §9.1). The gate must have run for real: a waived
+   * gate or a skipped step always gets the SA session (BR-39), and so does a change with an open lesson.
+   */
+  private void startVerify(String project, String id) {
+    Task t = tasks.detail(project, id).task();
+    boolean sa = t.riskLevel() != RiskLevel.LIGHT || env.getProperty("devmap.agent.verify-small-fix", Boolean.class, false)
+        || t.checks().containsKey(Task.GATE_UNCHECKED) || t.checks().containsKey("lesson_needed") || !t.flags().skippedSteps().isEmpty()
+        || !dev.gatePassed(project, id);
+    if (!sa) {
+      List<String> doubts;
+      try {
+        doubts = tools.autoVerify(project, id);
+      } catch (RuntimeException e) {
+        doubts = List.of(String.valueOf(e.getMessage()));
+      }
+      if (doubts.isEmpty()) {
+        tasks.note(project, id, Actor.DEVMAP, "Sửa nhỏ: DevMap kiểm tự động đạt, không mở phiên SA");
+        tasks.transition(project, id, TaskStatus.WAIT_CONFIRM.code(), Actor.DEVMAP);
+        return;
+      }
+      tasks.note(project, id, Actor.DEVMAP, "Sửa nhỏ nhưng DevMap không tự kết luận được, SA kiểm chứng: "
+          + clip(String.join("; ", doubts), 300));
+    }
+    submit(project, id, Role.SA, Mode.VERIFY, "", false, null, false);
   }
 
   private void release(String project, String id, Role role) {
@@ -1287,7 +1453,7 @@ public class AgentService {
     switch (t.status()) {
       case IMPLEMENT -> submit(project, id, Role.DEV, Mode.ASK, devQuestion, false, null, false);
       case NEW, ANALYSIS -> submit(project, id, Role.SA, Mode.ASK, saQuestion, false, null, false);
-      case VERIFY -> submit(project, id, Role.SA, Mode.VERIFY, "", false, null, false);
+      case VERIFY -> startVerify(project, id);
       default -> {
         // waits for the PMO (gates) or for its turn in the queue
       }
@@ -1300,13 +1466,15 @@ public class AgentService {
   }
 
   private boolean run(String project, String id, Role role, Mode mode, String question, boolean fullScan, int no, Trigger trigger,
-      boolean reader) {
+      boolean reader, boolean answerOnly) {
     TaskStatus statusAtStart = tasks.detail(project, id).task().status();
-    if (role == Role.DEV) {
+    if (role == Role.DEV && !reader) {
       step(project, id, no, new Step("note", "Đang chuẩn bị repo (nếu quality gate đang chạy thì chờ gate xong)"));
     }
     // the automatic simplify step works on exactly the code the gate passed; the PMO's own request comes later, on a newer base
-    List<String> notes = reader ? List.of("Một phiên khác đang làm việc trên ticket này: phiên này chỉ đọc và trả lời, không ghi tài "
+    List<String> notes = answerOnly ? List.of("PMO chỉ hỏi: trả lời ngắn gọn, đúng câu hỏi. Phiên này chỉ đọc, không ghi tài liệu, không "
+        + "sửa code, không đổi trạng thái")
+        : reader ? List.of("Một phiên khác đang làm việc trên ticket này: phiên này chỉ đọc và trả lời, không ghi tài "
         + "liệu, không sửa code, không đổi trạng thái")
         : mode == Mode.SIMPLIFY && question.isBlank() ? List.of() : prepare(project, id, role, fullScan);
     if (mode == Mode.SIMPLIFY && !dev.gatePassed(project, id)) {
@@ -1317,12 +1485,14 @@ public class AgentService {
     }
     notes.forEach(n -> step(project, id, no, new Step("note", n)));
     ContextBuilder.Context ctx = mode == Mode.SIMPLIFY ? context.buildSimplify(project, id, question, notes, no)
+        : trigger == null && tasks.detail(project, id).task().assist() ? context.buildAssist(project, id, mode, question, notes, no)
         : trigger == null ? context.build(project, id, role, mode, question, notes, no)
         : context.buildSync(project, id, role, trigger, notes, no);
     Path dir = sessions.resolve(project).resolve(id);
     AgentSession s = new AgentSession(UUID.randomUUID().toString(), project, id, role, mode, no, dir.resolve(String.valueOf(no)),
         dir.resolve(no + ".log"), trigger == null ? null : trigger.eventId());
     s.reader = reader;
+    s.answerOnly = answerOnly;
     s.stop = stopRequests.get(key(project, id, role));
     s.sent.putAll(ctx.sent());
     staticChanges(project, role, ctx);
@@ -1361,7 +1531,7 @@ public class AgentService {
       if (result.ok()) {
         suggestions(project, id, answer);
       }
-    } else if (!reader && !s.written.contains("summary.md")) {
+    } else if (!reader && !s.written.contains("summary.md") && !tasks.detail(project, id).task().assist()) {
       fallbackSummary(project, id, no, question, answer);
     }
     finish(project, id, no, answer, result.usage(), result.ok() ? "done" : "error", role == Role.DEV ? heads(project, id) : null);
@@ -1564,7 +1734,7 @@ public class AgentService {
       // also after an SA session that is not the verification: Dev may have handed over while that session ran, and was skipped
       if ((role == Role.DEV || mode != Mode.VERIFY) && tasks.detail(project, id).task().status() == TaskStatus.VERIFY
           && !busy(project, id)) {
-        submit(project, id, Role.SA, Mode.VERIFY, "", false, null, false);
+        startVerify(project, id);
       }
       afterAnswers(project, id); // the PMO answered while the session was still running
     } catch (RuntimeException e) {

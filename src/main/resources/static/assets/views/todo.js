@@ -21,6 +21,10 @@ export function choices(item, ctx) {
       return { lines: [ctx.approveNote], main: button(t("act.ready"), ctx.approve),
         more: [button(t("card.details"), ctx.openBrief), button(t("act.analysis.wait_approval"), ctx.reject)] };
     case "confirm":
+      if (ctx.assist) {
+        return { lines: ctx.confirmLines, main: button(t("act.accept"), ctx.accept),
+          more: [button(t("output.read"), () => ctx.openTab("output")), button(t("act.implement.wait_confirm"), ctx.reject)] };
+      }
       return { lines: ctx.confirmLines, main: button(Object.values(task.pushState ?? {}).includes("FAILED") ? t("push.retry") : t("act.push"), ctx.push),
         more: [button(t("card.details"), ctx.openBrief), button(t("act.implement.wait_confirm"), ctx.reject), button(t("verbose.title"), ctx.verbose, "link")] };
     case "scope":

@@ -15,9 +15,14 @@ public enum RiskLevel {
   public record Floor(RiskLevel level, String reason) {
   }
 
-  // ponytail: keyword scan of the ticket's documents and changed paths; a real schema/contract diff if it misses too often
-  private static final Pattern CONTRACT = Pattern.compile("(?iu)(migration|flyway|liquibase|changelog|\\.sql\\b"
-      + "|(create|alter|drop)\\s+table|thêm cột|đổi cột|xoá cột|db schema|schema db|openapi|swagger|\\.proto\\b)");
+  /** BR-38: more source files than this is no small change any more. */
+  static final int SMALL_FILES = 5;
+  private static final Pattern SCHEMA_FILE = Pattern.compile("(?i)((^|/)(migrations?|flyway|liquibase|changelogs?)/|\\.sql$)");
+  private static final Pattern SCHEMA_LINE = Pattern.compile("(?i)\\b(create|alter|drop)\\s+table\\b|@(Entity|Table|Column|JoinColumn)\\b");
+  private static final Pattern SECURITY = Pattern.compile("@(PreAuthorize|PostAuthorize|Secured|RolesAllowed|PermitAll)\\b"
+      + "|\\b(SecurityFilterChain|hasRole|hasAnyRole|hasAuthority|permitAll|authorizeHttpRequests)\\b");
+  private static final Pattern API_FILE = Pattern.compile("(?i)((openapi|swagger)[^/]*\\.(ya?ml|json)$|\\.(proto|graphqls?)$)");
+  private static final Pattern API_LINE = Pattern.compile("@(Get|Post|Put|Delete|Patch|Request)Mapping\\b");
 
   public static RiskLevel parse(String code) {
     try {
@@ -32,24 +37,54 @@ public enum RiskLevel {
   }
 
   /**
-   * FR-103: a sensitive module (config room.sensitive_modules) named in the repos or the text → DEEP; a DB table, migration file or
-   * OpenAPI/proto contract in the text, or two services or more → at least STANDARD. text: analysis.md, plan.md and changed paths.
+   * FR-103 / BR-38: what the change itself demands, never words of a document. diff: git diff of every repo of the ticket ("" while
+   * there is no code). Schema, permissions or a sensitive module (config room.sensitive_modules) → DEEP; an API contract, two
+   * services or many files → STANDARD. Tests do not count.
    */
-  public static Floor floor(Collection<String> repos, String text, Collection<String> sensitive) {
-    String all = (String.join(" ", repos) + "\n" + text).toLowerCase(Locale.ROOT);
-    for (String m : sensitive) {
-      if (!m.isBlank() && Pattern.compile("(?<![a-z0-9])" + Pattern.quote(m.toLowerCase(Locale.ROOT)) + "(?![a-z0-9])").matcher(all)
-          .find()) {
-        return new Floor(DEEP, "chạm module nhạy cảm " + m);
-      }
-    }
-    var c = CONTRACT.matcher(text);
-    if (c.find()) {
-      return new Floor(STANDARD, "chạm DB, migration hoặc contract API (" + c.group(1).strip() + ")");
+  public static Floor floor(Collection<String> repos, String diff, Collection<String> sensitive) {
+    Floor out = new Floor(LIGHT, null);
+    for (String repo : repos) {
+      out = higher(out, sensitive(repo, sensitive));
     }
     if (repos.size() >= 2) {
-      return new Floor(STANDARD, "chạm " + repos.size() + " service");
+      out = higher(out, new Floor(STANDARD, "chạm " + repos.size() + " service"));
     }
-    return new Floor(LIGHT, null);
+    java.util.Set<String> files = new java.util.LinkedHashSet<>();
+    String file = null;
+    for (String line : diff.split("\n")) {
+      if (line.startsWith("diff --git ")) {
+        file = line.substring(line.lastIndexOf(" b/") + 3);
+        if (TicketGitService.isTestFile(file)) {
+          file = null;
+          continue;
+        }
+        files.add(file);
+        out = higher(out, sensitive(file, sensitive));
+        if (SCHEMA_FILE.matcher(file).find()) {
+          out = higher(out, new Floor(DEEP, "đổi schema hoặc dữ liệu (" + file + ")"));
+        } else if (API_FILE.matcher(file).find()) {
+          out = higher(out, new Floor(STANDARD, "đổi contract API (" + file + ")"));
+        }
+      } else if (file != null && (line.startsWith("+") && !line.startsWith("+++") || line.startsWith("-") && !line.startsWith("---"))) {
+        if (SCHEMA_LINE.matcher(line).find()) {
+          out = higher(out, new Floor(DEEP, "đổi schema hoặc dữ liệu (" + file + ")"));
+        } else if (SECURITY.matcher(line).find()) {
+          out = higher(out, new Floor(DEEP, "đổi phân quyền (" + file + ")"));
+        } else if (API_LINE.matcher(line).find()) {
+          out = higher(out, new Floor(STANDARD, "đổi API (" + file + ")"));
+        }
+      }
+    }
+    return files.size() > SMALL_FILES ? higher(out, new Floor(STANDARD, "sửa " + files.size() + " file")) : out;
+  }
+
+  private static Floor higher(Floor a, Floor b) {
+    return b != null && b.level().ordinal() > a.level().ordinal() ? b : a;
+  }
+
+  private static Floor sensitive(String name, Collection<String> sensitive) {
+    return sensitive.stream().filter(m -> !m.isBlank() && Pattern.compile("(?<![a-z0-9])" + Pattern.quote(m.toLowerCase(Locale.ROOT))
+        + "(?![a-z0-9])").matcher(name.toLowerCase(Locale.ROOT)).find()).findFirst().map(m -> new Floor(DEEP, "chạm module nhạy cảm " + m))
+        .orElse(null);
   }
 }

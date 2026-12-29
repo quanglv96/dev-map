@@ -80,7 +80,7 @@ code { background: var(--raise); padding: 0 4px; border-radius: 4px; }
 /* ---------- Running tasks nav (live strip under the top bar) ---------- */
 .live-nav { display: flex; align-items: center; gap: 6px; padding: 6px 16px; background: var(--bg); border-bottom: 1px solid var(--line);
   overflow-x: auto; white-space: nowrap; }
-.live-nav[hidden] { display: none; }
+.live-nav[hidden], .form label[hidden] { display: none; }
 .live-title { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px;
   color: var(--st-running); margin-right: 4px; }
 .live-pill { display: inline-flex; align-items: center; gap: 6px; max-width: 320px; padding: 3px 10px; border-radius: 999px; text-decoration: none;

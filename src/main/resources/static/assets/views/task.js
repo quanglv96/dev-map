@@ -1,11 +1,12 @@
 // A ticket: create form, room tabs (the Documents tab opens the reader page), right column with status and PMO decisions.
 import { t } from "../i18n.js";
 import { STATUSES, WAITS_FOR_PMO, actionButton, api, diffView, el, fill, markdown, showError } from "../lib.js";
-import { acProgress, actionButtons, answers, gateBadge, gateQuestion, steps, tone } from "../flow.js";
+import { LEVELS, acProgress, actionButtons, answers, gateBadge, gateQuestion, isAssist, levelOf, steps, tone } from "../flow.js";
 import { briefCases, requirementDoc } from "../docview.js";
 import { createRegions } from "../regions.js";
 import { chatOpen, placeChat, renderChat, updateChat } from "./chat.js";
 import { briefNews, openBrief } from "./brief.js";
+import { renderOutputs } from "./output.js";
 import { chosen, todoCard } from "./todo.js";
 import { renderConflicts, syncStatus } from "../sync.js";
 import { jiraCard, jiraChip, menuItem as jiraMenuItem, statusHint } from "./jira.js";
@@ -36,12 +37,17 @@ export function renderNewTask(mid, project, onCreated) {
       el("label", {}, el("span", {}, t("optBranch")), el("select", { name: "branch" },
         el("option", { value: "ticket" }, t("optBranchTicket")), el("option", { value: "direct" }, t("optBranchDirect")))),
       el("label", {}, el("span", {}, t("optRisk")), el("select", { name: "risk" },
-        ["", "LIGHT", "STANDARD", "DEEP"].map((v) => el("option", { value: v }, v ? t(`risk.${v}`) : t("optRiskAuto"))))),
+        ["", ...LEVELS].map((v) => el("option", { value: v }, v ? t(`risk.${v}`) : t("optRiskAuto"))))),
       ["autoRun", "pmoTest", "apiTest"].map((n) => el("label", { class: "check small" },
         el("input", { type: "checkbox", name: n, checked: n === "autoRun" }), " ", t(`opt.${n}`)))),
     jiraFields(project),
     status,
     el("button", { type: "submit", class: "primary" }, t("createTicket")));
+  const fit = () => { // BR-41: a ticket without code has no branch, no Dev, no tests to choose
+    const assist = ["ASK", "DOC", "SCAN"].includes(form.elements.risk.value);
+    ["branch", "autoRun", "pmoTest", "apiTest"].forEach((n) => (form.elements[n].closest("label").hidden = assist));
+  };
+  form.elements.risk.addEventListener("change", fit);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = new FormData(form);
@@ -421,16 +427,18 @@ function feedbackCard(project, task, error) {
     el("p", { class: "muted small" }, `“${fb.text}”`));
 }
 
-const RISKS = ["LIGHT", "STANDARD", "DEEP"];
-
 /** FR-121 head of the room: code and title, plain status label, risk level (click to change), menu "⋯". */
 function roomHead(project, detail, view, dev, activity, boxes, error) {
   const task = detail.task;
   const closed = task.status === "done" || task.status === "cancelled";
   // 10.1 (3): nothing greyed out; a closed ticket shows its level as text
-  const risk = closed ? el("span", { class: "muted" }, t(`risk.${task.riskLevel}`))
-    : el("select", { class: "risk-pick", "aria-label": t("riskLevel") }, RISKS.map((r) =>
-      el("option", { value: r, selected: r === task.riskLevel }, t(`risk.${r}`))));
+  // code that exists keeps the ticket a code ticket (BR-36)
+  const now = levelOf(task);
+  const why = task.checks?.level_reason;
+  const open = isAssist(task) || (!dev.repos.length && ["new", "analysis", "wait_approval"].includes(task.status));
+  const risk = closed ? el("span", { class: "muted", title: why }, t(`risk.${now}`))
+    : el("select", { class: "risk-pick", "aria-label": t("riskLevel"), title: why ?? t("riskLevel") },
+      LEVELS.filter((r) => open || !["ASK", "DOC", "SCAN"].includes(r)).map((r) => el("option", { value: r, selected: r === now }, t(`risk.${r}`))));
   risk.addEventListener("change", () => post(project, task.id, "/risk", { level: risk.value }, error));
   return el("div", { class: "room-head" },
     el("h2", { class: "grow clamp3", title: task.title }, `${task.id} · ${task.title}`),
@@ -635,9 +643,10 @@ function infoColumn(project, detail, dev, repoNames, totals, ac, openCode, jiraB
   const task = detail.task;
   const error = el("div");
   const info = el("dl", {},
-    el("dt", {}, t("repos")), el("dd", {}, renderRepoPicker(project, detail, repoNames, error)
-      ?? (task.repos.length ? task.repos.join(", ") : "–")),
-    el("dt", {}, t("branch")), el("dd", {}, renderBranch(project, task, dev, error)),
+    isAssist(task) ? null : [el("dt", {}, t("repos")), el("dd", {}, renderRepoPicker(project, detail, repoNames, error)
+      ?? (task.repos.length ? task.repos.join(", ") : "–"))],
+    isAssist(task) ? null : [el("dt", {}, t("branch")), el("dd", {}, renderBranch(project, task, dev, error))],
+    task.checks?.level_reason ? [el("dt", {}, t("levelWhy")), el("dd", {}, task.checks.level_reason)] : null,
     ac.total ? [el("dt", {}, t("acRow")), el("dd", {}, `${ac.passed}/${ac.total}`)] : null,
     el("dt", {}, t("tokens")), el("dd", {}, totals),
     el("dt", {}, t("type")), el("dd", {}, task.type),
@@ -734,13 +743,16 @@ async function readTicket(project, id, turn) {
   const detail = await api(base(project, id));
   const doc = requirementDoc(detail.docs);
   const has = (name) => (detail.docs.includes(name) ? readDoc(project, id, name) : "");
-  const [dev, info, activity, requirement, verify, summary, env] = await Promise.all([
+  const [dev, info, activity, requirement, verify, summary, env, outputs, know] = await Promise.all([
     api(`${base(project, id)}/dev`).catch(() => ({ repos: [] })),
     api(`/api/projects/${encodeURIComponent(project)}`),
     api(`/api/projects/${encodeURIComponent(project)}/agents`).catch(() => ({ working: {}, questions: {}, failed: [] })),
     has(doc), has("verify.md"), has("summary.md"),
-    view.pmoItems.some((i) => i.kind === "env") ? api(`${base(project, id)}/env`).catch(() => null) : null]);
-  return turn === lastRender ? { view, detail, doc, dev, info, activity, requirement, verify, summary, env } : null;
+    view.pmoItems.some((i) => i.kind === "env") ? api(`${base(project, id)}/env`).catch(() => null) : null,
+    isAssist(detail.task) ? api(`${base(project, id)}/outputs`) : [],
+    isAssist(detail.task) ? api(`/api/projects/${encodeURIComponent(project)}/knowledge`).catch(() => null) : null]);
+  return turn === lastRender ? { view, detail, doc, dev, info, activity, requirement, verify, summary, env, outputs,
+    suggestions: know?.suggestions.filter((s) => s.source === id) ?? [] } : null;
 }
 
 /** What the card can do with this ticket (views/todo.js). */
@@ -760,7 +772,9 @@ function cardContext(project, d) {
   const waivable = waivableRepos(task, dev, d.activity);
   const approved = Number(task.checks?.approved_brief) || null;
   const confirming = task.status === "wait_confirm";
+  const risk = t(`risk.${levelOf(task)}`);
   return {
+    accept: () => run("/transition", { to: "done" }), assist: isAssist(task),
     task, view, env: d.env, post: run, approve, push, reject, openTab: (name) => goTab(id, name),
     waivable: waivable.length > 0 && (task.selfFixAttempts > 0 || Boolean(task.flags?.envUnavailable) || detail.questions.some((q) => gateQuestion(q.text))),
     waive: (reason) => waiveBox(boxes.form, project, task, dev, error, /lý do:\s*([^)]+)\)/i.exec(reason)?.[1].trim() ?? reason),
@@ -772,11 +786,11 @@ function cardContext(project, d) {
     },
     showConflicts: () => page.parts.conflicts.scrollIntoView({ block: "nearest" }),
     jira: () => jiraModal(id, page.jiraContent),
-    approveNote: [t("card.riskRepos", { risk: t(`risk.${task.riskLevel}`), n: task.repos.length, repos: task.repos.join(", ") || "–" }),
+    approveNote: [t("card.riskRepos", { risk, n: task.repos.length, repos: task.repos.join(", ") || "–" }),
       approved && approved < (view.docs?.[doc] ?? 0) ? t("brief.changedSince", { n: approved }) : null].filter(Boolean).join(" · "),
-    confirmLines: confirming ? confirmLines(project, detail, dev, requirement, verify) : [],
+    confirmLines: isAssist(task) ? d.outputs.map((o) => `${o.title} · ${o.name} v${o.versions}`) : confirming ? confirmLines(project, detail, dev, requirement, verify) : [],
     openBrief: () => openBrief({ project, id, doc, approved, title: t(confirming ? "card.result" : "card.proposal"),
-      note: t("card.riskRepos", { risk: t(`risk.${task.riskLevel}`), n: task.repos.length, repos: task.repos.join(", ") || "–" }),
+      note: t("card.riskRepos", { risk, n: task.repos.length, repos: task.repos.join(", ") || "–" }),
       links: [link(`▸ ${t("card.viewPlan")}`, openDoc(project, id, "plan.md")),
         confirming ? link(`▸ ${t("card.viewVerify")}`, openDoc(project, id, "verify.md")) : null],
       decide: confirming ? [{ label: t("act.push"), cls: "primary", run: push }, { label: t("act.implement.wait_confirm"), cls: "secondary", run: reject }]
@@ -829,9 +843,12 @@ async function drawTab(project, d, openQuestions, waive) {
   if (!same) {
     regions.forget("body");
   }
-  regions.draw("body", tab === "code" ? d.dev : [openQuestions, d.detail.answered, Boolean(waive)], () => {
+  regions.draw("body", tab === "output" ? [d.outputs, d.suggestions] : tab === "code" ? d.dev : [openQuestions, d.detail.answered, Boolean(waive)], () => {
     const box = el("div");
-    if (tab === "code") {
+    if (tab === "output") {
+      renderOutputs(box, `${project}/${page.id}`, `${base(project, page.id)}/outputs`, d.outputs, {
+        project: `/api/projects/${encodeURIComponent(project)}`, repos: page.repos, suggestions: d.suggestions, reload: page.again });
+    } else if (tab === "code") {
       renderCode(box, project, d.detail, d.dev);
     } else {
       renderQuestions(box, project, d.detail, openQuestions, () => goTab(page.id, "chat"), waive);
@@ -866,6 +883,8 @@ export async function renderTask(mid, right, project, id, state) {
     openPage(mid, right, project, id);
   }
   const { regions, boxes, error } = page;
+  page.repos = state.repos ?? [];
+  page.again = () => renderTask(mid, right, project, id, state);
   state.store.put(view);
   state.store.drawn(id, view.revision);
   state.drawn = view.revision;
@@ -897,11 +916,12 @@ export async function renderTask(mid, right, project, id, state) {
   briefNews(id, view.docs?.[d.doc] ?? 0, WAITS_FOR_PMO.includes(view.status));
 
   const questions = detail.questions;
-  const names = [questions.length ? "questions" : null, "chat", "docs", dev.repos.length ? "code" : null].filter(Boolean);
+  const names = [questions.length ? "questions" : null, d.outputs.length ? "output" : null, "chat", isAssist(task) ? null : "docs", dev.repos.length ? "code" : null].filter(Boolean);
   if (!names.includes(page.tab)) {
     const saved = selectedTab.get(id);
     // only when the ticket is opened: a question that comes later never takes the PMO away from what they are doing
-    page.tab = page.tab === null && names.includes(saved) ? saved : page.tab === null && questions.length ? "questions" : "chat";
+    page.tab = page.tab === null && names.includes(saved) ? saved : page.tab === null && questions.length ? "questions"
+      : page.tab === null && d.outputs.length && task.status !== "analysis" ? "output" : "chat";
   }
   drawTabs(project, id, names, questions.length);
   const gate = waivableRepos(task, dev, activity).length;
@@ -948,7 +968,7 @@ function drawTabs(project, id, names, asked) {
       goTab(id, name);
     }
   }, name === "questions" ? [t("questions"), " ", el("span", { class: "count" }, String(asked))]
-    : name === "docs" ? `${t("docs")} ↗` : t(name === "code" ? "codeSection" : name))));
+    : name === "docs" ? `${t("docs")} ↗` : t(name === "code" ? "codeSection" : name === "output" ? "output.tab" : name))));
 }
 
 /** The Jira card opens in a modal (the right column is too narrow for the issue tree); its button gets a dot while it waits for the PMO. */

@@ -639,3 +639,14 @@ Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotF
       cờ tự gỡ, Dev tự chạy tiếp, `mvn -q test` đạt và class sinh ra là Java 21.
 - [ ] Cài thật Node, Python; bật Docker compose; lưu biến vào kho khoá thật. Mới kiểm bằng giả lập.
 - [ ] macOS, Linux.
+
+## BRD tối ưu, GĐ5: mức xử lý
+- [x] Mỗi mức đi trọn luồng: `LevelFlowTest` (Hỏi, Tài liệu, Quét, Sửa nhỏ, Sửa thường, Sửa rủi ro kèm mutation).
+- [x] BR-36, BR-38, BR-39, BR-40, BR-41: `LevelFlowTest`; bảng dấu hiệu trong diff: `TaskServiceTest.riskFloor`; bước và nhãn trên màn hình: `ticket.test.js`.
+- [ ] Với agent thật: SA chọn đúng mức cho yêu cầu mập mờ; câu trả lời của mức Hỏi dẫn đúng `file:dòng`.
+
+## BRD tối ưu, GĐ6: quét, tài liệu, đề xuất
+- [x] BR-42 → BR-45 trên dự án mẫu `samples/shop`: `ScanFlowTest` (quét, quét lại phần đổi, tạo tài liệu, "Làm" ra ticket code, xuất vào repo).
+- [x] Trên trình duyệt (server tạm, dữ liệu mẫu, không agent): form ẩn lựa chọn code, tab Kết quả, đổi phiên bản, xuất vào repo, duyệt, trang Tài liệu và
+      đề xuất, Bỏ, Làm.
+- [ ] Với agent thật: chất lượng tài liệu và đề xuất, số module đọc được trong một phiên, token đã dùng.

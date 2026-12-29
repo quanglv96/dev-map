@@ -41,6 +41,10 @@ final class AgentSession {
   volatile String stop;
   /** INV-3: another session of the ticket held the right to write when this one started: it only reads and answers. */
   volatile boolean reader;
+  /** BR-40: the PMO only asked something: the session reads and answers, whatever else runs. */
+  volatile boolean answerOnly;
+  /** BR-43: "repo:file" this session read a part of. */
+  final java.util.Set<String> opened = java.util.concurrent.ConcurrentHashMap.newKeySet();
   /** The agent process is gone: a gate or mutation run it started is killed. */
   volatile boolean ended;
   /** What the activity line shows instead of the usual text, null = the usual one ("Đang rút gọn: −38 dòng"). */

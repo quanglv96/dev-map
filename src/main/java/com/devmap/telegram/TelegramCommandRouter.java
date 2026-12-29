@@ -349,9 +349,10 @@ public class TelegramCommandRouter {
     try {
       RoomService.Sent sent = act(() -> room.send(project, id, text, to, bugCase));
       String head = TelegramNotifier.header(PendingItems.WHITE, project, id, title(project, id));
-      if ("role".equals(sent.ask())) {
-        List<Option> who = List.of(new Option("Gửi SA", "route", "sa"), new Option("Gửi Dev", "route", "dev"));
-        sendChoices(head + "\nGửi cho SA hay Dev?", project, id, who, text);
+      if ("intent".equals(sent.ask())) {
+        List<Option> what = List.of(new Option("❓ Chỉ hỏi", "route", "question"), new Option("✏️ Góp ý nhỏ, Dev sửa", "route", "tweak"),
+            new Option("↩️ Đổi phạm vi hoặc case", "route", "scope"));
+        sendChoices(head + "\nTin này là gì?", project, id, what, text);
       } else if ("case".equals(sent.ask())) {
         List<Option> cases = List.of(new Option("B1 · Bug ở code đang làm", "bug", "B1"),
             new Option("B2 · Bug code cũ cùng chỗ, sửa luôn", "bug", "B2"), new Option("B3 · Bug của task đã Done", "bug", "B3"),
@@ -577,6 +578,7 @@ public class TelegramCommandRouter {
             .orElseThrow(() -> new IllegalStateException("Ticket không còn chờ chốt"));
         return orchestrator.transition(p, id, gate.to());
       });
+      case "accept" -> done(r, msg, fallback, chosen, () -> orchestrator.transition(p, id, "done")); // a document, no push
       case "later" -> done(r, msg, fallback, "🕓 <b>Đã ghi nhắc:</b> duyệt khi bạn quay lại máy (thẻ duyệt hiện đầu tiên).", () -> {
         away.remindLater(p, id);
         tasks.note(p, id, Actor.PMO, "PMO hẹn duyệt kết quả khi quay lại máy");

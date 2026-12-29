@@ -246,6 +246,64 @@ class ContextBuilder {
     return context(project, id, Role.DEV, Mode.SIMPLIFY, sb, files, p, "dev.simplify");
   }
 
+  private com.devmap.ticket.OutputService outputs;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void outputs(com.devmap.ticket.OutputService service) {
+    this.outputs = service;
+  }
+
+  private static final int MAX_OUTPUT = 24_000;
+
+  /** BR-41: a question, a document or a scan: its own short prompt; no code workflow, conventions, brief or plan. */
+  Context buildAssist(String project, String id, Mode mode, String question, List<String> notes, int sessionNo) {
+    Task t = tasks.detail(project, id).task();
+    com.devmap.ticket.Level level = com.devmap.ticket.Level.of(t);
+    Parts p = new Parts();
+    StringBuilder sb = new StringBuilder("# Phiên mới · SA · ").append(id).append(" · câu hỏi #").append(sessionNo)
+        .append("\n\nKhông có lịch sử chat: mọi ngữ cảnh ở dưới và trong công cụ devmap.\nTicket mức **").append(level.label())
+        .append("**, trạng thái `").append(t.status().code()).append("`").append(t.repos().isEmpty() ? "" : ", repo liên quan "
+        + t.repos()).append(".\n");
+    p.cut("ticket", sb);
+    sb.append("\n## Yêu cầu của PMO (spec.json)\n\n").append(raw(project, id, "spec.json").strip()).append('\n');
+    p.cut("doc:spec.json", sb);
+    List<String> files = new ArrayList<>(List.of("spec.json"));
+    int room = MAX_OUTPUT;
+    for (com.devmap.ticket.OutputService.Output o : outputs == null ? List.<com.devmap.ticket.OutputService.Output>of()
+        : outputs.list(project, id)) {
+      String text = outputs.read(project, id, o.name(), 0).content();
+      sb.append("\n## Đã ghi: output/").append(o.name()).append(" (v").append(o.versions()).append(")\n\n");
+      if (text.length() <= room) {
+        sb.append(text.strip()).append('\n');
+        room -= text.length();
+        files.add("output/" + o.name());
+      } else {
+        sb.append("(").append(text.length()).append(" ký tự, không nạp vì quá dài)\n");
+      }
+      p.cut("output:" + o.name(), sb);
+    }
+    sb.append(questions(project, id, question, mode)).append(notes(notes));
+    String asked = "";
+    if (question != null && !question.isBlank()) {
+      RequestCleaner.Cleaned c = cleaner.clean(question);
+      asked = c.summary().isBlank() ? question : c.summary();
+      sb.append("\n## Việc của phiên này\n\n").append(asked).append('\n');
+      c.constraints().forEach(x -> sb.append("- Ràng buộc: ").append(x).append('\n'));
+    }
+    p.cut("task", sb);
+    StringBuilder sys = new StringBuilder(resource("assist.md")).append("\n\n# Dự án ").append(project).append("\n\n- Repo: ")
+        .append(projects.get(project).config().repos().stream().map(r -> r.name() + "@" + r.baseBranch()).sorted().toList())
+        .append("\n- Thư mục tham khảo (chỉ đọc): ").append(new java.util.TreeSet<>(projects.references(project).keySet())).append('\n');
+    Parts sp = new Parts();
+    sp.cut("system:assist", sys);
+    Map<String, Integer> parts = new LinkedHashMap<>(sp.sizes);
+    parts.putAll(p.sizes);
+    p.sent.putAll(sp.sent);
+    var secrets = projects.get(project).config().secrets();
+    return new Context(masker.mask(sys.toString(), secrets).text(), masker.mask(sb.toString(), secrets).text(), files, parts, p.sent,
+        "sa.assist");
+  }
+
   /** notes: what DevMap did before the session (pull, full scan, PMO's own edits). */
   Context build(String project, String id, Role role, Mode mode, String question, List<String> notes, int sessionNo) {
     Task t = tasks.detail(project, id).task();

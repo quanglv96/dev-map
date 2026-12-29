@@ -5,7 +5,8 @@ import com.devmap.agent.ChatMessage;
 import com.devmap.jira.JiraPushService;
 import com.devmap.orchestration.Orchestrator;
 import com.devmap.ticket.DevState;
-import com.devmap.ticket.RiskLevel;
+import com.devmap.ticket.Level;
+import com.devmap.ticket.OutputService;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
@@ -78,9 +79,11 @@ public class TaskController {
   private final Orchestrator sync;
   private final JiraPushService jiraPush;
   private final TicketViews views;
+  private final OutputService outputs;
 
   public TaskController(TaskService tasks, TicketGitService dev, AgentService agents, Orchestrator sync, JiraPushService jiraPush,
-      TicketViews views) {
+      TicketViews views, OutputService outputs) {
+    this.outputs = outputs;
     this.views = views;
     this.dev = dev;
     this.tasks = tasks;
@@ -102,11 +105,12 @@ public class TaskController {
   @PostMapping("/projects/{project}/tasks")
   @ResponseStatus(HttpStatus.CREATED)
   public TaskService.Created create(@PathVariable String project, @RequestBody CreateTaskRequest req) {
+    Level level = req.risk() == null || req.risk().isBlank() ? null : Level.parse(req.risk());
     DevState.Options options = new DevState.Options(Boolean.FALSE.equals(req.autoRun()), Boolean.TRUE.equals(req.pmoTest()),
-        Boolean.TRUE.equals(req.apiTest()), req.risk() == null || req.risk().isBlank() ? null : RiskLevel.parse(req.risk()));
+        Boolean.TRUE.equals(req.apiTest()), level == null ? null : level.risk());
     String[] jira = JiraPushService.checkTarget(req.jiraProject(), req.jiraParent());
     TaskService.Created created = tasks.create(project, req.type(), req.code(), req.title(), req.request(),
-        "direct".equals(req.branch()), options);
+        "direct".equals(req.branch()), options, level);
     jiraPush.setTarget(project, created.task().id(), jira, !Boolean.FALSE.equals(req.jiraTask()));
     if (Boolean.TRUE.equals(req.analyze())) {
       agents.analyzeNew(project, created.task().id());
@@ -127,6 +131,19 @@ public class TaskController {
   @PostMapping("/projects/{project}/tasks/{id}/cancel")
   public Task cancel(@PathVariable String project, @PathVariable String id, @RequestBody CancelRequest req) {
     return agents.cancel(project, id, req.reason());
+  }
+
+  /** BR-42: the documents of a ticket without code. */
+  @GetMapping("/projects/{project}/tasks/{id}/outputs")
+  public List<OutputService.Output> outputs(@PathVariable String project, @PathVariable String id) {
+    return outputs.list(project, id);
+  }
+
+  /** version 0 or none = the newest. */
+  @GetMapping("/projects/{project}/tasks/{id}/outputs/{name}")
+  public OutputService.Text output(@PathVariable String project, @PathVariable String id, @PathVariable String name,
+      @RequestParam(defaultValue = "0") int version) {
+    return outputs.read(project, id, name, version);
   }
 
   /** CR-04 group H: pause, resume, restore a cancelled ticket. */
@@ -174,10 +191,10 @@ public class TaskController {
     return agents.reroute(project, id);
   }
 
-  /** FR-102: the PMO changes the risk level at any time. */
+  /** FR-102 / BR-36: the PMO changes the level at any time: LIGHT, STANDARD, DEEP, or ASK, DOC, SCAN for work without code. */
   @PostMapping("/projects/{project}/tasks/{id}/risk")
   public Task risk(@PathVariable String project, @PathVariable String id, @RequestBody RiskRequest req) {
-    return agents.setRisk(project, id, req.level());
+    return agents.setLevel(project, id, req.level());
   }
 
   /** FR-108: the PMO clears a blocking flag ("Thử lại", "Bỏ phụ thuộc", "để Dev thử lại"); the ticket goes on where it stopped. */

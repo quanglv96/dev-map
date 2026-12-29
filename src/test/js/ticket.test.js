@@ -1,7 +1,7 @@
 // BRD phase 3, the ticket page without a browser: BR-15 answers, BR-16 one thing to do, BR-19 / SYNC-50 parts, BR-23 / BR-25 brief.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answers, todo } from "../../main/resources/static/assets/flow.js";
+import { answers, levelOf, steps, todo } from "../../main/resources/static/assets/flow.js";
 import { briefCases, changedSections, objects, requirementDoc } from "../../main/resources/static/assets/docview.js";
 import { createRegions } from "../../main/resources/static/assets/regions.js";
 import { approval } from "../../main/resources/static/assets/views/env.js";
@@ -94,4 +94,13 @@ test("BR-30 BR-34: the approval carries what the card showed and what the PMO ty
   const typed = { "node:?web": " 20 ", "var:api:DB_URL": "x", "jdk:21": "ignored" };
   assert.deepEqual(approval(needs, (k) => typed[k]), { keys: needs.map((n) => n.key), versions: { "web:node": "20" }, values: { "var:api:DB_URL": "x" } });
   assert.equal(answers(view("ready", [], { waitingOn: "env", waitingReason: "Đang cài JDK 21" })).now.params.why, "Đang cài JDK 21");
+});
+
+test("BR-41: a ticket without code shows its own steps and level", () => {
+  const task = (work, status) => ({ status, riskLevel: "STANDARD", checks: work ? { flow: "assist", work } : {} });
+  assert.deepEqual(steps(task("ASK", "analysis")).map((s) => s.step), ["analysis", "done"]);
+  assert.deepEqual(steps(task("DOC", "wait_confirm")).map((s) => `${s.step}:${s.state}`), ["analysis:done", "confirm:now", "done:todo"]);
+  assert.equal(steps(task(null, "analysis")).length, 6);
+  assert.deepEqual([levelOf(task("SCAN", "analysis")), levelOf(task(null, "analysis"))], ["SCAN", "STANDARD"]);
+  assert.equal(answers(view("analysis", [], { level: "DOC", nextSteps: ["wait_confirm"] })).next.key, "next.assist.wait_confirm");
 });

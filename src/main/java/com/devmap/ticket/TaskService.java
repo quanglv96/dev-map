@@ -128,7 +128,9 @@ public class TaskService {
         since = m.group(1);
       }
     }
-    return new Detail(s.task(), repo.docs(s.folder()), actions(from, before), pos < 0 ? null : pos + 1, re, rounds, since,
+    return new Detail(s.task(), repo.docs(s.folder()), s.task().assist() && from == TaskStatus.WAIT_CONFIRM
+        ? List.of(new Action(TaskStatus.DONE.code(), true), new Action(TaskStatus.ANALYSIS.code(), false, true))
+        : actions(from, before), pos < 0 ? null : pos + 1, re, rounds, since,
         s.task().status().isClosed() ? List.of() : s.task().flags().blocking(), questions(s),
         (int) allQuestions(s).stream().filter(Question::unsent).count());
   }
@@ -375,6 +377,12 @@ public class TaskService {
   /** CR-05: the PMO's choices on the create form: direct (code on the base branch) and {@link DevState.Options}. */
   public synchronized Created create(String project, String type, String code, String title, String request, boolean direct,
       DevState.Options options) {
+    return create(project, type, code, title, request, direct, options, null);
+  }
+
+  /** work: ASK, DOC or SCAN picked on the form (BR-41), null for a code ticket. */
+  public synchronized Created create(String project, String type, String code, String title, String request, boolean direct,
+      DevState.Options options, Level work) {
     Project p = project(project);
     ProjectConfig cfg = p.config();
     Path dir = Path.of(p.dataDir());
@@ -397,6 +405,9 @@ public class TaskService {
         cfg.branchPatterns().get(type).replace("{code}", id).replace("{slug}", slug), now);
     if (options.risk() != null) {
       task = task.withRisk(options.risk(), now);
+    }
+    if (work != null && work.assist()) {
+      task = task.withCheck(Task.FLOW, "assist").withCheck(Task.WORK, work.name()).withCheck(LEVEL_BY, "pmo");
     }
     if (options.pmoTest()) { // the PMO tests by hand: no smoke/integration step, so no env_unavailable block for it (AC-58)
       task = task.withFlags(task.flags().withSkippedSteps(List.of(PMO_TESTS)), now);
@@ -458,6 +469,10 @@ public class TaskService {
     TaskStatus from = s.task().status();
     TaskStatus to = TaskStatus.parse(toCode);
     refuseOutsideTable(s, from, to, actor);
+    if (s.task().assist() && to.next(true).size() > 0 && from != TaskStatus.PAUSED && from != TaskStatus.CANCELLED
+        && to != TaskStatus.PAUSED && to != TaskStatus.CANCELLED && from != TaskStatus.DONE) {
+      return assistMove(project, s, from, to, actor);
+    }
     if (to == TaskStatus.PAUSED || to == TaskStatus.CANCELLED || from == TaskStatus.PAUSED || from == TaskStatus.CANCELLED) {
       throw new IllegalArgumentException("Dùng Tạm dừng / Tiếp tục / Huỷ / Khôi phục cho " + from.code() + " → " + to.code());
     }
@@ -517,6 +532,17 @@ public class TaskService {
     }
     if (from == TaskStatus.IMPLEMENT && to == TaskStatus.VERIFY) {
       requireGatePassed(project, s);
+      RiskLevel.Floor f = floor(project, s);
+      if (raises(task, f)) { // BR-38
+        task = raised(task, f);
+        if (actor != Actor.PMO) {
+          return move(project, s, task.withCheck(Task.LEVEL_RAISED, s.task().riskLevel().name())
+              .withStatus(TaskStatus.WAIT_APPROVAL, now()).withFlags(task.flags().withMidChange(true), now()), Actor.DEVMAP,
+              "BR-38 nâng mức theo diff", levelText(s.task().riskLevel()) + " → " + levelText(f.level()) + ": " + f.reason());
+        }
+        history(s, Actor.DEVMAP, null, "BR-38 nâng mức theo diff", levelText(s.task().riskLevel()) + " → " + levelText(f.level()) + ": "
+            + f.reason() + "; không dừng vì PMO tự đưa ticket đi tiếp");
+      }
     }
     if (to == TaskStatus.DONE) {
       requirePushed(project, s);
@@ -539,9 +565,123 @@ public class TaskService {
     return move(project, s, updated, actor, rule, null);
   }
 
+  /** BR-38: the diff asks for more than the ticket has, and the PMO was not told about that level yet. */
+  private static boolean raises(Task t, RiskLevel.Floor f) {
+    String told = t.checks().get(Task.LEVEL_TOLD);
+    return f.level().ordinal() > t.riskLevel().ordinal() && (told == null || f.level().ordinal() > RiskLevel.parse(told).ordinal());
+  }
+
+  private static Task raised(Task t, RiskLevel.Floor f) {
+    return t.withRisk(f.level(), now()).withCheck(Task.LEVEL_TOLD, f.level().name())
+        .withCheck(Task.LEVEL_REASON, "devmap nâng theo diff: " + f.reason());
+  }
+
+  private static String levelText(RiskLevel r) {
+    return Level.valueOf(r.name()).label();
+  }
+
+  /** BR-41: a question ends by itself once answered; a document or a scan ends when the PMO approved it. */
+  private Task assistMove(String project, Stored s, TaskStatus from, TaskStatus to, Actor actor) {
+    boolean ask = Level.of(s.task()) == Level.ASK;
+    if (from == TaskStatus.WAIT_CONFIRM && to == TaskStatus.DONE && actor != Actor.PMO) {
+      throw new PmoOnlyException("Chỉ PMO được duyệt tài liệu");
+    }
+    if (from == TaskStatus.WAIT_CONFIRM && to == TaskStatus.ANALYSIS) {
+      throw new IllegalArgumentException("Không đồng ý cần góp ý: dùng nút trên thẻ quyết định (FR-124)");
+    }
+    if (from == TaskStatus.ANALYSIS && ask != (to == TaskStatus.DONE)) {
+      throw new IllegalArgumentException(ask ? "Câu hỏi xong khi đã trả lời, không cần PMO duyệt"
+          : "Tài liệu phải được PMO duyệt trước khi xong");
+    }
+    return move(project, s, s.task().withStatus(to, now()), actor, from == TaskStatus.ANALYSIS && ask ? "BR-41 đã trả lời"
+        : "BR-41 luồng không code", null);
+  }
+
+  /**
+   * BR-36 / BR-41: the level of a ticket, between the kinds that need no code and the code levels too. SA proposes it with a reason while
+   * nothing is coded; the PMO's choice wins from then on. A ticket that already has code stays a code ticket.
+   */
+  public synchronized Task setLevel(String project, String id, String code, String reason, Actor actor) {
+    Stored s = stored(project, id);
+    Task t = s.task();
+    Level to = Level.parse(code);
+    if (t.status().isClosed()) {
+      throw new IllegalArgumentException("Ticket đã " + t.status().code());
+    }
+    String why = reason == null || reason.isBlank() ? null : masker.mask(reason.strip(), project(project).config().secrets()).text();
+    if (actor != Actor.PMO && pmoSetLevel(s)) {
+      history(s, actor, null, "BR-36", "Giữ mức " + Level.of(t).label() + " PMO đã chọn; " + actor + " đề xuất " + to.label()
+          + (why == null ? "" : ": " + why));
+      return t;
+    }
+    if (to == Level.of(t)) {
+      return remember(s, actor, why);
+    }
+    if (!to.assist() && !t.assist()) {
+      setRisk(project, id, to.name(), reason, actor);
+      return remember(stored(project, id), actor, why);
+    }
+    TaskStatus at = t.status() == TaskStatus.PAUSED && t.previousStatus() != null ? t.previousStatus() : t.status();
+    if (to.assist() && !t.assist() && (implementedBefore(s) || at != TaskStatus.NEW && at != TaskStatus.ANALYSIS
+        && at != TaskStatus.WAIT_APPROVAL)) {
+      throw new IllegalArgumentException("Ticket đã vào bước code, không đổi sang " + to.label() + " được: tạo ticket mới");
+    }
+    Task updated = t.withCheck(Task.FLOW, to.assist() ? "assist" : null).withCheck(Task.WORK, to.assist() ? to.name() : null)
+        .withCheck(Task.LEVEL_REASON, why).withCheck(LEVEL_BY, actor == Actor.PMO ? "pmo" : null);
+    updated = to.assist() ? updated : updated.withRisk(to.risk(), now());
+    String text = "Đổi mức " + Level.of(t).label() + " → " + to.label() + (why == null ? "" : ": " + why);
+    history(s, actor, null, "BR-36", text);
+    if (at == TaskStatus.WAIT_APPROVAL || at == TaskStatus.WAIT_CONFIRM) {
+      updated = t.status() == TaskStatus.PAUSED ? updated.withPrevious(TaskStatus.ANALYSIS)
+          : updated.withStatus(TaskStatus.ANALYSIS, now());
+    }
+    if (updated.status() != t.status()) {
+      return move(project, s, updated, actor, "BR-36 đổi mức", null);
+    }
+    repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
+    changed(project, id);
+    return updated;
+  }
+
+  /** Checks key: the PMO chose the level by hand, an agent does not change it any more. */
+  private static final String LEVEL_BY = "level_by";
+
+  private boolean pmoSetLevel(Stored s) {
+    return s.task().checks().containsKey(LEVEL_BY) || repo.readDevState(s.folder()).options().risk() != null;
+  }
+
+  private Task remember(Stored s, Actor actor, String why) {
+    Task updated = s.task().withCheck(Task.LEVEL_REASON, why != null ? why : actor == Actor.PMO ? null
+        : s.task().checks().get(Task.LEVEL_REASON));
+    updated = actor == Actor.PMO ? updated.withCheck(LEVEL_BY, "pmo") : updated;
+    if (!updated.equals(s.task())) {
+      repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
+      changed(repo.readSpec(s.folder()).project(), s.task().id());
+    }
+    return updated;
+  }
+
+  /** BR-42: output/ has a new version: the ticket counts it like a new version of a document. */
+  synchronized void outputWritten(String project, String id, String name, int version, Actor actor) {
+    Stored s = stored(project, id);
+    repo.writeTask(s.folder(), s.task().withVersion(s.task().version() + 1, now()).withCheck(OUTPUT_NEW, name),
+        repo.readTaskBody(s.folder()));
+    history(s, actor, null, "BR-42", "Ghi output/" + name + " → v" + version);
+    changed(project, id);
+  }
+
+  /** Records a check of DevMap on the ticket, whatever its status; history is the caller's. */
+  public synchronized void check(String project, String id, String key, String value) {
+    Stored s = stored(project, id);
+    repo.writeTask(s.folder(), s.task().withCheck(key, value), repo.readTaskBody(s.folder()));
+  }
+
+  /** Checks key: a document was written since the ticket came to its status: there is something to approve. */
+  public static final String OUTPUT_NEW = "output_new";
+
   /** FR-105 / FR-130 (6): a pair outside the table is refused and logged. */
   private void refuseOutsideTable(Stored s, TaskStatus from, TaskStatus to, Actor actor) {
-    if (!from.next().contains(to)) {
+    if (!from.next(s.task().assist()).contains(to)) {
       history(s, actor, null, "FR-105", "Từ chối chuyển " + from.code() + " → " + to.code() + " (ngoài bảng CR-04 §7)");
       throw new IllegalArgumentException("Không chuyển được từ " + from.code() + " sang " + to.code() + " (ngoài bảng CR-04 §7)");
     }
@@ -551,7 +691,8 @@ public class TaskService {
   private Task move(String project, Stored s, Task updated, Actor actor, String rule, String why) {
     TaskStatus from = s.task().status();
     TaskStatus to = updated.status();
-    updated = settle(s, updated);
+    updated = settle(s, updated).withCheck(OUTPUT_NEW, null);
+    updated = to == TaskStatus.WAIT_APPROVAL ? updated : updated.withCheck(Task.LEVEL_RAISED, null);
     repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
     updateQueue(dir(project), s.task().id(), to);
     history(s, actor, null, rule, "Chuyển trạng thái " + from.code() + " → " + to.code() + " · " + rule + (why == null ? "" : " · " + why));
@@ -619,20 +760,18 @@ public class TaskService {
 
   // ---------------------------------------------------------------- risk level (FR-102 → FR-104)
 
-  /** FR-103: the hard-rule floor of a ticket from its repos, analysis.md, plan.md and the files changed so far. */
+  /** FR-103 / BR-38: the hard-rule floor of a ticket from its repos and its code so far, committed or not. */
   public RiskLevel.Floor floor(String project, String id) {
     return floor(project, stored(project, id));
   }
 
   RiskLevel.Floor floor(String project, Stored s) {
     StringBuilder text = new StringBuilder();
-    repo.readDoc(s.folder(), requirement(s)).ifPresent(t -> text.append(t).append('\n'));
-    repo.readDoc(s.folder(), "plan.md").ifPresent(t -> text.append(t).append('\n'));
     for (DevState.RepoWork w : devState(project, s).repos()) {
       Path wt = Path.of(w.worktree());
       if (w.baseCommit() != null && Files.exists(wt)) {
         try {
-          git.changedFiles(wt, w.baseCommit(), git.tip(wt, w.branch())).forEach(f -> text.append(f).append('\n'));
+          text.append(git.diffText(wt, w.baseCommit(), w.branch())).append('\n');
         } catch (RuntimeException e) {
           // a repo that cannot be read now is checked again on the next move
         }
@@ -668,7 +807,7 @@ public class TaskService {
       throw new IllegalArgumentException("Ticket đã " + t.status().code());
     }
     RiskLevel want = RiskLevel.parse(level == null ? "" : level);
-    if (actor != Actor.PMO && repo.readDevState(s.folder()).options().risk() != null) {
+    if (actor != Actor.PMO && pmoSetLevel(s)) {
       history(s, actor, null, "CR-05", "Giữ mức rủi ro " + t.riskLevel() + " PMO đặt khi tạo ticket; " + actor + " đề xuất " + want);
       return t;
     }
@@ -740,6 +879,11 @@ public class TaskService {
     return reject(project, id, text, TaskStatus.IMPLEMENT, actor);
   }
 
+  /** BR-40: the PMO's remark on a result, with where it goes already known. */
+  public synchronized Task rejectTo(String project, String id, String feedback, TaskStatus route, Actor actor) {
+    return reject(project, id, feedback, route, actor);
+  }
+
   /** to: where a result the PMO refused goes, null = DevMap guesses from the words. */
   private Task reject(String project, String id, String feedback, TaskStatus route, Actor actor) {
     requirePmo(actor, "không chốt / không đồng ý");
@@ -752,18 +896,20 @@ public class TaskService {
       throw new IllegalArgumentException("Ghi góp ý (ít nhất một câu) để SA và Dev biết phải sửa gì");
     }
     String text = masker.mask(feedback.strip(), project(project).config().secrets()).text();
-    TaskStatus to = from == TaskStatus.WAIT_APPROVAL ? TaskStatus.ANALYSIS : route != null ? route : route(text);
+    boolean assist = s.task().assist(); // BR-41: no code to send back
+    TaskStatus to = from == TaskStatus.WAIT_APPROVAL || assist ? TaskStatus.ANALYSIS : route != null ? route : route(text);
     closeQuestions(project, id, "của vòng trước, PMO đã góp ý", Actor.DEVMAP); // BR-11
     Task updated = s.task().withStatus(to, now())
-        .withFeedback(new Task.Feedback(now(), from, to, text, from == TaskStatus.WAIT_CONFIRM));
-    if (from == TaskStatus.WAIT_CONFIRM) {
+        .withFeedback(new Task.Feedback(now(), from, to, text, from == TaskStatus.WAIT_CONFIRM && !assist));
+    if (from == TaskStatus.WAIT_CONFIRM && !assist) {
       // FR-114, also after "Đổi"
       updated = updated.withCheck("lesson_needed", (route != null ? "" : "PMO không đồng ý: ") + clip(text, 200));
     }
-    if (from == TaskStatus.WAIT_CONFIRM && to == TaskStatus.ANALYSIS) {
+    if (from == TaskStatus.WAIT_CONFIRM && to == TaskStatus.ANALYSIS && !assist) {
       updated = updated.withFlags(updated.flags().withMidChange(true), now());
     }
-    return move(project, s, updated, actor, from == TaskStatus.WAIT_APPROVAL ? "PMO không chốt (nhóm B)"
+    return move(project, s, updated, actor, assist ? "PMO không đồng ý tài liệu"
+        : from == TaskStatus.WAIT_APPROVAL ? "PMO không chốt (nhóm B)"
         : route != null ? "PMO báo code rườm rà" : "PMO không đồng ý, phân loại: " + routeLabel(to), "góp ý: " + text);
   }
 
@@ -1420,6 +1566,9 @@ public class TaskService {
     TaskStatus to = TaskStatus.parse(toCode);
     if (from == to) {
       throw new IllegalArgumentException("Ticket đã ở " + to.code());
+    }
+    if (s.task().assist() && to.next(true).isEmpty()) {
+      throw new IllegalArgumentException("Ticket " + Level.of(s.task()).label() + " không có bước " + to.code());
     }
     int asked = questions(s).size();
     if (asked > 0 && !to.isClosed()) {

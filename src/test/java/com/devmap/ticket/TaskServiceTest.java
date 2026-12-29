@@ -477,9 +477,12 @@ class TaskServiceTest {
     String id = tasks.create("shop", "MAINT", "L-53", "thêm cột", "x").task().id();
     tasks.transition("shop", id, "analysis", Actor.SA);
     tasks.writeDoc("shop", id, "plan.md", "- thêm file db/migration/V7__refund_note.sql", Actor.SA);
-    Task t = tasks.setRisk("shop", id, "LIGHT", "chỉ thêm một cột", Actor.SA);
-    assertThat(t.riskLevel()).isEqualTo(RiskLevel.STANDARD);
-    assertThat(Files.readString(folder(id).resolve("history.md"))).contains("không hạ xuống LIGHT", "migration");
+    // BR-38: words in a document no longer raise the level, the diff does once Dev wrote it (LevelFlowTest)
+    assertThat(tasks.setRisk("shop", id, "LIGHT", "chỉ thêm một cột", Actor.SA).riskLevel()).isEqualTo(RiskLevel.LIGHT);
+    tasks.setRepos("shop", id, List.of("order-service", "payment-service"), Actor.SA);
+    Task t = tasks.setRisk("shop", id, "STANDARD", null, Actor.SA);
+    assertThat(tasks.setRisk("shop", id, "LIGHT", null, Actor.SA).riskLevel()).isEqualTo(t.riskLevel()).isEqualTo(RiskLevel.STANDARD);
+    assertThat(Files.readString(folder(id).resolve("history.md"))).contains("không hạ xuống LIGHT", "2 service");
     assertThat(tasks.transition("shop", id, "wait_approval", Actor.SA).status()).isEqualTo(TaskStatus.WAIT_APPROVAL);
     assertThat(tasks.setRisk("shop", id, "LIGHT", null, Actor.PMO).riskLevel()).isEqualTo(RiskLevel.LIGHT); // PMO may
 
@@ -519,14 +522,24 @@ class TaskServiceTest {
     assertThat(tasks.options("shop", tasks.create("shop", "FEAT", "O-2", "a", "x").task().id())).isEqualTo(DevState.Options.NONE);
   }
 
-  /** FR-103 table: sensitive module → DEEP, contract/DB or two services → STANDARD, else LIGHT. */
+  private static RiskLevel level(String file, String line, String... sensitive) {
+    return RiskLevel.floor(List.of("order-service"), "diff --git a/" + file + " b/" + file + "\n--- a/" + file + "\n+++ b/" + file
+        + "\n@@ -1 +1 @@\n" + line + "\n", List.of(sensitive)).level();
+  }
+
+  /** FR-103 / BR-38: from the real diff: schema, permissions, sensitive module → DEEP; API, two services, many files → STANDARD. */
   @Test
   void riskFloor() {
-    assertThat(RiskLevel.floor(List.of("payment-service"), "x", List.of("payment")).level()).isEqualTo(RiskLevel.DEEP);
-    assertThat(RiskLevel.floor(List.of("order-service"), "gọi auth để kiểm quyền", List.of("auth")).level()).isEqualTo(RiskLevel.DEEP);
-    assertThat(RiskLevel.floor(List.of("order-service"), "authorization header", List.of("auth")).level()).isEqualTo(RiskLevel.LIGHT);
-    assertThat(RiskLevel.floor(List.of("order-service"), "sửa openapi.yaml", List.of()).level()).isEqualTo(RiskLevel.STANDARD);
-    assertThat(RiskLevel.floor(List.of("order-service"), "ALTER TABLE orders", List.of()).level()).isEqualTo(RiskLevel.STANDARD);
+    assertThat(RiskLevel.floor(List.of("payment-service"), "", List.of("payment")).level()).isEqualTo(RiskLevel.DEEP);
+    assertThat(level("src/main/java/auth/Login.java", "+x", "auth")).isEqualTo(RiskLevel.DEEP);
+    assertThat(level("src/main/java/Authorization.java", "+x", "auth")).isEqualTo(RiskLevel.LIGHT);
+    assertThat(level("api/openapi.yaml", "+x")).isEqualTo(RiskLevel.STANDARD);
+    assertThat(level("src/main/java/A.java", "+  @GetMapping(\"/x\")")).isEqualTo(RiskLevel.STANDARD);
+    assertThat(level("src/main/java/A.java", "-  @PreAuthorize(\"hasRole('ADMIN')\")")).isEqualTo(RiskLevel.DEEP);
+    assertThat(level("db/migration/V7__note.sql", "+x")).isEqualTo(RiskLevel.DEEP);
+    assertThat(level("src/main/java/A.java", "+ \"ALTER TABLE orders\"")).isEqualTo(RiskLevel.DEEP);
+    assertThat(level("src/main/java/A.java", "   @Entity")).isEqualTo(RiskLevel.LIGHT); // a line around the change
+    assertThat(level("src/test/java/ATest.java", "+ @Entity")).isEqualTo(RiskLevel.LIGHT);
     assertThat(RiskLevel.floor(List.of("a", "b"), "", List.of()).level()).isEqualTo(RiskLevel.STANDARD);
     assertThat(RiskLevel.floor(List.of("a"), "đổi chữ trong log", List.of()).level()).isEqualTo(RiskLevel.LIGHT);
     assertThat(RiskLevel.DEEP.max(RiskLevel.LIGHT)).isEqualTo(RiskLevel.DEEP);

@@ -659,12 +659,8 @@ class AgentServiceTest {
         assertThat(tool(c, "set_status", Map.of("to", "verify"))).contains("verify");
         return "ok";
       });
-      fake.scripts.add(c -> { // SA verification, started by DevMap
-        tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", verifyDoc(c, "Maint" + n + ".java theo plan.")));
-        assertThat(tool(c, "set_status", Map.of("to", "wait_confirm"))).contains("wait_confirm");
-        return "ok";
-      });
     }
+    // no SA session in between: DevMap verifies a small change itself (BRD §9.1)
     agents.runQueue("shop", true); // the test runner is synchronous: the whole line has run when this returns
 
     assertThat(started).containsExactly(ids.get(1), ids.get(0));
@@ -683,7 +679,7 @@ class AgentServiceTest {
 
     String log = Files.readString(tmp.resolve("data/shop/logs/audit.jsonl"));
     assertThat(log).contains("Dev triển khai hàng đợi", "\"actor\":\"DEV\"", "Công cụ write_file", "\"service\":\"order-service\"",
-        "scope + chặn file bí mật", "cổng duyệt PMO", "\"actor\":\"SA\"").doesNotContain("class Maint");
+        "scope + chặn file bí mật", "cổng duyệt PMO").doesNotContain("class Maint");
   }
 
   /**

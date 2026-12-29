@@ -15,6 +15,8 @@ import com.devmap.proposal.ProposalService;
 import com.devmap.sync.SyncService;
 import com.devmap.sync.SyncService.SyncChanged;
 import com.devmap.ticket.Question;
+import com.devmap.ticket.Level;
+import com.devmap.ticket.OutputService;
 import com.devmap.ticket.RiskLevel;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskChanged;
@@ -73,6 +75,12 @@ public class TicketViews {
   private volatile ScheduledExecutorService worker;
   private JiraPushService jira;
   private EnvService environment;
+  private OutputService outputs;
+
+  @Autowired(required = false)
+  public void outputs(OutputService service) {
+    this.outputs = service;
+  }
 
   @Autowired(required = false)
   public void environment(EnvService env) {
@@ -175,7 +183,7 @@ public class TicketViews {
     items.stream().filter(i -> !List.of("jira", "approve", "scope", "confirm", "question", "start", "start_dev").contains(i.kind()))
         .forEach(i -> blockers.add(new Blocker(i.title() + (i.detail() == null ? "" : ": " + i.detail()), fix(i.kind()))));
     Holder holder = holder(project);
-    return new TicketView(id, t.title(), t.type(), 0, t.updated(), st.code(), t.riskLevel(), doing == null ? null
+    return new TicketView(id, t.title(), t.type(), 0, t.updated(), st.code(), Level.of(t), doing == null ? null
         : new Activity(doing.role(), doing.text(), doing.since()), on, why, run == null || !on.equals("quota") && !on.equals("ai") ? null
             : run.at(), List.copyOf(items), holder != null ? List.of() : actions(project, t, items, working), List.copyOf(blockers),
         gate(project, t), next(t), position, docs(s), holder);
@@ -271,8 +279,12 @@ public class TicketViews {
     List<PmoItem> out = new ArrayList<>();
     Task.Flags f = t.flags();
     if (t.status() == TaskStatus.WAIT_APPROVAL) {
-      out.add(item("approve", t.approvalRound() + ":" + t.version(), "Chờ bạn chốt giải pháp", t.approvalRound() == 0 ? "Chốt lần đầu"
+      out.add(item("approve", t.approvalRound() + ":" + t.version(), t.checks().containsKey(Task.LEVEL_RAISED)
+          ? "Mức xử lý đã được nâng, chờ bạn chốt lại" : "Chờ bạn chốt giải pháp", t.checks().containsKey(Task.LEVEL_RAISED)
+          ? t.checks().get(Task.LEVEL_REASON) : t.approvalRound() == 0 ? "Chốt lần đầu"
           : "Chốt lại, lần " + (t.approvalRound() + 1), null, t.updated()));
+    } else if (t.status() == TaskStatus.WAIT_CONFIRM && t.assist()) {
+      out.add(item("confirm", t.version() + ":0", "Chờ bạn đọc và duyệt tài liệu", null, null, t.updated()));
     } else if (t.status() == TaskStatus.WAIT_CONFIRM) {
       out.add(item("confirm", t.version() + ":" + t.pushState().hashCode(), "Chờ bạn duyệt kết quả", t.pushState().isEmpty() ? null
           : String.join(", ", t.pushState().entrySet().stream().map(e -> e.getKey() + (e.getValue().equals("PUSHED") ? " đã push"
@@ -319,7 +331,7 @@ public class TicketViews {
 
   /** FR-32: uncommitted files in a forbidden folder, a DB schema or a dependency file wait for the PMO before the ticket can be pushed. */
   private Optional<PmoItem> scope(String project, Task t) {
-    if (t.status() != TaskStatus.IMPLEMENT && t.status() != TaskStatus.VERIFY && t.status() != TaskStatus.WAIT_CONFIRM) {
+    if (t.assist() || t.status() != TaskStatus.IMPLEMENT && t.status() != TaskStatus.VERIFY && t.status() != TaskStatus.WAIT_CONFIRM) {
       return Optional.empty();
     }
     List<String> files = new ArrayList<>();
@@ -364,7 +376,7 @@ public class TicketViews {
       case NEW -> out.add("analyze");
       case WAIT_APPROVAL -> out.addAll(List.of("approve", "reject"));
       case READY -> out.add("implement");
-      case WAIT_CONFIRM -> out.addAll(List.of("push", "reject", "verbose"));
+      case WAIT_CONFIRM -> out.addAll(t.assist() ? List.of("accept", "reject") : List.of("push", "reject", "verbose"));
       case DONE -> out.addAll(List.of("report_bug", "add_logic"));
       case PAUSED -> out.add("resume");
       case CANCELLED -> out.add("restore");
@@ -392,6 +404,9 @@ public class TicketViews {
 
   /** Only where there is code to judge; a closed ticket keeps the label of a skipped gate, the rest is history. */
   private String gate(String project, Task t) {
+    if (t.assist()) {
+      return "not_run";
+    }
     boolean code = t.status() == TaskStatus.IMPLEMENT || t.status() == TaskStatus.VERIFY || t.status() == TaskStatus.WAIT_CONFIRM;
     if (!code) {
       return t.checks().containsKey(Task.GATE_UNCHECKED) ? "unchecked" : t.status() == TaskStatus.DONE && !t.pushState().isEmpty()
@@ -407,8 +422,14 @@ public class TicketViews {
   private static final List<TaskStatus> WAY = List.of(TaskStatus.NEW, TaskStatus.ANALYSIS, TaskStatus.WAIT_APPROVAL, TaskStatus.READY,
       TaskStatus.IMPLEMENT, TaskStatus.VERIFY, TaskStatus.WAIT_CONFIRM, TaskStatus.DONE);
 
+  private static final List<TaskStatus> ASSIST_WAY = List.of(TaskStatus.NEW, TaskStatus.ANALYSIS, TaskStatus.WAIT_CONFIRM, TaskStatus.DONE);
+
   private static List<String> next(Task t) {
     TaskStatus at = t.status() == TaskStatus.PAUSED && t.previousStatus() != null ? t.previousStatus() : t.status();
+    if (t.assist()) {
+      return ASSIST_WAY.stream().skip(ASSIST_WAY.indexOf(at) + 1L)
+          .filter(x -> x != TaskStatus.WAIT_CONFIRM || Level.of(t) != Level.ASK).map(TaskStatus::code).toList();
+    }
     int i = WAY.indexOf(at);
     return i < 0 ? List.of() : WAY.subList(i + 1, WAY.size()).stream()
         .filter(x -> x != TaskStatus.WAIT_APPROVAL || t.riskLevel() != RiskLevel.LIGHT || t.approvalRound() > 0).map(TaskStatus::code)
@@ -422,6 +443,9 @@ public class TicketViews {
       if (n > 0) {
         out.put(doc, n);
       }
+    }
+    if (outputs != null && s.task().assist()) {
+      outputs.list(s).forEach(o -> out.put("output/" + o.name(), o.versions()));
     }
     return out;
   }

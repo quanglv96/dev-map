@@ -1,6 +1,6 @@
 package com.devmap.view;
 
-import com.devmap.ticket.RiskLevel;
+import com.devmap.ticket.Level;
 import java.util.List;
 import java.util.Map;
 
@@ -19,7 +19,7 @@ import java.util.Map;
  * @param docs document → version, so a decision can say which text the PMO read
  * @param readOnly set when another machine holds the project: this one only shows
  */
-public record TicketView(String ticketId, String title, String type, long revision, String updatedAt, String status, RiskLevel level,
+public record TicketView(String ticketId, String title, String type, long revision, String updatedAt, String status, Level level,
     Activity activity, String waitingOn, String waitingReason, String waitingUntil, List<PmoItem> pmoItems, List<String> allowedActions,
     List<Blocker> blockers, String gateResult, List<String> nextSteps, Integer queuePosition, Map<String, Integer> docs, Holder readOnly) {
 

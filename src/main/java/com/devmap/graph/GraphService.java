@@ -237,6 +237,11 @@ public class GraphService {
     return cached(project).graph();
   }
 
+  /** repo → its index; a repo never indexed is missing. */
+  public Map<String, RepoIndex> indexes(String project) {
+    return cached(project).indexes();
+  }
+
   /** FR-223 / FR-224: shared code of one repo, most called first; empty when the repo has no index. */
   public List<Utilities.Utility> utilities(String project, String repo) {
     return cached(project).shared().getOrDefault(repo, List.of());

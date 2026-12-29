@@ -32,7 +32,10 @@ import org.springframework.stereotype.Service;
 @Service
 public class RoomService {
 
-  /** started: agent messages begun now. ask: "role" (Gửi SA / Gửi Dev) or "case" (B1–B4) when the router is not sure. */
+  /**
+   * started: agent messages begun now. ask: "intent" (only a question / a small remark / a change of scope, BR-40) or "case" (B1–B4)
+   * when the router is not sure.
+   */
   public record Sent(List<ChatMessage> started, String ask, List<String> options, String guess, List<String> evidence) {
   }
 
@@ -59,7 +62,9 @@ public class RoomService {
     this.dev = dev;
   }
 
-  /** to: "sa" / "dev" when the PMO pressed a button or named the role; bugCase: B1–B4 chosen after the room asked. */
+  public static final List<String> INTENTS = List.of("question", "tweak", "scope");
+
+  /** to: one of INTENTS after the room asked, "sa" / "dev" when the PMO named the role; bugCase: B1–B4 chosen after the room asked. */
   public Sent send(String project, String id, String text, String to, String bugCase) {
     if (text == null || text.isBlank()) {
       throw new IllegalArgumentException("Chưa nhập nội dung");
@@ -69,10 +74,18 @@ public class RoomService {
     if (bugCase != null && !bugCase.isBlank()) {
       return bug(project, id, t, text, bugCase.toUpperCase(Locale.ROOT), true);
     }
+    if (t.assist()) { // BR-41: one role, no code to change; a remark writes the next version of the document
+      agents.pmoMessage(project, id, text);
+      return started(t.status().isClosed() || RoomRouter.question(text, cfg) ? agents.reply(project, id, "sa", text)
+          : agents.answer(project, id, "sa", text, false, false));
+    }
+    if (to != null && INTENTS.contains(to)) {
+      return intent(project, id, t, text, to, cfg);
+    }
     RoomRouter.Route route = to == null || to.isBlank() ? router.route(text, t.status(), cfg)
         : routeTo(to.toUpperCase(Locale.ROOT), text, t.status(), cfg);
     if (route.ask()) {
-      return new Sent(List.of(), "role", List.of("sa", "dev"), null, List.of());
+      return new Sent(List.of(), "intent", INTENTS, null, List.of());
     }
     Assignment bug = route.to().stream().filter(a -> a.kind() == RoomRouter.Kind.BUG).findFirst().orElse(null);
     if (bug != null && route.to().size() == 1) {
@@ -86,16 +99,56 @@ public class RoomService {
     agents.pmoMessage(project, id, text);
     List<ChatMessage> started = new ArrayList<>();
     for (Assignment a : route.to()) {
+      if (route.question()) {
+        started.add(agents.reply(project, id, a.role(), a.text()));
+        continue;
+      }
+      if (a.kind() == RoomRouter.Kind.TWEAK) {
+        started.add(agents.tweak(project, id, a.text()));
+        continue;
+      }
       if (a.role().equals("SA") && a.kind() != RoomRouter.Kind.ASK) {
-        Proposal p = proposals.create(project, id, new ProposalService.Input("PMO", a.kind() == RoomRouter.Kind.BUG ? "BUG_FOUND"
-            : "SOLUTION_CHANGE", a.text(), null, a.text(), "TECHNICAL_ONLY", List.of(), null));
-        sync.enqueue(project, id, a.kind() == RoomRouter.Kind.BUG ? Kind.PMO_BUG : Kind.PMO_CHANGE,
-            Map.of("proposal", p.id(), "source", "PMO"), p.origin(), 1);
+        change(project, id, a.text(), a.kind() == RoomRouter.Kind.BUG);
       } else {
         started.add(agents.answer(project, id, a.role(), a.text(), false, false));
       }
     }
     return new Sent(started, null, List.of(), null, List.of());
+  }
+
+  private static Sent started(ChatMessage m) {
+    return new Sent(List.of(m), null, List.of(), null, List.of());
+  }
+
+  private void change(String project, String id, String text, boolean bug) {
+    Proposal p = proposals.create(project, id, new ProposalService.Input("PMO", bug ? "BUG_FOUND" : "SOLUTION_CHANGE", text, null, text,
+        "TECHNICAL_ONLY", List.of(), null));
+    sync.enqueue(project, id, bug ? Kind.PMO_BUG : Kind.PMO_CHANGE, Map.of("proposal", p.id(), "source", "PMO"), p.origin(), 1);
+  }
+
+  /** BR-40: the PMO said what the message is: a question changes nothing, a small remark is Dev's, a new scope goes through gate 1. */
+  private Sent intent(String project, String id, Task t, String text, String what, RoomConfig cfg) {
+    boolean implementing = t.status() == TaskStatus.IMPLEMENT || t.status() == TaskStatus.VERIFY;
+    boolean planning = !implementing && t.status() != TaskStatus.READY && t.status() != TaskStatus.WAIT_CONFIRM;
+    if (!what.equals("question")) {
+      proposals.pmoReplied(project, id, text);
+    }
+    agents.pmoMessage(project, id, text);
+    if (what.equals("question")) {
+      return started(agents.reply(project, id, RoomRouter.answers(text, cfg), text));
+    }
+    if (what.equals("tweak") && !planning) {
+      return started(agents.tweak(project, id, text));
+    }
+    if (planning) {
+      return started(agents.answer(project, id, "sa", text, false, false));
+    }
+    if (t.status() == TaskStatus.WAIT_CONFIRM) {
+      agents.changeScope(project, id, text);
+    } else {
+      sync.midChange(project, id, "PMO", "A2", "PMO đổi phạm vi hoặc AC: " + text, false, Map.of());
+    }
+    return new Sent(List.of(), null, List.of(), null, List.of());
   }
 
   private RoomRouter.Route routeTo(String role, String text, TaskStatus status, RoomConfig cfg) {

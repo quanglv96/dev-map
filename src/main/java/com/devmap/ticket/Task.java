@@ -295,6 +295,25 @@ public record Task(
 
   /** SYNC-35: checks key: why the PMO skipped the gate; kept past DONE and a reopen, gone once a real gate passes. */
   public static final String GATE_UNCHECKED = "gate_unchecked";
+  /**
+   * BR-41: checks key: "assist" for work that needs no code, absent = "code". In checks, not a field of its own: a DevMap from before it
+   * refuses a task.md with a field it does not know.
+   */
+  public static final String FLOW = "flow";
+  /** Checks key: which assist work it is ({@link Level} ASK, DOC or SCAN). */
+  public static final String WORK = "work";
+  /** BR-36: checks key: one sentence why the ticket has its level, from SA or from the diff. */
+  public static final String LEVEL_REASON = "level_reason";
+  /** BR-38: checks key: the level the diff asked for, once the PMO was told; the PMO may go below it and is not stopped again. */
+  public static final String LEVEL_TOLD = "level_told";
+  /** BR-38: checks key: set while the raise waits for the PMO's approval. */
+  public static final String LEVEL_RAISED = "level_raised";
+
+  /** BR-41: a question, a document or a scan: no branch, repo, gate or push. */
+  public boolean assist() {
+    return "assist".equals(checks.get(FLOW));
+  }
+
   /** BR-25: checks key: version of brief.md / analysis.md the PMO approved last; the next approval shows only what changed since. */
   public static final String APPROVED_BRIEF = "approved_brief";
 
@@ -302,7 +321,7 @@ public record Task(
   Task reopen(String now) {
     Flags fresh = Flags.NONE.withSyncPaused(flags.syncPaused()).withApprovedPlan(flags.approvedPlan());
     Map<String, String> kept = new LinkedHashMap<>(checks);
-    kept.keySet().retainAll(java.util.Set.of(GATE_UNCHECKED, APPROVED_BRIEF));
+    kept.keySet().retainAll(java.util.Set.of(GATE_UNCHECKED, APPROVED_BRIEF, FLOW, WORK, LEVEL_REASON));
     return new Task(id, type, title, TaskStatus.ANALYSIS, previousStatus, riskLevel, approvalRound, 0, Map.of(), kept,
         repos, branch, version, reopened + 1, created, now, handoff, fresh, null, externalRef);
   }

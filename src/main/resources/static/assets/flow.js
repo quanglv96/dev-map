@@ -85,7 +85,8 @@ export function answers(view) {
   const you = view.readOnly ? { key: "you.readOnly", params: { machine: view.readOnly.machine } }
     : tasks.length ? { key: "you.yes", params: { n: tasks.length } } : { key: "you.no", params: {} };
   const step = view.nextSteps?.[0];
-  return { now, you, next: view.status === "cancelled" || !step ? { key: "next.none", params: {} } : { key: `next.${step}`, params: {} } };
+  const words = view.level && ["ASK", "DOC", "SCAN"].includes(view.level) && ["analysis", "wait_confirm", "done"].includes(step) ? `next.assist.${step}` : `next.${step}`;
+  return { now, you, next: view.status === "cancelled" || !step ? { key: "next.none", params: {} } : { key: words, params: {} } };
 }
 
 /** BR-16: what the PMO has to do, most important first (the server's order); all questions together are one thing to do. */
@@ -106,6 +107,11 @@ export const STEPS = ["analysis", "approval", "implement", "verify", "confirm", 
 const AT = { new: 0, analysis: 0, wait_approval: 1, ready: 2, implement: 2, verify: 3, wait_confirm: 4, done: 6 };
 const ROUND = { analysis: "analysis", implement: "implement", verify: "verify" };
 
+/** BRD §9.1: ASK, DOC, SCAN for work without code, else the risk level of the code ticket. */
+export const LEVELS = ["ASK", "DOC", "SCAN", "LIGHT", "STANDARD", "DEEP"];
+export const isAssist = (task) => task.checks?.flow === "assist";
+export const levelOf = (task) => (isAssist(task) ? task.checks.work ?? "ASK" : task.riskLevel);
+
 /**
  * FR-122 progress bar: [{ step, state: done | now | todo | skipped, rounds }]. Paused and cancelled tickets show where they
  * stopped; a LIGHT ticket never approved skips "Chốt giải pháp"; rounds > 1 → "Triển khai ×2".
@@ -114,9 +120,11 @@ export function steps(task, rounds = {}) {
   const status = task.status === "paused" || task.status === "cancelled" ? task.previousStatus ?? "analysis" : task.status;
   const at = AT[status] ?? 0;
   const light = task.riskLevel === "LIGHT" && !task.approvalRound && status !== "wait_approval";
-  return STEPS.map((step, i) => ({
+  const assist = isAssist(task);
+  const mine = assist ? STEPS.filter((s) => ["analysis", "done"].includes(s) || s === "confirm" && levelOf(task) !== "ASK") : STEPS;
+  return mine.map((step) => [step, STEPS.indexOf(step)]).map(([step, i]) => ({
     step,
-    state: step === "approval" && light ? "skipped" : i < at ? "done" : i === at ? "now" : "todo",
+    state: step === "approval" && light && !assist ? "skipped" : i < at ? "done" : i === at ? "now" : "todo",
     rounds: ROUND[step] ? rounds[ROUND[step]] ?? 0 : 0
   }));
 }

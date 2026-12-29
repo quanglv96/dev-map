@@ -661,6 +661,21 @@ class TelegramFlowTest {
     assertThat(tg.sent()).anyMatch(c -> c.text().contains("may-van-phong"));
   }
 
+  /** BR-41: the PMO approves a document from the phone: one press, closed, nothing pushed. */
+  @Test
+  void br41DocumentIsApprovedFromTelegram() {
+    turnOn();
+    String id = s.tasks.create("shop", "FEAT", "", "Hướng dẫn hoàn tiền", "Viết hướng dẫn hoàn tiền", false,
+        com.devmap.ticket.DevState.Options.NONE, com.devmap.ticket.Level.DOC).task().id();
+    status(id, "analysis");
+    s.tasks.transition("shop", id, "wait_confirm", com.devmap.ticket.TaskService.Actor.DEVMAP);
+    later(Duration.ofSeconds(61));
+    Call card = tg.sent().stream().filter(c -> c.text().contains("Tài liệu đã viết xong")).findFirst().orElseThrow();
+    assertThat(labels(card)).noneMatch(l -> l.contains("push"));
+    press(card, "✅ Duyệt");
+    assertThat(s.tasks.detail("shop", id).task().status()).isEqualTo(com.devmap.ticket.TaskStatus.DONE);
+  }
+
   @Test
   void ac113GroupedDigestAndQuietHours() {
     turnOn();
@@ -679,7 +694,7 @@ class TelegramFlowTest {
     assertThat(asked.get(0).text()).contains("câu 1/3").contains("Câu 1?");
     assertThat(labels(asked.get(0))).contains("Trả lời khác ✏️").noneMatch(l -> l.startsWith("Mở:"));
     Call gate = tg.sent().stream().filter(c -> c.text().contains("Chờ bạn chốt giải pháp")).findFirst().orElseThrow();
-    assertThat(gate.text()).contains("Mức rủi ro");
+    assertThat(gate.text()).contains("Mức: Sửa");
     assertThat(labels(gate)).contains("✅ Chốt").noneMatch(l -> l.startsWith("Mở:"));
     later(Duration.ofSeconds(61));
     List<Call> forTicket = tg.sent().stream().filter(c -> c.text().contains(id)).toList();

@@ -97,12 +97,29 @@ class AgentTools {
       "write_file", "edit_file", "delete_file", "java_definition", "java_references", "java_diagnostics");
   /** INV-2: all a session may use once its ticket is closed: nothing here writes, moves a status or asks the PMO. */
   static final Set<String> READ_ONLY = Set.of("get_spec", "doc_index", "doc_get", "get_ticket_docs", "search_graph",
-      "get_signatures", "get_snippet", "find_similar", "list_reference", "read_reference", "verify_facts", "git_diff",
+      "get_signatures", "get_snippet", "find_similar", "list_reference", "read_reference", "get_project_doc", "verify_facts", "git_diff",
       "java_definition", "java_references", "java_diagnostics");
   /** INV-3: what a session may use while another one holds the ticket; a proposal or a question changes neither code nor documents. */
   private static final Set<String> BESIDE = Stream.concat(READ_ONLY.stream(), Stream.of("write_proposal", "ask_pmo"))
       .collect(Collectors.toUnmodifiableSet());
+  /** BR-41: all a session of a ticket without code may use. */
+  private static final Set<String> ASSIST = Stream.concat(
+      READ_ONLY.stream().filter(n -> !n.equals("verify_facts") && !n.equals("git_diff")),
+      Stream.of("ask_pmo", "write_output", "set_risk", "scan_plan", "scan_module_done", "suggest_change"))
+      .collect(Collectors.toUnmodifiableSet());
   private final SourceIndexer indexer = new SourceIndexer();
+  private com.devmap.ticket.OutputService outputs;
+  private com.devmap.knowledge.KnowledgeService knowledge;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void outputs(com.devmap.ticket.OutputService service) {
+    this.outputs = service;
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void knowledge(com.devmap.knowledge.KnowledgeService service) {
+    this.knowledge = service;
+  }
 
   private final List<Tool> tools = List.of(
       tool("get_spec", "spec.json của ticket: yêu cầu PMO đã làm sạch (không có nguyên văn).", Set.of(Role.SA, Role.DEV)),
@@ -144,10 +161,23 @@ class AgentTools {
           + "đưa sang ready, không qua PMO chốt), implement (kiểm chứng thấy lệch: trả về Dev), wait_confirm (kiểm chứng đạt). "
           + "Dev: verify (xong, gate đạt). Không chốt giải pháp hay push thay PMO được.",
           Set.of(Role.SA, Role.DEV), "to:string:Trạng thái đích"),
-      tool("set_risk", "Đề xuất mức rủi ro khi phân tích (FR-102): LIGHT (sửa nhỏ, 1 service, không đổi API/DB), STANDARD (tính năng "
-          + "thông thường), DEEP (tiền, thanh toán, phân quyền, nhiều service, đổi DB schema/contract API). DevMap không cho hạ dưới "
-          + "luật cứng (DB, migration, OpenAPI/proto, từ 2 service → tối thiểu STANDARD; module nhạy cảm → DEEP).", Set.of(Role.SA),
-          "level:string:LIGHT | STANDARD | DEEP", "reason:string:Lý do ngắn"),
+      tool("write_output", "Ghi một tài liệu kết quả vào output/ của ticket Tài liệu hoặc Quét. Ghi lại cùng tên = bản mới, bản cũ còn.",
+          Set.of(Role.SA), "name:string:Tên file, chữ thường và gạch nối, đuôi .md",
+          "content:string:Toàn văn Markdown, dòng đầu # Tiêu đề"),
+      tool("scan_plan", "Khung để quét dự án (BR-43): cập nhật chỉ mục rồi liệt kê module chưa đọc hoặc đã đổi từ lần quét trước.",
+          Set.of(Role.SA)),
+      tool("scan_module_done", "Ghi một module đã đọc xong. DevMap chỉ tính file phiên này đã mở bằng get_snippet.", Set.of(Role.SA),
+          "repo:string:Repo", "module:string:Thư mục module đúng như trong scan_plan", "summary:string:Module làm gì, 1-3 câu"),
+      tool("suggest_change", "Đề xuất một thay đổi code cho PMO chọn Làm / Để sau / Bỏ (BR-45). Không tự sửa code.", Set.of(Role.SA),
+          "title:string:Tiêu đề ngắn", "problem:string:Vấn đề, lời thường",
+          "evidence:array:Bằng chứng, mỗi phần tử một repo/đường-dẫn/File:dòng",
+          "benefit:string:Lợi ích khi sửa", "risk:string:Rủi ro khi sửa", "size:string:nhỏ | vừa | lớn"),
+      tool("get_project_doc", "Tài liệu dự án PMO đã duyệt (tổng quan, từng tính năng). Không truyền name = danh sách.",
+          Set.of(Role.SA, Role.DEV), "name?:string:Tên file"),
+      tool("set_risk", "Đề xuất mức xử lý khi phân tích, kèm một câu lý do (BR-36). Có sửa code: LIGHT (sửa nhỏ, ít file, không chạm API, "
+          + "DB, quyền), STANDARD (tính năng, đổi logic), DEEP (schema, dữ liệu cũ, bảo mật, tiền). Không sửa code: ASK (chỉ cần câu "
+          + "trả lời), DOC (đầu ra là tài liệu), SCAN (quét dự án). DevMap tự nâng mức theo diff thật khi Dev xong.", Set.of(Role.SA),
+          "level:string:LIGHT | STANDARD | DEEP | ASK | DOC | SCAN", "reason:string:Một câu lý do"),
       tool("run_mutation", "Mức DEEP: chạy mutation testing (lệnh room.mutation_command) trên code vừa sửa; điểm dưới ngưỡng thì DevMap "
           + "trả ticket về Dev.", Set.of(Role.SA)),
       tool("add_lesson", "FR-114: thêm một dòng vào lessons.md của dự án (bug sau deploy, lỗi code PMO không đồng ý): lỗi gì, vì sao "
@@ -234,8 +264,16 @@ class AgentTools {
   List<Tool> list(AgentSession s) {
     boolean closed = closed(s);
     return list(s.role).stream().filter(t -> s.mode != Mode.SIMPLIFY || SIMPLIFY.contains(t.name()))
-        .filter(t -> !closed || READ_ONLY.contains(t.name())).filter(t -> !s.reader || BESIDE.contains(t.name())).toList();
+        .filter(t -> !closed || READ_ONLY.contains(t.name())).filter(t -> !s.reader || BESIDE.contains(t.name()))
+        .filter(t -> fits(s, t.name())).toList();
   }
+
+  /** BR-41: tools of the ticket's flow: no code or status for work without code, no output/ for a code ticket. */
+  private boolean fits(AgentSession s, String tool) {
+    return tasks.detail(s.project, s.taskId).task().assist() ? ASSIST.contains(tool) : !OUTPUT.contains(tool);
+  }
+
+  private static final Set<String> OUTPUT = Set.of("write_output", "scan_plan", "scan_module_done", "suggest_change");
 
   private boolean closed(AgentSession s) {
     return tasks.detail(s.project, s.taskId).task().status().isClosed();
@@ -258,6 +296,14 @@ class AgentTools {
     if (!READ_ONLY.contains(name) && closed(s)) {
       throw new IllegalStateException("Ticket đã đóng: phiên này chỉ đọc, không dùng được " + name
           + ". Nêu phát hiện trong câu trả lời, không hỏi PMO");
+    }
+    if (!fits(s, name)) {
+      throw new IllegalStateException(name + (OUTPUT.contains(name) ? " chỉ dùng cho ticket Tài liệu hoặc Quét"
+          : " không dùng cho ticket không ra code (BR-41)"));
+    }
+    if (s.answerOnly && !BESIDE.contains(name)) {
+      throw new IllegalStateException("PMO chỉ hỏi: phiên này trả lời, không dùng được " + name + " (BR-40). Việc cần làm thì ghi "
+          + "write_proposal");
     }
     if (s.reader && !BESIDE.contains(name)) {
       throw new IllegalStateException("Phiên khác đang làm việc trên ticket: phiên này chỉ đọc, không dùng được " + name
@@ -285,6 +331,18 @@ class AgentTools {
           text(args, "content")));
       case "set_status" -> setStatus(s, text(args, "to"));
       case "set_risk" -> setRisk(s, text(args, "level"), args.path("reason").asText(""));
+      case "write_output" -> {
+        String hint = knowledge == null ? "" : knowledge.check(s.project, text(args, "name"), text(args, "content"));
+        com.devmap.ticket.OutputService.Output o = outputs.write(s.project, s.taskId, text(args, "name"),
+            text(args, "content"), s.role.actor);
+        yield "Đã ghi output/" + o.name() + " (v" + o.versions() + ")" + hint;
+      }
+      case "scan_plan" -> knowledge.scans().plan(s.project);
+      case "scan_module_done" -> knowledge.scans().finish(s.project, s.taskId, text(args, "repo"), text(args, "module"),
+          text(args, "summary"), s.opened);
+      case "suggest_change" -> knowledge.suggest(s.project, s.taskId, text(args, "title"), text(args, "problem"),
+          strings(args.path("evidence")), text(args, "benefit"), text(args, "risk"), text(args, "size"));
+      case "get_project_doc" -> projectDoc(s, args.path("name").asText(""));
       case "set_depends_on" -> dependsOn(s, args.path("tasks"));
       case "run_mutation" -> QualityGate.cancellable(() -> s.ended, () -> mutation(s));
       case "add_lesson" -> "Đã thêm vào lessons.md: " + tasks.addLesson(s.project, s.taskId, text(args, "text"),
@@ -434,6 +492,15 @@ class AgentTools {
     return sb.append(sub.truncated() ? "(đã cắt bớt)\n" : "").toString();
   }
 
+  private String projectDoc(AgentSession s, String name) {
+    if (!name.isBlank()) {
+      return knowledge.doc(s.project, name);
+    }
+    var all = knowledge == null ? List.<com.devmap.knowledge.KnowledgeService.ProjectDoc>of() : knowledge.docs(s.project);
+    return all.isEmpty() ? "Dự án chưa có tài liệu nào" : all.stream().map(d -> "- " + d.name() + ": " + d.title() + " (" + d.at() + ")")
+        .collect(Collectors.joining("\n"));
+  }
+
   private String signatures(AgentSession s, JsonNode args) {
     Graph g = graphs.graph(s.project);
     List<Node> nodes;
@@ -483,6 +550,7 @@ class AgentTools {
     if (text == null) {
       throw new NoSuchElementException(repo + ":" + path + " không tồn tại");
     }
+    s.opened.add(repo + ":" + path); // BR-43: what a scan may call read
     String[] lines = text.split("\n", -1);
     StringBuilder sb = new StringBuilder(repo + ":" + path + " dòng " + from + "-" + Math.min(to, lines.length) + "\n");
     for (int i = Math.max(1, from); i <= Math.min(to, lines.length); i++) {
@@ -790,6 +858,46 @@ class AgentTools {
     return "Mutation " + result + ", đạt ngưỡng " + room.mutationMinScore() + "%";
   }
 
+  /**
+   * "Sửa nhỏ" (BRD §9.1): DevMap checks the code itself instead of an SA session, writes verify.md and returns nothing; what only a reader
+   * can judge (a file no document names, a changed signature somebody calls, a file the PMO must approve) is returned: SA verifies then.
+   */
+  List<String> autoVerify(String project, String id) {
+    Task t = tasks.detail(project, id).task();
+    java.util.function.Function<String, String> read = n -> {
+      try {
+        return tasks.readDoc(project, id, n).content();
+      } catch (NoSuchElementException e) {
+        return "";
+      }
+    };
+    String brief = read.apply(tasks.requirement(project, id));
+    VerifyFacts.Facts facts = verifier.compute(project, id, brief + "\n" + read.apply("plan.md"));
+    List<String> doubts = new ArrayList<>(facts.mustMention());
+    for (String repo : t.repos()) {
+      TicketGitService.ScopeCheck scope = dev.checkScope(project, id, repo);
+      doubts.addAll(scope.needApproval());
+      doubts.addAll(scope.secrets());
+    }
+    if (facts.files().isEmpty()) {
+      doubts.add("không có thay đổi nào");
+    }
+    if (!doubts.isEmpty()) {
+      return doubts;
+    }
+    String proof = tasks.detail(project, id).docs().stream().filter(d -> d.startsWith("evidence/")).max(java.util.Comparator.naturalOrder())
+        .map(d -> "[" + d + "](" + d + ")").orElse("–");
+    StringBuilder rows = new StringBuilder();
+    Brief.cases(brief).forEach(c -> rows.append("| ").append(c.id()).append(" | ").append(c.test()).append(" | ")
+        .append(c.test().contains(":") || !c.test().equals(Brief.WAITING) ? "gate đạt" : "chưa có test riêng").append(" | – | ")
+        .append(proof).append(" |\n"));
+    tasks.writeDoc(project, id, "verify.md", "# Kiểm chứng\n\nDevMap kiểm tự động (mức Sửa nhỏ), không có phiên SA: quality gate đạt trên "
+        + "đúng code này; mọi file đã đổi đều nằm trong kế hoạch; không đổi chữ ký hay API nào đang được gọi.\n\n"
+        + "## AC → test → kết quả {#ac-test}\n\n| AC | test | kết quả | dòng code | bằng chứng |\n|---|---|---|---|---|\n" + rows
+        + "\n## " + OUTSIDE_AC + "\n\nKhông có\n\n## " + CALLERS + "\n\nKhông có\n", Actor.DEVMAP);
+    return List.of();
+  }
+
   static final String MUTATION_MISSING = "mutation testing: chưa cấu hình room.mutation_command";
 
   private String setRisk(AgentSession s, String level, String reason) {
@@ -797,7 +905,17 @@ class AgentTools {
     if (!PLANNING.contains(st)) {
       throw new IllegalArgumentException("Chỉ đề xuất mức rủi ro khi đang phân tích; ticket ở " + st.code() + ", PMO tự đổi nếu cần");
     }
-    Task t = tasks.setRisk(s.project, s.taskId, level, reason, s.role.actor);
+    if (reason.isBlank()) {
+      throw new IllegalArgumentException("Cần một câu lý do cho mức " + level + " (BR-36)");
+    }
+    boolean before = tasks.detail(s.project, s.taskId).task().assist();
+    Task t = tasks.setLevel(s.project, s.taskId, level, reason, s.role.actor);
+    com.devmap.ticket.Level now = com.devmap.ticket.Level.of(t);
+    if (now.assist() || before) {
+      return "Mức xử lý: " + now.label() + ". " + (!now.assist() ? "Kết thúc phiên: DevMap mở phiên phân tích của luồng code."
+          : now == com.devmap.ticket.Level.ASK ? "Trả lời câu hỏi ngay trong câu trả lời cuối rồi kết thúc phiên."
+          : before ? "Ghi kết quả bằng write_output." : "Kết thúc phiên: DevMap mở phiên viết tài liệu.");
+    }
     return "Mức rủi ro: " + t.riskLevel() + (t.riskLevel().name().equalsIgnoreCase(level.strip()) ? ""
         : " (không hạ dưới luật cứng: " + tasks.floor(s.project, s.taskId).reason() + ")");
   }

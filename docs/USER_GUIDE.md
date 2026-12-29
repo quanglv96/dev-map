@@ -50,7 +50,11 @@ Trình duyệt tự mở và đăng nhập sẵn (token đổi mỗi lần chạ
 1. **Tạo ticket** (nút "Ticket mới" hoặc `devmap task new nyxhub --type FEAT --code NYX-231 --request "…"`). Viết tự nhiên; DevMap tự bỏ câu xã giao, che bí mật, tạo `spec.json`. Agent chỉ nhận `spec.json`, không nhận nguyên văn.
    Khung **Tuỳ chọn chạy ticket** (chọn một lần, ticket không dừng hỏi lại):
    - **Branch**: tạo và checkout branch ticket khi triển khai, hoặc code thẳng trên nhánh nền.
-   - **Mức rủi ro**: để SA đề xuất, hoặc đặt sẵn (Nhẹ = bỏ bước chốt giải pháp). Mức PMO đặt không bị agent hay luật cứng đổi.
+   - **Mức xử lý**: để SA đề xuất (kèm một câu lý do), hoặc chọn sẵn; đổi được bằng ô chọn ở đầu ticket. Mức bạn chọn thì agent không đổi được.
+     - *Hỏi*: SA trả lời rồi ticket tự đóng, không cần duyệt; nhắn tiếp vẫn được trả lời.
+     - *Tài liệu*, *Quét dự án*: kết quả ở tab **Kết quả**, bạn duyệt một lần. Không branch, không push.
+     - *Sửa nhỏ*: bỏ bước chốt giải pháp, DevMap tự kiểm code, bạn duyệt một lần. *Sửa thường*, *Sửa rủi ro*: duyệt hai lần.
+     - Dev làm xong mà code thật chạm API, schema hay quyền thì DevMap nâng mức, dừng lại và báo bạn chốt.
    - **Dev tự triển khai ngay khi sẵn sàng** (bật sẵn): chốt xong là Dev chạy, không phải bấm "Dev triển khai".
    - **PMO tự test**: bỏ smoke/integration test; SA viết "Hướng dẫn PMO tự test" trong verify.md.
    - **Bộ test API curl**: Dev viết `api-tests.md`, mỗi AC một lệnh curl; dán vào Postman bằng Import → Raw text, đặt biến `baseUrl`, `token`.
@@ -97,6 +101,13 @@ Tick "Quét toàn bộ dự án cho câu này" khi graph thiếu quan hệ: qué
 | Trang đọc tài liệu (`localhost:7070/<dự án>/docs/<ticket>`, bấm tab "Tài liệu ↗" trong room hoặc link "Xem …" trên thẻ quyết định) | đọc mọi tài liệu của một ticket trên một tab riêng. Nav trái gộp thành 4 mục: **Tổng quan** (Yêu cầu PMO nhập ở đầu, rồi thẻ số liệu và biểu đồ, Tóm tắt, Spec, code theo repo kèm danh sách hàm đã sửa), **Phân tích**, **Kế hoạch & kiểm chứng** (plan + verify), **Nhật ký & thay đổi** (history + changes); các tài liệu khác (test, truy vết, bằng chứng…) nằm riêng bên dưới. Mục đang mở hiện mục lục dưới tên trong nav. Đầu mỗi tài liệu có nút Sửa (analysis, plan, summary) và so sánh version. Tab "Tài liệu ↗" trong room chỉ mở trang này, không còn danh sách trong room. In/PDF in trang đang mở. Tự cập nhật khi ticket đổi hoặc agent trả lời xong (chờ khi đang sửa), giữ nguyên chỗ đang đọc. Hàm đã sửa lấy từ diff bằng mẫu khai báo, chỉ thấy hàm có tiêu đề nằm trong vùng diff |
 
 Ở mỗi tin của agent: "Đầu vào agent" cho thấy đúng những gì agent đã nhận (đã che bí mật); dòng token cho biết số token và chi phí của câu đó; cột phải có tổng theo ticket và dự án.
+
+### Tài liệu và đề xuất
+Tab **Tài liệu và đề xuất** của dự án:
+- **Quét dự án** / **Quét phần còn lại**: tạo ticket Quét. Phần đã quét ghi rõ module nào chưa đọc; lần sau chỉ đọc phần mới hoặc đã đổi.
+- **Viết tài liệu dự án**: một file tổng quan và mỗi tính năng một file. Tài liệu bạn duyệt hiện ở đây.
+- **Đề xuất thay đổi**: **Làm** tạo ticket code kèm brief nháp, **Để sau**, **Bỏ** (đã bỏ thì không bị nêu lại).
+- Muốn đưa tài liệu vào repo: mở ticket, tab **Kết quả**, **Xuất vào repo**. DevMap ghi vào `docs/`, bạn tự commit.
 
 ## 6. Quality gate
 
@@ -228,6 +239,9 @@ Có nhiều trạng thái cùng lúc thì ưu tiên số, rồi đến lỗi, r�
 - **Menu → Thoát DevMap**: còn agent đang chạy thì hỏi xác nhận; thoát sẽ dừng agent và nhả khoá đồng bộ để máy khác mở được ngay.
 
 ## 11. Room và đồng bộ giữa agent
+
+Trong ticket đang mở: **câu hỏi** chỉ được trả lời, không đổi tài liệu hay trạng thái; **góp ý nhỏ** (chữ, màu, căn lề) vào thẳng Dev; **đổi phạm vi hoặc case**
+về SA và bạn chốt lại. Không chắc thì DevMap hỏi bạn bằng ba nút.
 
 Mỗi ticket là một **room** ba thành viên: PMO (bên phải), SA (xanh) và Dev (tím) bên trái. Thanh trên room cho biết trạng thái ticket, agent nào đang chạy (avatar có vòng xanh) và nút **Tạm dừng đồng bộ tự động**.
 
@@ -362,7 +376,7 @@ Trả lời (reply) vào một tin của bot để gửi vào room của task đ
 nội dung, nhiều dự án thì bot hỏi bằng nút; SA tự phân tích như khi tạo trên máy.
 
 **Không làm được từ Telegram**: duyệt kết quả và push code (nút "Duyệt khi tôi quay lại" chỉ ghi nhắc; mở ticket trên máy sẽ thấy thẻ duyệt
-đầu tiên kèm dòng nhắc), huỷ task, đổi mức rủi ro, đổi cấu hình, xoá. Muốn push từ Telegram: bật "Cho phép push từ Telegram", khi đó phải
+đầu tiên kèm dòng nhắc), huỷ task, đổi mức xử lý, đổi cấu hình, xoá. Muốn push từ Telegram: bật "Cho phép push từ Telegram", khi đó phải
 nhập PIN trong form trước khi push.
 
 **Tắt chế độ**: thao tác trên máy, `/back`, nút **Tắt** trên thanh trên, hoặc menu khay. Các tin còn nút trên Telegram được sửa thành

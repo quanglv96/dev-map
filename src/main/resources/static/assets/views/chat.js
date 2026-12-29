@@ -256,10 +256,9 @@ function drawAsk(text, res) {
       showError(current.status, err);
     }
   };
-  if (res.ask === "role") {
-    fill(current.ask, el("div", { class: "room-ask" }, el("span", {}, t("room.askRole")),
-      el("button", { type: "button", class: "secondary", onclick: send({ text, to: "sa" }) }, t("room.toSa")),
-      el("button", { type: "button", class: "secondary", onclick: send({ text, to: "dev" }) }, t("room.toDev"))));
+  if (res.ask === "intent") {
+    fill(current.ask, el("div", { class: "room-ask" }, el("span", {}, t("room.askIntent")), res.options.map((k) =>
+      el("button", { type: "button", class: "secondary", title: t(`room.intent.${k}.hint`), onclick: send({ text, to: k }) }, t(`room.intent.${k}`)))));
   } else if (res.ask === "case") {
     fill(current.ask, el("div", { class: "room-ask" }, el("span", {}, t("room.askCase")),
       res.guess ? el("small", { class: "muted", title: (res.evidence ?? []).join("\n") }, t("room.guess", { kase: res.guess })) : null,

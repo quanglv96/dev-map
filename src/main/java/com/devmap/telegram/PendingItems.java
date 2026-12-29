@@ -9,6 +9,7 @@ import com.devmap.proposal.ProposalService;
 import com.devmap.secret.SecretMasker;
 import com.devmap.sync.SyncService;
 import com.devmap.ticket.Brief;
+import com.devmap.ticket.Level;
 import com.devmap.ticket.Question;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
@@ -149,9 +150,10 @@ public class PendingItems {
       }
       case "confirm" -> {
         group = "GATE";
-        title = "SA kiểm chứng xong, chờ bạn duyệt kết quả";
-        lines = confirmLines(project, t, secrets);
-        options.addAll(confirmOptions());
+        title = t.assist() ? "Tài liệu đã viết xong, chờ bạn duyệt" : "Đã kiểm xong, chờ bạn duyệt kết quả";
+        lines = t.assist() ? List.of("Đọc tài liệu trên trang ticket") : confirmLines(project, t, secrets);
+        options.addAll(t.assist() ? List.of(new Option("✅ Duyệt", "accept", null), new Option("✏️ Không đồng ý", "reject", null))
+            : confirmOptions());
       }
       case "scope" -> {
         group = "GATE";
@@ -238,7 +240,7 @@ public class PendingItems {
     String analysis = doc(project, t.id(), tasks.requirement(project, t.id()));
     List<String> lines = new ArrayList<>();
     Brief.summary(analysis).lines().limit(3).map(l -> clean(l, secrets)).filter(l -> !l.isBlank()).forEach(lines::add);
-    lines.add("Mức rủi ro: " + t.riskLevel() + " · Repo: " + (t.repos().isEmpty() ? "chưa chọn" : String.join(", ", t.repos())));
+    lines.add("Mức: " + Level.of(t).label() + " · Repo: " + (t.repos().isEmpty() ? "chưa chọn" : String.join(", ", t.repos())));
     List<String> acs = acs(analysis);
     if (!acs.isEmpty()) {
       lines.add("AC: " + String.join(", ", acs));
@@ -284,7 +286,7 @@ public class PendingItems {
     Task t = tasks.detail(project, id).task();
     SecretsConfig secrets = projects.get(project).config().secrets();
     List<String> out = new ArrayList<>();
-    out.add("Trạng thái: " + TelegramNotifier.statusName(t.status()) + " · mức " + t.riskLevel());
+    out.add("Trạng thái: " + TelegramNotifier.statusName(t.status()) + " · mức " + Level.of(t).label());
     Brief.summary(doc(project, id, tasks.requirement(project, id))).lines().map(l -> clean(l, secrets)).filter(l -> !l.isBlank()).limit(5)
         .forEach(out::add);
     of(project, id).forEach(i -> out.add("Đang chờ bạn: " + i.headline()));
