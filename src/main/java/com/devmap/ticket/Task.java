@@ -89,6 +89,15 @@ public record Task(
       return out;
     }
 
+    /**
+     * BR-11: what a closed ticket keeps: no blocking flag, no open proposal. depends_on and skipped_steps stay for a restore. A sync
+     * pause DevMap set itself (hourly cap) goes with the flag that explained it, or a reopened ticket would stand still unexplained.
+     */
+    public Flags settled() {
+      boolean paused = syncPaused && (needsPmo == null || !needsPmo.startsWith("Vượt trần"));
+      return new Flags(null, 0, paused, midChange, List.of(), approvedPlan, null, null, dependsOn, null, null, skippedSteps);
+    }
+
     public Flags withNeedsPmo(String v) {
       return new Flags(v, openProposals, syncPaused, midChange, fileOverlap, approvedPlan, agentError, envUnavailable,
           dependsOn, baseConflict, syncConflict, skippedSteps);
@@ -186,7 +195,7 @@ public record Task(
 
   /** FR-100: the ticket shows in "Cần bạn": a gate waits for the PMO or a blocking flag is up. */
   public boolean needsYou() {
-    return status.waitsForPmo() || !flags.blocking().isEmpty();
+    return !status.isClosed() && (status.waitsForPmo() || !flags.blocking().isEmpty());
   }
 
   private static final int DORMANT_DAYS = 10;
@@ -284,11 +293,14 @@ public record Task(
         repos, branch, version, n, created, updated, handoff, flags, feedback, externalRef);
   }
 
+  /** SYNC-35: checks key: why the PMO skipped the gate; kept past DONE and a reopen, gone once a real gate passes. */
+  public static final String GATE_UNCHECKED = "gate_unchecked";
+
   /** Group F DONE → ANALYSIS: same code, reopened +1; a new round, so the flags of the previous one are cleared. */
   Task reopen(String now) {
-    Flags fresh = Flags.NONE.withOpenProposals(flags.openProposals()).withSyncPaused(flags.syncPaused())
-        .withApprovedPlan(flags.approvedPlan());
-    return new Task(id, type, title, TaskStatus.ANALYSIS, previousStatus, riskLevel, approvalRound, 0, Map.of(), Map.of(),
+    Flags fresh = Flags.NONE.withSyncPaused(flags.syncPaused()).withApprovedPlan(flags.approvedPlan());
+    Map<String, String> kept = checks.containsKey(GATE_UNCHECKED) ? Map.of(GATE_UNCHECKED, checks.get(GATE_UNCHECKED)) : Map.of();
+    return new Task(id, type, title, TaskStatus.ANALYSIS, previousStatus, riskLevel, approvalRound, 0, Map.of(), kept,
         repos, branch, version, reopened + 1, created, now, handoff, fresh, null, externalRef);
   }
 }

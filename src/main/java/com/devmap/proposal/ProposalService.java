@@ -1,10 +1,9 @@
 package com.devmap.proposal;
 
-import com.devmap.agent.AgentService;
 import com.devmap.config.ProjectService;
 import com.devmap.secret.SecretMasker;
 import com.devmap.secret.SecretsConfig;
-import com.devmap.telegram.PendingItems;
+import com.devmap.ticket.PmoQuestions;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
 import java.nio.file.Path;
@@ -74,6 +73,7 @@ public class ProposalService {
     if (in.summary() == null || in.summary().isBlank()) {
       throw new IllegalArgumentException("Đề xuất cần summary");
     }
+    refuseClosed(project, id);
     Path folder = tasks.folder(project, id);
     String origin = null;
     if (in.replyTo() != null && !in.replyTo().isBlank()) {
@@ -110,6 +110,10 @@ public class ProposalService {
     String st = upper(status);
     require(Proposal.STATUSES, st, "status");
     Proposal p = get(project, id, proposalId);
+    if (p.status().equals(Proposal.CLOSED)) {
+      throw new IllegalArgumentException("Đề xuất " + proposalId + " đã đóng cùng ticket, không quyết được nữa");
+    }
+    refuseClosed(project, id);
     String a = affects == null || affects.isBlank() ? p.affects() : upper(affects);
     require(Proposal.AFFECTS, a, "affects");
     String agent = agentAffects == null || agentAffects.isBlank() ? p.agentAffects() : upper(agentAffects);
@@ -123,6 +127,13 @@ public class ProposalService {
     tasks.note(project, id, actor, "Đề xuất " + proposalId + " → " + st + " (" + a + ")" + (note == null ? "" : ": " + clip(note, 160)));
     recount(project, id);
     return next;
+  }
+
+  private void refuseClosed(String project, String id) {
+    if (tasks.detail(project, id).task().status().isClosed()) {
+      throw new IllegalArgumentException("Ticket " + id + " đã đóng: không ghi hay quyết đề xuất. Dùng \"Báo bug\" / \"Bổ sung logic\" "
+          + "hoặc \"Khôi phục\" để làm tiếp");
+    }
   }
 
   /**
@@ -142,13 +153,7 @@ public class ProposalService {
    * QUESTION proposals), the "Dev tự sửa thất bại" flag and env_unavailable. Other questions of the agent stay open.
    */
   public synchronized void gateWaived(String project, String id, String reason) {
-    List<String> asked = List.of();
-    try {
-      asked = PendingItems.questions(tasks.readDoc(project, id, "summary.md").content()).stream().filter(ProposalService::gateQuestion)
-          .toList();
-    } catch (NoSuchElementException e) {
-      // no summary.md yet: no questions there
-    }
+    List<String> asked = tasks.questions(project, id).stream().filter(ProposalService::gateQuestion).toList();
     settle(project, id, "PMO đã bỏ qua quality gate: " + reason.strip(), asked, p -> gateQuestion(p.summary()));
     tasks.flags(project, id, f -> (f.needsPmo() != null && f.needsPmo().startsWith("Dev tự sửa thất bại") ? f.withNeedsPmo(null) : f)
         .withEnvUnavailable(null), Actor.PMO, null);
@@ -161,7 +166,7 @@ public class ProposalService {
   private void settle(String project, String id, String text, List<String> answered, Predicate<Proposal> which) {
     try {
       String old = tasks.readDoc(project, id, "summary.md").content();
-      String next = AgentService.answerQuestions(old, answered, text, now());
+      String next = PmoQuestions.answer(old, answered, text, now());
       if (!next.equals(old)) {
         tasks.writeDoc(project, id, "summary.md", next, Actor.DEVMAP); // writeDoc masks
       }

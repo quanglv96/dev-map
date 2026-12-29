@@ -737,7 +737,7 @@ class AgentServiceTest {
     String id = c.prompt().replaceAll("(?s).*?· ([A-Z]+-\\d+) ·.*", "$1");
     String ev = tasks.detail("shop", id).docs().stream().filter(d -> d.startsWith("evidence/")).reduce((a, b) -> b).orElse("evidence/x.md");
     return text + "\n\n| AC | test | kết quả | bằng chứng |\n| AC-1 | gate | đạt | " + ev + " |\n\n## Thay đổi ngoài AC\n\nKhông có\n\n"
-        + "## Chỗ gọi bị ảnh hưởng đã kiểm\n\nKhông có\n\nKết luận: ĐẠT\n";
+        + "## Chỗ gọi đã kiểm {#cho-goi}\n\nKhông có\n\nKết luận: ĐẠT\n";
   }
 
   /** FR-45, AC-12, FR-11, AC-03: Done drops the session context; a reopened ticket is answered from documents and must fix analysis. */

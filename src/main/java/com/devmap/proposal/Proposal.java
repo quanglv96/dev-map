@@ -30,6 +30,8 @@ public record Proposal(
   public static final List<String> TYPES = List.of("BUG_FOUND", "SOLUTION_CHANGE", "SCOPE_CHANGE", "QUESTION");
   /** In order of weight: anything but TECHNICAL_ONLY needs the PMO (FR-79). */
   public static final List<String> AFFECTS = List.of("TECHNICAL_ONLY", "AC", "BUSINESS_RULE", "SCOPE");
+  /** BR-11: the ticket was closed before anyone settled it; set by DevMap only, so not one of {@link #STATUSES}. */
+  public static final String CLOSED = "CLOSED";
   public static final List<String> STATUSES = List.of("OPEN", "APPLIED", "REJECTED", "NEEDS_PMO");
 
   /** Where the finding is: repo, file and method signature (any may be null). */
@@ -43,6 +45,12 @@ public record Proposal(
 
   public boolean open() {
     return status.equals("OPEN") || status.equals("NEEDS_PMO");
+  }
+
+  /** Nobody has to decide it any more; what was written before stays in the note. */
+  public Proposal closed(String why, String at) {
+    return new Proposal(id, origin, round, author, type, summary, location, proposal, affects, agentAffects, refs, CLOSED,
+        (note == null || note.isBlank() ? "" : note + " · ") + "Đóng: " + why, views, created, at);
   }
 
   /** The heavier of two impacts (TECHNICAL_ONLY < AC < BUSINESS_RULE < SCOPE). */

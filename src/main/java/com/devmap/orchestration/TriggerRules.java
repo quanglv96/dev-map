@@ -45,7 +45,7 @@ public final class TriggerRules {
         "SA đã duyệt trace.md. Viết code cho tới khi các test đó pass, rồi tự kiểm theo mức rủi ro (gate, test bị ảnh hưởng, contract), "
             + "rồi set_status verify."),
     PMO_CODE_CHANGE("SA", Context.TEXT, EnumSet.of(TaskStatus.IMPLEMENT, TaskStatus.VERIFY), "SA đang ghi nhận code PMO tự sửa",
-        "PMO tự sửa code trong worktree (commit ở trên; DevMap đã ghi changes.md). Xem git_diff các commit đó, kiểm AC trong "
+        "PMO tự sửa code trên branch của ticket (commit ở trên; DevMap đã ghi changes.md). Xem git_diff các commit đó, kiểm AC trong "
             + "analysis.md còn đúng không, ghi nhận vào summary.md. AC hay plan cần đổi thì cập nhật và ghi rõ vì sao."),
     BUG_AFTER_DEPLOY("SA", Context.TEXT, EnumSet.of(TaskStatus.ANALYSIS), "SA đang cập nhật logic đúng theo bug PMO báo",
         "PMO báo bug sau deploy (ở trên, mục bugs/ tương ứng). Tìm nguyên nhân, cập nhật analysis.md theo logic đúng và thêm case "

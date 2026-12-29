@@ -16,6 +16,7 @@ import com.devmap.telegram.FakeTelegram.Call;
 import com.devmap.telegram.TelegramClient.TelegramException;
 import com.devmap.ticket.TaskChanged;
 import com.devmap.ticket.TaskService.Actor;
+import com.devmap.ticket.PmoQuestions;
 import com.devmap.ticket.TaskStatus;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -423,7 +424,7 @@ class TelegramFlowTest {
     turnOn();
     int before = s.calls.size();
     press("Hoàn toàn bộ");
-    assertThat(PendingItems.questions(s.tasks.readDoc("shop", q, "summary.md").content())).isEmpty();
+    assertThat(PmoQuestions.list(s.tasks.readDoc("shop", q, "summary.md").content())).isEmpty();
     assertThat(s.calls.size()).isGreaterThan(before);
     List<ChatMessage> chat = s.agents.chat("shop", q).messages();
     ChatMessage pmo = chat.stream().filter(m -> m.from().equals("PMO")).findFirst().orElseThrow();
@@ -700,7 +701,7 @@ class TelegramFlowTest {
     int before = s.calls.size();
     press("Hoàn toàn bộ");
     assertThat(s.calls).hasSize(before); // nothing reaches the agent yet
-    assertThat(PendingItems.questions(s.tasks.readDoc("shop", q, "summary.md").content())).hasSize(2);
+    assertThat(PmoQuestions.list(s.tasks.readDoc("shop", q, "summary.md").content())).hasSize(2);
     Call edited = tg.calls("editMessageText").get(tg.calls("editMessageText").size() - 1);
     assertThat(edited.text()).contains("Hoàn toàn bộ").contains("Còn 1 câu");
 
@@ -710,7 +711,7 @@ class TelegramFlowTest {
     assertThat(pmo).hasSize(1);
     assertThat(pmo.get(0).text()).contains("1. Hoàn tiền thế nào?").contains("→ Hoàn toàn bộ").contains("2. Gửi mail")
         .contains("→ Gửi ngay");
-    assertThat(PendingItems.questions(s.tasks.readDoc("shop", q, "summary.md").content())).isEmpty();
+    assertThat(PmoQuestions.list(s.tasks.readDoc("shop", q, "summary.md").content())).isEmpty();
   }
 
   @Test
@@ -720,7 +721,7 @@ class TelegramFlowTest {
     turnOn();
     press("Hoàn một phần");
     away.off(AwayModeService.OffReason.BACK);
-    List<String> left = PendingItems.questions(s.tasks.readDoc("shop", q, "summary.md").content());
+    List<String> left = PmoQuestions.list(s.tasks.readDoc("shop", q, "summary.md").content());
     assertThat(left).hasSize(1).allMatch(x -> x.startsWith("Gửi mail"));
     assertThat(s.agents.chat("shop", q).messages()).anyMatch(m -> m.from().equals("PMO") && m.text().contains("→ Hoàn một phần"));
   }

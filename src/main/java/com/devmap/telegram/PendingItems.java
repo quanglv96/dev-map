@@ -48,11 +48,6 @@ public class PendingItems {
   static final String RED = "🔴";
   static final String YELLOW = "🟡";
   static final String WHITE = "⚪";
-  private static final Pattern QUESTIONS = Pattern.compile("^#{1,6}\\s*(câu hỏi chờ pmo|questions for (the )?pmo)",
-      Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-  private static final Pattern ITEM = Pattern.compile("^\\s*(?:\\d+[.)]|[-*])\\s+(.+)");
-  private static final Pattern NONE = Pattern.compile("^\\(?(không có|không còn|none|chưa có).*",
-      Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
   /** "a) … b) …", "(1) … (2) …", "A. … B. …" inside one question. */
   private static final Pattern CHOICE = Pattern.compile("(?:^|\\s)\\(?([a-fA-F1-6])[).]\\s+(.+?)(?=\\s+\\(?[a-fA-F1-6][).]\\s|$)");
   private static final Pattern FENCE = Pattern.compile("(?s)```.*?(```|$)");
@@ -142,13 +137,17 @@ public class PendingItems {
       List<String> outside = section(verify, "Thay đổi ngoài AC");
       lines.add("Thay đổi ngoài AC: " + (outside.isEmpty() ? "không ghi" : clean(outside.get(0), secrets)));
       lines.add("Repo: " + String.join(", ", t.repos()));
+      String unchecked = t.checks().get(Task.GATE_UNCHECKED);
+      if (unchecked != null) {
+        lines.add("Quality gate: Chưa kiểm (" + clean(unchecked, secrets) + ")");
+      }
       if (!settings.read().allowPush()) {
         lines.add("Push từ Telegram đang tắt: bật \"Cho phép push từ Telegram\" ở Cài đặt Telegram trên máy để có nút Chốt push.");
       }
       out.add(new Item("gate:confirm:" + t.version() + ":" + t.pushState().hashCode(), "GATE", YELLOW, project, t.id(), title,
           "SA kiểm chứng xong, chờ bạn duyệt kết quả", lines, null, confirmOptions(), List.of(summary), since));
     }
-    List<String> questions = questions(doc(project, t.id(), "summary.md"));
+    List<String> questions = tasks.questions(project, t.id());
     for (int n = 0; n < questions.size(); n++) {
       String q = questions.get(n);
       List<Option> choices = choices(q).stream().map(c -> new Option(clip(clean(c, secrets), 60), "answer", c)).toList();
@@ -260,35 +259,6 @@ public class PendingItems {
 
   static String clip(String s, int n) {
     return s.length() <= n ? s : s.substring(0, n - 1) + "…";
-  }
-
-  /** The items under "Câu hỏi chờ PMO" of summary.md, same rule as the ticket page's Questions tab. */
-  public static List<String> questions(String summary) {
-    List<String> out = new ArrayList<>();
-    String[] lines = summary.split("\n");
-    int start = -1;
-    for (int i = 0; i < lines.length; i++) {
-      if (QUESTIONS.matcher(lines[i]).find()) {
-        start = i;
-        break;
-      }
-    }
-    if (start < 0) {
-      return out;
-    }
-    for (int i = start + 1; i < lines.length; i++) {
-      String line = lines[i];
-      if (line.matches("#{1,6}\\s.*")) {
-        break;
-      }
-      Matcher m = ITEM.matcher(line);
-      if (m.find() && !NONE.matcher(m.group(1)).matches()) {
-        out.add(m.group(1).strip());
-      } else if (!m.find(0) && !line.isBlank() && !out.isEmpty()) {
-        out.set(out.size() - 1, out.get(out.size() - 1) + " " + line.strip());
-      }
-    }
-    return out;
   }
 
   /** FR-209: the options SA wrote inside a question ("a) … b) …"); fewer than two = none. */

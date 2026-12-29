@@ -23,8 +23,9 @@ final class AgentSession {
   }
 
   /** ask: answer the PMO; verify: SA checks Dev's diff against the request (FR-43); sync: started by an event (FR-77);
-   * simplify: makes the diff smaller, nothing else (FR-241). */
-  enum Mode { ASK, VERIFY, SYNC, SIMPLIFY }
+   * simplify: makes the diff smaller, nothing else (FR-241); review: reads the code of a ticket the PMO just finished, only
+   * suggests (BR-14). */
+  enum Mode { ASK, VERIFY, SYNC, SIMPLIFY, REVIEW }
 
   final String token;
   final String project;

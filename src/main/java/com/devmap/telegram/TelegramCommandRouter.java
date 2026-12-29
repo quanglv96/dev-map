@@ -458,7 +458,7 @@ public class TelegramCommandRouter {
 
   private void showTickets(String project, Integer edit) {
     List<Task> open = tasks.list(project).stream().filter(t -> !t.status().isClosed())
-        .sorted(Comparator.comparing((Task t) -> !t.needsYou() && PendingItems.questions(summaryOf(project, t.id())).isEmpty()))
+        .sorted(Comparator.comparing((Task t) -> !t.needsYou() && tasks.questions(project, t.id()).isEmpty()))
         .toList();
     List<Option> list = open.stream().map(t -> new Option((needs(project, t) ? "❗ " : "") + t.id() + " · "
         + PendingItems.clip(pending.clean(t.title(), projects.get(project).config().secrets()), 30), "tick", t.id())).toList();
@@ -472,7 +472,7 @@ public class TelegramCommandRouter {
   }
 
   private boolean needs(String project, Task t) {
-    return t.needsYou() || !PendingItems.questions(summaryOf(project, t.id())).isEmpty();
+    return t.needsYou() || !tasks.questions(project, t.id()).isEmpty();
   }
 
   private void showActions(String project, String id, Integer edit) {
@@ -673,7 +673,7 @@ public class TelegramCommandRouter {
     if (!guard(project)) {
       return;
     }
-    List<String> open = PendingItems.questions(summaryOf(project, id));
+    List<String> open = tasks.questions(project, id);
     String key = project + "/" + id;
     Map<String, String> all;
     long left;

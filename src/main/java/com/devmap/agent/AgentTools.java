@@ -92,6 +92,10 @@ class AgentTools {
   /** FR-242: all a simplify session needs; no documents (Dev's own account), no status, no gate. */
   private static final Set<String> SIMPLIFY = Set.of("search_graph", "get_signatures", "get_snippet", "find_similar", "git_diff",
       "write_file", "edit_file", "delete_file", "java_definition", "java_references", "java_diagnostics");
+  /** INV-2: all a session may use once its ticket is closed: nothing here writes, moves a status or asks the PMO. */
+  private static final Set<String> READ_ONLY = Set.of("get_spec", "doc_index", "doc_get", "get_ticket_docs", "search_graph",
+      "get_signatures", "get_snippet", "find_similar", "list_reference", "read_reference", "verify_facts", "git_diff",
+      "java_definition", "java_references", "java_diagnostics");
   private final SourceIndexer indexer = new SourceIndexer();
 
   private final List<Tool> tools = List.of(
@@ -155,7 +159,7 @@ class AgentTools {
           + "NEEDS_PMO (cần PMO quyết). affects: mức ảnh hưởng SA đánh giá; DevMap vẫn áp luật cứng (đổi AC, business rule, thêm repo "
           + "luôn cần PMO).", Set.of(Role.SA), "id:string:Id đề xuất", "status:string:APPLIED | REJECTED | NEEDS_PMO",
           "affects:string:TECHNICAL_ONLY | AC | BUSINESS_RULE | SCOPE", "note:string:Lý do / đã đổi gì (ngắn)"),
-      tool("set_repos", "Ghi danh sách repo/service bị ảnh hưởng vào ticket (hiện cho PMO, Dev mở worktree ở các repo này). "
+      tool("set_repos", "Ghi danh sách repo/service bị ảnh hưởng vào ticket (hiện cho PMO, Dev mở branch ở các repo này). "
           + "Chỉ khi đang phân tích, trước khi PMO chốt.", Set.of(Role.SA), "repos:array:Tên repo thuộc dự án",
           "branch?:string:Tên branch tiếng Anh ngắn gọn, 2-4 từ (ví dụ cancel-order-refund); DevMap thêm tiền tố loại và mã ticket",
           "title?:string:Tiêu đề ticket tiếng Anh, một câu 5-12 từ nêu việc cần làm, không chép yêu cầu "
@@ -171,12 +175,12 @@ class AgentTools {
       tool("explain_change", "Ghi vào changes.md lý do một dòng cho thứ tạo ngoài \"Được tạo mới\", hàm chỉ framework gọi, hoặc cảnh báo "
           + "của cổng gọn để lại. Có lý do thì cổng gọn cho qua; SA và PMO đọc lý do này.", Set.of(Role.DEV),
           "item:string:Tên hàm (Class.method), class, file hoặc khoá cấu hình như cổng gọn nêu", "reason:string:Lý do cụ thể, một câu"),
-      tool("write_file", "Tạo/ghi đè một file trong worktree của ticket.", Set.of(Role.DEV),
+      tool("write_file", "Tạo/ghi đè một file của repo trên branch của ticket.", Set.of(Role.DEV),
           "repo:string:Tên repo", "path:string:Đường dẫn trong repo", "content:string:Nội dung đầy đủ"),
-      tool("edit_file", "Thay đúng một chỗ old bằng new trong một file của worktree.", Set.of(Role.DEV),
+      tool("edit_file", "Thay đúng một chỗ old bằng new trong một file của repo.", Set.of(Role.DEV),
           "repo:string:Tên repo", "path:string:Đường dẫn trong repo", "old:string:Đoạn cũ, phải khớp đúng một lần",
           "new:string:Đoạn mới"),
-      tool("delete_file", "Xoá một file trong worktree của ticket.", Set.of(Role.DEV),
+      tool("delete_file", "Xoá một file của repo trên branch của ticket.", Set.of(Role.DEV),
           "repo:string:Tên repo", "path:string:Đường dẫn trong repo"),
       // plugin lsp-java: only listed and callable when the role is granted the plugin
       tool("java_definition", "Java (JDT.LS): vị trí khai báo của symbol ở dòng đã cho, kèm một dòng code.", Set.of(Role.SA, Role.DEV),
@@ -217,7 +221,13 @@ class AgentTools {
   }
 
   List<Tool> list(AgentSession s) {
-    return list(s.role).stream().filter(t -> s.mode != Mode.SIMPLIFY || SIMPLIFY.contains(t.name())).toList();
+    boolean closed = closed(s);
+    return list(s.role).stream().filter(t -> s.mode != Mode.SIMPLIFY || SIMPLIFY.contains(t.name()))
+        .filter(t -> !closed || READ_ONLY.contains(t.name())).toList();
+  }
+
+  private boolean closed(AgentSession s) {
+    return tasks.detail(s.project, s.taskId).task().status().isClosed();
   }
 
   List<Tool> list(Role role) {
@@ -233,6 +243,10 @@ class AgentTools {
     }
     if (s.stop != null) {
       throw new IllegalStateException("DevMap yêu cầu dừng phiên: " + s.stop + ". Không gọi thêm công cụ, kết thúc phiên ngay (FR-94).");
+    }
+    if (!READ_ONLY.contains(name) && closed(s)) {
+      throw new IllegalStateException("Ticket đã đóng: phiên này chỉ đọc, không dùng được " + name
+          + ". Nêu phát hiện trong câu trả lời, không hỏi PMO");
     }
     String out = switch (name) {
       case "get_spec" -> doc(s, "spec.json");
@@ -811,6 +825,12 @@ class AgentTools {
     return sb.toString();
   }
 
+  /** Headings of verify.md the checks below ask for, exactly as sa.md and docs-format.md teach them (BR-26, PromptHeadingsTest). */
+  static final String OUTSIDE_AC = "Thay đổi ngoài AC";
+  static final String CALLERS = "Chỗ gọi đã kiểm";
+  static final String CROSS_SERVICE = "Kịch bản xuyên service";
+  static final String MINIMAL = "Tối thiểu";
+
   private static final Pattern EVIDENCE = Pattern.compile("evidence/[\\w-]+\\.md");
 
   /**
@@ -840,8 +860,10 @@ class AgentTools {
           + "khẳng định không kèm bằng chứng là chưa kiểm (AC-67)." + evidenceList(s));
     }
     String outside = section(verify, "thay đổi ngoài ac");
-    if (outside == null || section(verify, "chỗ gọi bị ảnh hưởng") == null) {
-      throw new IllegalArgumentException("verify.md cần mục \"Thay đổi ngoài AC\" và \"Chỗ gọi bị ảnh hưởng đã kiểm\" (FR-112)");
+    boolean callers = DocFormat.section("verify.md", verify, "cho-goi") != null
+        || section(verify, "chỗ gọi bị ảnh hưởng") != null; // the heading asked for until D-116, still in older documents
+    if (outside == null || !callers) {
+      throw new IllegalArgumentException("verify.md cần mục \"" + OUTSIDE_AC + "\" và \"" + CALLERS + "\" (FR-112)");
     }
     if (outside.lines().map(String::strip).filter(l -> !l.isEmpty())
         .anyMatch(l -> !l.matches("(?iu)[-*]?\\s*\\(?(không có|không|none|trống)\\)?\\.?"))) {
@@ -852,13 +874,13 @@ class AgentTools {
         throw new IllegalArgumentException("Mức DEEP: chạy run_mutation trước khi kiểm chứng đạt");
       }
       if (section(verify, "kịch bản xuyên service") == null) {
-        throw new IllegalArgumentException("Mức DEEP: verify.md cần mục \"Kịch bản xuyên service\" theo plan.md");
+        throw new IllegalArgumentException("Mức DEEP: verify.md cần mục \"" + CROSS_SERVICE + "\" theo plan.md");
       }
     }
     CleanReport clean = projects.get(s.project).config().cleanCode().enabled() ? tasks.clean(s.project, s.taskId) : null;
     if (clean != null) { // FR-245
       if (DocFormat.section("verify.md", verify, "toi-thieu") == null) {
-        throw new IllegalArgumentException("verify.md cần mục \"Tối thiểu {#toi-thieu}\": mỗi hàm/class mới gắn với T-n/AC-n (FR-245)");
+        throw new IllegalArgumentException("verify.md cần mục \"" + MINIMAL + "\": mỗi hàm/class mới gắn với T-n/AC-n (FR-245)");
       }
       Set<String> known = new java.util.HashSet<>(acIds(optDoc(s, "analysis.md")));
       com.devmap.ticket.PlanItems.table(optDoc(s, "plan.md")).items().forEach(i -> known.add(i.id()));
@@ -908,7 +930,7 @@ class AgentTools {
 
   private String diff(AgentSession s, String repo) {
     if (worktree(s, repo) == null) {
-      throw new NoSuchElementException(repo + ": chưa có worktree");
+      throw new NoSuchElementException(repo + ": ticket chưa mở branch ở repo này");
     }
     return withoutSecretFiles(dev.diff(s.project, s.taskId, repo));
   }
@@ -1187,12 +1209,12 @@ class AgentTools {
     }
     RepoView w = worktree(s, repo);
     if (w == null) {
-      throw new NoSuchElementException(repo + ": chưa có worktree");
+      throw new NoSuchElementException(repo + ": ticket chưa mở branch ở repo này");
     }
     Path root = Path.of(w.worktree()).toAbsolutePath().normalize();
     Path f = root.resolve(safePath(path)).normalize();
     if (!f.startsWith(root) || f.startsWith(root.resolve(".git"))) {
-      throw new IllegalArgumentException("Đường dẫn phải nằm trong worktree của ticket");
+      throw new IllegalArgumentException("Đường dẫn phải nằm trong repo của ticket");
     }
     return f;
   }

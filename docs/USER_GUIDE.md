@@ -69,6 +69,8 @@ Sau khi chốt, ticket vào khung "Hàng đợi Dev" ở cột trái: xếp th�
 
 Tick "Quét toàn bộ dự án cho câu này" khi graph thiếu quan hệ: quét đúng một lần cho câu hỏi đó (có hộp báo số file trước khi chạy).
 
+**Kết thúc task / Huỷ**: hộp xác nhận nêu số câu hỏi chưa trả lời, số file chưa commit theo repo, gate đã đạt hay chưa và code chưa được push. Khi bấm xác nhận, DevMap dừng agent đang chạy, đóng câu hỏi và đề xuất đang chờ, gỡ cờ chặn, bỏ lịch chạy lại. Code trên máy giữ nguyên: DevMap không commit, không xoá; đầu trang dự án hiện dải nhắc repo nào còn code của ticket nào. Trong hộp Huỷ có **Thực ra đã xong** để chuyển sang Kết thúc task. Sau khi kết thúc, SA rà code một lượt chỉ đọc và ghi vào **Gợi ý sau khi xong**; bấm **Tạo ticket mới** nếu muốn làm.
+
 **Đổi trạng thái bằng tay** (menu ⋯ trong room): PMO chuyển ticket sang bất kỳ trạng thái nào khác, kể cả Huỷ → Phân tích, Phân tích → Done, Tạm dừng. Bắt buộc ghi lý do; không chạy được khi agent đang chạy; không tự chạy agent.
 
 ## 5. Các màn hình khác
@@ -87,6 +89,7 @@ Tick "Quét toàn bộ dự án cho câu này" khi graph thiếu quan hệ: qué
 
 Gate chạy cho mọi service mà ticket chạm: kiểm tách lớp Controller → Service → Repository (chỉ chặn vi phạm trong file ticket sửa; vi phạm cũ được liệt kê để làm ticket riêng), lệnh phân tích tĩnh, unit test.
 Lệnh lấy từ rule của service (preset theo loại dự án). Lệnh `mvn …`/`gradle …` tự chạy qua wrapper của repo (`mvnw`/`gradlew`) nếu có; wrapper hỏng thì gate tự chạy lại bằng `mvn`/`gradle` cài sẵn. Máy không có cả hai thì gate báo file wrapper cần sửa hoặc công cụ cần cài.
+**Bỏ qua quality gate** phải chọn lý do: thiếu môi trường, repo không có test, test lỗi sẵn, gấp, hoặc khác (ghi rõ). Ticket mang nhãn **Chưa kiểm** tới cả sau khi xong; nhãn chỉ mất khi gate chạy thật và mọi bước đều đạt.
 Kiểm bằng dòng lệnh: `devmap rules check nyxhub --repo order-service`.
 
 ### Cổng gọn và bước rút gọn

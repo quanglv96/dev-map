@@ -8,6 +8,7 @@ import com.devmap.ticket.RiskLevel;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
+import com.devmap.ticket.TicketGitService;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -69,11 +70,13 @@ public class TaskController {
   }
 
   private final TaskService tasks;
+  private final TicketGitService dev;
   private final AgentService agents;
   private final Orchestrator sync;
   private final JiraPushService jiraPush;
 
-  public TaskController(TaskService tasks, AgentService agents, Orchestrator sync, JiraPushService jiraPush) {
+  public TaskController(TaskService tasks, TicketGitService dev, AgentService agents, Orchestrator sync, JiraPushService jiraPush) {
+    this.dev = dev;
     this.tasks = tasks;
     this.agents = agents;
     this.sync = sync;
@@ -181,7 +184,19 @@ public class TaskController {
     return agents.forceStatus(project, id, req.to(), req.reason());
   }
 
-  /** PMO "Kết thúc task": Done with a reason, then SA reviews the code and updates the documents. */
+  /** BR-12: what the confirmation of "Kết thúc task" / "Huỷ" says: open questions, uncommitted files per repo, the gate. */
+  @GetMapping("/projects/{project}/tasks/{id}/close-check")
+  public AgentService.CloseCheck closeCheck(@PathVariable String project, @PathVariable String id) {
+    return agents.closeCheck(project, id);
+  }
+
+  /** BR-13: uncommitted code closed tickets left in the project's repos. */
+  @GetMapping("/projects/{project}/left-code")
+  public List<TicketGitService.LeftCode> leftCode(@PathVariable String project) {
+    return dev.leftCode(project);
+  }
+
+  /** PMO "Kết thúc task": Done with a reason, then SA reads the code and leaves suggestions. */
   @PostMapping("/projects/{project}/tasks/{id}/finish")
   public Task finish(@PathVariable String project, @PathVariable String id, @RequestBody ForceStatusRequest req) {
     return agents.finish(project, id, req.reason());

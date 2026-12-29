@@ -11,7 +11,7 @@
 - Step 6 (Closure & Confirmation): SA/BA reports verification proof to PMO for final confirmation and task sign-off.
 
 2. REPOSITORY & INCREMENTAL SYNC RULES
-- Mandatory Synchronization: Always execute `git pull` on the target service repository before processing any new task or analysis.
+- Synchronization: DevMap brings the base branch up to date itself; agents never run git commands.
 - No Full Initialization: NEVER perform a full repository scan or full re-indexing on tool startup.
 - Incremental Tracking: Use `git diff` to detect modified/added files post-pull and incrementally update only the affected nodes in the local Dependency Tree-Map.
 
@@ -28,5 +28,5 @@
 
 4. QUALITY GATES & CONVENTIONS ENFORCEMENT
 - Architectural Compliance: Enforce strict separation of layers (Controller -> Service -> Repository).
-- Automated Validation: Every code change must pass static analysis tools (ESLint, SonarQube, Checkstyle) and unit test suites prior to SA verification.
+- Automated Validation: Every code change must pass the quality gate DevMap runs (the lint, build and test tools configured for that repo) prior to SA verification.
 - Zero Scope Creep: SA verification must explicitly diff commit outputs against PMO requirements before triggering final PMO notification.

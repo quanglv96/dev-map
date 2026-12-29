@@ -612,3 +612,8 @@ Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotF
 - [ ] Một ticket thật của nyxhub hoặc lendbiz đi hết luồng; xem mục Tối thiểu trong `verify.md` có đúng và có chặn oan không.
 - [x] Trên Chrome (dữ liệu mẫu): nút **Code rườm rà** mở form, mục **Chất lượng code** hiện đủ và lưu vào `config.yml`.
 - [ ] Trên trình duyệt với ticket thật: gửi form Code rườm rà, xem phần độ gọn trong Báo cáo có số liệu.
+
+## BRD tối ưu, giai đoạn 1 (D-113 → D-116)
+- [x] SYNC-01 → 08, 17, 35, 47, 49: `ClosingFlowTest`, mỗi test mang mã case.
+- [x] BR-26, BR-27: `PromptHeadingsTest`.
+- [ ] Trên trình duyệt với ticket thật: hộp Kết thúc / Huỷ nêu đúng số câu hỏi, số file, gate, "chưa push".

@@ -123,7 +123,7 @@ PMO tạo ticket (web / CLI / Telegram)  type = FEAT | MAINT | BUG
    v
  IMPLEMENT  Dev sửa code trong repo của service -> run_quality_gate
    |  gate lỗi -> Dev tự sửa, tối đa 3 lần -> cờ needs_pmo
-   |  gate lỗi do môi trường -> cờ env_unavailable; PMO có thể "Bỏ qua gate"
+   |  gate lỗi do môi trường -> cờ env_unavailable; PMO có thể "Bỏ qua gate" (chọn lý do, nhãn "Chưa kiểm")
    |  Dev ghi đề xuất -> SA đánh giá: kỹ thuật thì làm tiếp;
    |      chạm AC / business rule / phạm vi -> dừng Dev -> ANALYSIS -> CỔNG 1 lần nữa
    |  gate đạt -> [phiên Rút gọn -> chạy lại gate; không đạt thì trả code cũ]
@@ -139,7 +139,8 @@ PMO tạo ticket (web / CLI / Telegram)  type = FEAT | MAINT | BUG
  DONE  -- "Báo bug" / "Bổ sung logic" --> ANALYSIS (giữ mã, reopened +1)
 
 Lối ngang (chỉ PMO): Tạm dừng <-> Tiếp tục; Huỷ -> CANCELLED -> Khôi phục về ANALYSIS;
-  "Kết thúc task" (Done ngay, bỏ gate và push, rồi mở một phiên SA rà code);
+  "Kết thúc task" (Done ngay, bỏ gate và push, không commit; dừng phiên, đóng câu hỏi/đề xuất/cờ/lịch chạy lại;
+   rồi một phiên SA rà code chỉ đọc, ghi "Gợi ý sau khi xong");
   "Đổi trạng thái" sang bất kỳ trạng thái nào, bỏ mọi kiểm tra, bắt buộc ghi lý do.
 Agent lỗi: thử lại sau 1 phút và 5 phút -> cờ agent_error. Hết hạn mức: tự chạy lại khi hạn mức làm mới.
 ```
@@ -472,4 +473,5 @@ Xếp theo mức ảnh hưởng đến hướng phát triển thành trợ lý.
 
 | Ngày | Phương án | Quyết định | Lý do |
 |---|---|---|---|
+| 29/12/2026 | BRD tối ưu, GĐ1: đóng ticket dọn hết việc chờ, nhãn "Chưa kiểm", sửa prompt | Đã làm, D-113 → D-116 | Mục 10: tiêu đề verify.md lệch, gate bị bỏ qua mà vẫn như đạt, mâu thuẫn prompt ở mục 4 |
 | | | | |

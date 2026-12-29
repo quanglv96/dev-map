@@ -23,6 +23,8 @@ export function diffView(text) {
 
 export const STATUSES = ["new", "analysis", "wait_approval", "ready", "implement", "verify", "wait_confirm", "done", "paused", "cancelled"];
 export const WAITS_FOR_PMO = ["wait_approval", "wait_confirm"];
+/** A closed ticket waits for nobody (BR-11). */
+export const isClosed = (task) => task.status === "done" || task.status === "cancelled";
 
 export async function api(path, { method = "GET", body } = {}) {
   const res = await fetch(path, {
@@ -75,6 +77,9 @@ export function workState(task, activity) {
   const role = activity.working?.[task.id];
   if (role) {
     return { key: `work.${role}`, cls: role.toLowerCase() };
+  }
+  if (isClosed(task)) {
+    return null;
   }
   if (task.flags?.needsPmo) {
     return { key: "flag.needs_pmo", cls: "pmo" }; // FR-89: the most visible state of the list

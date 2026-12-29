@@ -37,10 +37,29 @@ import org.springframework.stereotype.Service;
 @Service
 public class TicketGitService {
 
-  /** One repo of the ticket as shown before commit and push. */
+  /**
+   * One repo of the ticket as shown before commit and push. gatePassed: the code now on the branch may go on (gate passed or skipped);
+   * gate: what the PMO is told, one of {@link #GATE} (SYNC-35: skipped is "unchecked", never "pass").
+   */
   public record RepoView(String repo, String branch, String baseBranch, String baseCommit, String head, List<String> commits,
-      List<String> files, List<String> uncommitted, boolean gatePassed, String pushedHead, String worktree) {
+      List<String> files, List<String> uncommitted, boolean gatePassed, String gate, String pushedHead, String worktree) {
   }
+
+  /** gate_result of BRD §4, worst first. */
+  public static final List<String> GATE = List.of("fail", "not_run", "unchecked", "pass");
+
+  /** The gate of a whole ticket is that of its worst repo; "not_run" without any code. */
+  public static String worst(List<RepoView> repos) {
+    return repos.stream().map(RepoView::gate).min(java.util.Comparator.comparingInt(GATE::indexOf)).orElse("not_run");
+  }
+
+  /** BR-13: code not committed that closed tickets left in a repo, on disk or set aside; tickets: who left it, newest first. */
+  public record LeftCode(String repo, String branch, List<String> tickets, int files) {
+  }
+
+  /** BR-28: why the PMO skips the gate. */
+  public static final java.util.Map<String, String> WAIVE = new java.util.TreeMap<>(java.util.Map.of("env", "thiếu môi trường",
+      "no_tests", "repo không có test", "known_failures", "test lỗi sẵn", "urgent", "gấp", "other", "khác"));
 
   public record View(List<RepoView> repos, List<String> protectedBranches, boolean direct) {
   }
@@ -337,16 +356,80 @@ public class TicketGitService {
       Path wt = Path.of(w.worktree());
       if (!Files.exists(wt)) {
         out.add(new RepoView(w.repo(), w.branch(), w.baseBranch(), w.baseCommit(), null, List.of(), List.of(), List.of(), false,
-            w.pushedHead(), w.worktree()));
+            gate(s, w, false), w.pushedHead(), w.worktree()));
         continue;
       }
       // the ticket's own branch, not HEAD: once it waits for push another ticket may have the repo checked out
       String head = git.tip(wt, w.branch());
       List<String> dirty = pending(w);
+      boolean passed = gatePassed(w);
       out.add(new RepoView(w.repo(), w.branch(), w.baseBranch(), w.baseCommit(), head, git.log(wt, w.baseCommit(), head),
-          files(w, head, dirty), dirty, gatePassed(w), w.pushedHead(), w.worktree()));
+          files(w, head, dirty), dirty, passed, gate(s, w, passed), w.pushedHead(), w.worktree()));
     }
     return new View(out, rules.protectedBranches(project), tasks.devState(project, s).direct());
+  }
+
+  /** A skipped gate stays "unchecked" once the ticket is closed, whatever the branch looks like by then (SYNC-35). */
+  private static String gate(Stored s, RepoWork w, boolean passed) {
+    if (s.task().checks().containsKey(Task.GATE_UNCHECKED) && (passed || s.task().status().isClosed())) {
+      return "unchecked";
+    }
+    return passed ? "pass" : w.gateHead() == null && !w.gateFailures().isEmpty() ? "fail" : "not_run";
+  }
+
+  private static final String LEFT_CODE = "left_code";
+
+  /** BR-13: remembers on the ticket just closed that it leaves code behind; needed for a branch several tickets share ("direct"). */
+  public void recordLeftCode(String project, String id) {
+    Stored s = tasks.stored(project, id);
+    List<String> left = tasks.devState(project, s).repos().stream().filter(w -> Files.exists(Path.of(w.worktree())))
+        .filter(w -> !pending(w).isEmpty()).map(w -> w.repo() + ": " + pending(w).size() + " file").toList();
+    tasks.check(project, id, LEFT_CODE, left.isEmpty() ? null : String.join(", ", left), Actor.DEVMAP);
+  }
+
+  /**
+   * BR-13: per repo and branch, the code closed tickets left uncommitted. DevMap never deletes it. A branch an open ticket works on is
+   * that ticket's; one git status per repo in use, so the project page can ask often.
+   */
+  public List<LeftCode> leftCode(String project) {
+    java.util.Map<String, List<Stored>> closed = new java.util.LinkedHashMap<>();
+    java.util.Map<String, RepoWork> work = new java.util.LinkedHashMap<>();
+    Set<String> open = new java.util.HashSet<>();
+    List<Stored> all = tasks.stored(project).stream()
+        .sorted(java.util.Comparator.comparing((Stored s) -> String.valueOf(s.task().updated())).reversed()).toList();
+    for (Stored s : all) {
+      DevState state = tasks.devState(project, s);
+      for (RepoWork w : state.repos()) {
+        String key = w.repo() + "\n" + w.branch();
+        if (!s.task().status().isClosed()) {
+          open.add(key);
+        } else if (!state.direct() || s.task().checks().containsKey(LEFT_CODE)) {
+          closed.computeIfAbsent(key, k -> new ArrayList<>()).add(s);
+          work.putIfAbsent(key, w);
+        }
+      }
+    }
+    List<LeftCode> out = new ArrayList<>();
+    java.util.Map<String, String> current = new java.util.HashMap<>();
+    work.forEach((key, w) -> {
+      Path dir = Path.of(w.worktree());
+      if (open.contains(key) || !Files.exists(dir)) {
+        return;
+      }
+      try {
+        String at = current.computeIfAbsent(w.worktree(), d -> git.currentBranch(dir));
+        if (!w.branch().equals(at) && git.parked(dir, w.branch()) == null) {
+          return;
+        }
+        int n = pending(w).size();
+        if (n > 0) {
+          out.add(new LeftCode(w.repo(), w.branch(), closed.get(key).stream().map(s -> s.task().id()).toList(), n));
+        }
+      } catch (RuntimeException e) {
+        // a repo that cannot be read now (moved, no git): nothing to say about it
+      }
+    });
+    return out;
   }
 
   /** Files the ticket changed since its base: committed ones plus what is still only on disk. */
@@ -504,17 +587,17 @@ public class TicketGitService {
   }
 
   /**
-   * PMO "Tạm dừng" / "Kết thúc task": the code Dev left on the ticket branch becomes a WIP commit carrying the ticket code (same
-   * scope and secret checks as any commit), so nothing is left uncommitted while the ticket waits or once it is Done. A repo whose
-   * commit is refused keeps its files on disk and the reason goes to the history; code on the base branch itself (direct) is never
-   * committed here. The tree is unchanged, so a gate that passed still holds and the PMO's push later pushes these commits too.
+   * PMO "Tạm dừng": the code Dev left on the ticket branch becomes a WIP commit carrying the ticket code (same scope and secret checks
+   * as any commit), so nothing is left uncommitted while the ticket waits. A repo whose commit is refused keeps its files on disk and
+   * the reason goes to the history; code on the base branch itself (direct) is never committed here. The tree is unchanged, so a gate
+   * that passed still holds and the PMO's push later pushes these commits too. Closing a ticket never commits (BR-11).
    */
-  public synchronized List<String> commitWip(String project, String id, boolean finish, Actor actor) {
+  public synchronized List<String> commitWip(String project, String id, Actor actor) {
     if (actor != Actor.PMO) {
-      throw new PmoOnlyException("Chỉ PMO được " + (finish ? "kết thúc" : "tạm dừng") + " ticket");
+      throw new PmoOnlyException("Chỉ PMO được tạm dừng ticket");
     }
     Stored s = tasks.stored(project, id);
-    String why = finish ? "PMO kết thúc task" : "PMO tạm dừng";
+    String why = "PMO tạm dừng";
     DevState dev = tasks.devState(project, s);
     List<String> out = new ArrayList<>();
     for (RepoWork w : dev.repos()) {
@@ -527,7 +610,7 @@ public class TicketGitService {
         continue;
       }
       try {
-        commitRepo(project, tasks.stored(project, id), w.repo(), finish ? "WIP: finished by PMO" : "WIP: paused by PMO", actor);
+        commitRepo(project, tasks.stored(project, id), w.repo(), "WIP: paused by PMO", actor);
         out.add(w.repo());
       } catch (RuntimeException e) {
         tasks.history(s, actor, w.repo(), why, w.repo() + ": chưa commit WIP được (" + e.getMessage()
@@ -562,7 +645,7 @@ public class TicketGitService {
     List<String> names = s.task().repos();
     List<RepoWork> current = dev.repos().stream().filter(w -> names.contains(w.repo())).toList();
     if (current.isEmpty()) {
-      throw new IllegalArgumentException("Chưa có worktree; bấm Bắt đầu triển khai trước");
+      throw new IllegalArgumentException("Ticket chưa mở branch; bấm Bắt đầu triển khai trước");
     }
     current.forEach(this::requireCheckedOut); // before any step runs: gates take minutes, fail now rather than after the first repo
     List<QualityGate.Result> all = new ArrayList<>();
@@ -615,6 +698,9 @@ public class TicketGitService {
     tasks.evidence(project, id, "gate", "Code (commit nền + cây file chưa commit): " + heads.toString().strip() + "\n\n"
         + outputs(md.toString(), outputs, false));
     boolean passed = dev.repos().stream().filter(w -> names.contains(w.repo())).allMatch(w -> w.gateHead() != null);
+    if (passed && !trial && all.stream().allMatch(r -> r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())))) {
+      tasks.check(project, id, Task.GATE_UNCHECKED, null, Actor.DEVMAP); // passed for real, not only on errors the PMO waived
+    }
     recordClean(s, clean, parts, passed, trial);
     tasks.history(s, actor, null, "quality: tách lớp, phân tích tĩnh, unit test", "Chạy quality gate: " + (passed ? "đạt" : "không đạt"));
     writeChanges(project, id); // the code is not committed: changes.md is the record of what the gate ran on
@@ -873,15 +959,21 @@ public class TicketGitService {
    * D-65: the gate fails for a reason outside the ticket (build environment, token) and the PMO checked it by hand. The PMO
    * vouches for the current code of every repo instead of the gate, with a reason kept in tests.md and the audit log, and the
    * ticket goes to SA verification. The code is remembered by its tree, so push later commits and sends exactly what was waived.
+   * kind: a key of {@link #WAIVE}; reason: more words, required for "other". Returns the reason as recorded.
    * The error lines of the last gate stay waived: a later gate of this ticket failing only on them passes, a new error still fails.
    */
-  public synchronized void waiveGate(String project, String id, String reason, Actor actor) {
+  public synchronized String waiveGate(String project, String id, String kind, String reason, Actor actor) {
     if (actor != Actor.PMO) {
       throw new PmoOnlyException("Chỉ PMO được bỏ qua quality gate");
     }
-    if (reason == null || reason.isBlank()) {
-      throw new IllegalArgumentException("Ghi lý do bỏ qua quality gate");
+    if (kind == null || !WAIVE.containsKey(kind)) {
+      throw new IllegalArgumentException("Chọn lý do bỏ qua quality gate: " + String.join(" / ", WAIVE.values()));
     }
+    String more = reason == null ? "" : reason.strip();
+    if (more.isEmpty() && kind.equals("other")) {
+      throw new IllegalArgumentException("Lý do \"khác\" cần ghi rõ");
+    }
+    String why = WAIVE.get(kind) + (more.isEmpty() ? "" : ": " + more);
     Stored s = tasks.stored(project, id);
     if (s.task().status() != TaskStatus.IMPLEMENT) {
       throw new IllegalArgumentException("Chỉ bỏ qua gate khi ticket đang Dev triển khai");
@@ -899,11 +991,13 @@ public class TicketGitService {
       heads.append(heads.isEmpty() ? "" : ", ").append(name).append('@').append(head, 0, 8);
     }
     repo.writeDevState(s.folder(), dev);
-    String note = "PMO bỏ qua quality gate (" + heads + "): " + reason.strip();
+    String note = "PMO bỏ qua quality gate (" + heads + "): " + why;
     String tests = repo.readDoc(s.folder(), "tests.md").orElse("# Test và quality gate – " + id + "\n");
     tasks.writeDoc(project, id, "tests.md", tests + "\n## PMO bỏ qua gate – " + now() + "\n\n" + note + "\n", Actor.DEVMAP);
     tasks.history(s, actor, null, "quality gate, PMO duyệt ngoại lệ", note);
+    tasks.check(project, id, Task.GATE_UNCHECKED, why, actor); // SYNC-35: "Chưa kiểm" from now on, past DONE
     tasks.transition(project, id, TaskStatus.VERIFY.code(), actor);
+    return why;
   }
 
   /**
@@ -1252,7 +1346,7 @@ public class TicketGitService {
   private RepoWork work(String project, Stored s, String repoName) {
     RepoWork w = tasks.devState(project, s).repo(repoName);
     if (w == null) {
-      throw new NoSuchElementException(repoName + ": chưa có worktree");
+      throw new NoSuchElementException(repoName + ": ticket chưa mở branch ở repo này");
     }
     return w;
   }

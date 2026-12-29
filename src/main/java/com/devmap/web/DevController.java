@@ -32,7 +32,8 @@ public class DevController {
   public record DirectRequest(boolean direct) {
   }
 
-  public record WaiveRequest(String reason) {
+  /** kind: a key of TicketGitService.WAIVE (BR-28); reason: more words, required for "other". */
+  public record WaiveRequest(String kind, String reason) {
   }
 
   private final TicketGitService dev;
@@ -100,9 +101,9 @@ public class DevController {
   /** D-65: PMO vouches for the current code instead of the gate; SA verification starts as it does after Dev hands over. */
   @PostMapping("/dev/waive-gate")
   public void waiveGate(@PathVariable String project, @PathVariable String id, @RequestBody WaiveRequest req) {
-    dev.waiveGate(project, id, req.reason(), Actor.PMO);
-    proposals.gateWaived(project, id, req.reason());
-    agents.ask(project, id, "sa", "PMO đã bỏ qua quality gate, lý do: " + req.reason().strip()
+    String why = dev.waiveGate(project, id, req.kind(), req.reason(), Actor.PMO);
+    proposals.gateWaived(project, id, why);
+    agents.ask(project, id, "sa", "PMO đã bỏ qua quality gate, lý do: " + why
         + ". Kiểm chứng ticket; phần gate không chạy được thì đối chiếu với lý do này.", false);
   }
 

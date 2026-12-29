@@ -13,7 +13,6 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
-import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.stereotype.Service;
@@ -76,7 +75,7 @@ public class StallWatchdog {
         LocalDateTime last = lastActivity(p.name(), t);
         boolean stuck = t.status().isRunning() && !agents.busy(p.name(), t.id()) && !agents.waitingQuota(p.name(), t.id())
             && !t.needsYou() && !queued(p.name(), t.id())
-            && PendingItems.questions(summary(p.name(), t.id())).isEmpty() && last != null && last.plusMinutes(minutes).isBefore(now);
+            && tasks.questions(p.name(), t.id()).isEmpty() && last != null && last.plusMinutes(minutes).isBefore(now);
         if (!stuck) {
           stalled.remove(key);
           continue;
@@ -125,14 +124,6 @@ public class StallWatchdog {
       return agents.chat(project, id).messages();
     } catch (RuntimeException e) {
       return List.of();
-    }
-  }
-
-  private String summary(String project, String id) {
-    try {
-      return tasks.readDoc(project, id, "summary.md").content();
-    } catch (NoSuchElementException | IllegalArgumentException e) {
-      return "";
     }
   }
 

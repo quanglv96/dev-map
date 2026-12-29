@@ -219,14 +219,14 @@ class TicketGitServiceTest {
     Path order = Path.of(v.repos().stream().filter(r -> r.repo().equals("order-service")).findFirst().orElseThrow().worktree());
     Files.writeString(order.resolve("stray.txt"), "x");
 
-    assertThatThrownBy(() -> dev.waiveGate("shop", id, "build cần token", Actor.DEV)).isInstanceOf(PmoOnlyException.class);
-    assertThatThrownBy(() -> dev.waiveGate("shop", id, " ", Actor.PMO)).hasMessageContaining("lý do");
+    assertThatThrownBy(() -> dev.waiveGate("shop", id, "env", "build cần token", Actor.DEV)).isInstanceOf(PmoOnlyException.class);
+    assertThatThrownBy(() -> dev.waiveGate("shop", id, "other", " ", Actor.PMO)).hasMessageContaining("cần ghi rõ");
 
-    dev.waiveGate("shop", id, "build cần token GitHub, PMO build tay đạt", Actor.PMO);
+    dev.waiveGate("shop", id, "env", "build cần token GitHub, PMO build tay đạt", Actor.PMO);
     assertThat(tasks.detail("shop", id).task().status()).isEqualTo(TaskStatus.VERIFY);
     assertThat(tasks.readDoc("shop", id, "tests.md").content()).contains("PMO bỏ qua gate", "PMO build tay đạt");
     assertThat(tasks.readDoc("shop", id, "history.md").content()).contains("PMO bỏ qua quality gate");
-    assertThatThrownBy(() -> dev.waiveGate("shop", id, "lần nữa", Actor.PMO)).hasMessageContaining("Dev triển khai");
+    assertThatThrownBy(() -> dev.waiveGate("shop", id, "env", "lần nữa", Actor.PMO)).hasMessageContaining("Dev triển khai");
     assertThat(dev.view("shop", id).repos()).filteredOn(r -> r.repo().equals("order-service")).singleElement()
         .satisfies(r -> assertThat(r.gatePassed()).isTrue());
   }
@@ -245,7 +245,7 @@ class TicketGitServiceTest {
     Files.writeString(order.resolve("Broken.java"), "class Broken { void a() { missingOne(); } }\n");
 
     assertThat(dev.gate("shop", id, Actor.DEV)).anyMatch(r -> !r.passed());
-    dev.waiveGate("shop", id, "WithdrawBearServiceTest lỗi sẵn ở nhánh test", Actor.PMO);
+    dev.waiveGate("shop", id, "known_failures", "WithdrawBearServiceTest lỗi sẵn ở nhánh test", Actor.PMO);
     tasks.forceStatus("shop", id, "implement", "SA trả lại", Actor.PMO);
 
     Files.writeString(order.resolve("Broken.java"), "class Broken {\n  void a() { missingOne(); }\n}\n"); // same error, other line

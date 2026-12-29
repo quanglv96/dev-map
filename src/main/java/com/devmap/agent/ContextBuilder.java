@@ -545,6 +545,10 @@ class ContextBuilder {
   }
 
   private static String task(Role role, Mode mode, Task t) {
+    if (t.status().isClosed()) {
+      return "Ticket ĐÃ ĐÓNG: phiên này chỉ đọc. Trả lời ngay trong câu trả lời; không ghi tài liệu, không đổi trạng thái, không đặt câu "
+          + "hỏi chờ PMO (DevMap từ chối). Việc cần làm thêm thì nêu là gợi ý, PMO sẽ tạo ticket mới hoặc mở lại ticket này.";
+    }
     if (mode == Mode.VERIFY) {
       return "KIỂM CHỨNG: Dev báo xong. Đối chiếu AC với diff ở mọi repo, ghi verify.md, rồi set_status wait_confirm hoặc implement.";
     }
@@ -560,7 +564,7 @@ class ContextBuilder {
     String what = switch (t.status()) {
       case NEW, ANALYSIS -> "PHÂN TÍCH theo action_type trong spec.json; hỏi lại nếu mơ hồ; đủ rồi thì ghi analysis.md, plan.md, "
           + "summary.md và set_status wait_approval.";
-      default -> "Trả lời câu hỏi của PMO; cập nhật tài liệu nếu PMO đổi yêu cầu.";
+      default -> "Trả lời câu hỏi của PMO. Phương án đã chốt thì không sửa analysis.md, plan.md trong phiên này.";
     };
     // a follow-up question must not rebuild the impact table: that is the graph sweep that costs tokens on every answer
     String known = t.repos().isEmpty() ? "" : " Service ảnh hưởng đã xác định " + t.repos()

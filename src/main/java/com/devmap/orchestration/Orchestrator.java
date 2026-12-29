@@ -12,6 +12,7 @@ import com.devmap.orchestration.TriggerRules.Kind;
 import com.devmap.proposal.Proposal;
 import com.devmap.proposal.ProposalService;
 import com.devmap.ticket.Task;
+import com.devmap.ticket.TaskChanged;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
 import com.devmap.ticket.TaskStatus;
@@ -195,6 +196,23 @@ public class Orchestrator {
     }
   }
 
+  /** BR-11: a ticket that closes drops its waiting events at once, so none of them runs if the PMO opens it again. */
+  @EventListener
+  public void onTaskChanged(TaskChanged e) {
+    if (e.taskId() == null) {
+      return;
+    }
+    try {
+      TaskStatus st = tasks.detail(e.project(), e.taskId()).task().status();
+      if (st.isClosed()) {
+        events.read(tasks.folder(e.project(), e.taskId())).stream().filter(x -> x.status().equals("PENDING"))
+            .forEach(x -> mark(e.project(), e.taskId(), x, "SKIPPED", "ticket đã " + st.code()));
+      }
+    } catch (NoSuchElementException | IllegalStateException ex) {
+      // ticket or project gone
+    }
+  }
+
   private SyncEvent mark(String project, String id, SyncEvent e, String status, String note) {
     String at = now();
     return events.update(tasks.folder(project, id), e.id(), x -> x.with(status, status.equals("RUNNING") ? at : x.started(),
@@ -305,7 +323,7 @@ public class Orchestrator {
       return;
     }
     try {
-      if (e.role().equals("SA")) {
+      if (e.role().equals("SA") && !tasks.detail(project, id).task().status().isClosed()) {
         afterSa(fromFirstStart(e, ev), ev);
       }
       if (ev != null) {

@@ -1,13 +1,14 @@
 // A ticket: create form, room tabs (the Documents tab opens the reader page), right column with status and PMO decisions.
 import { t } from "../i18n.js";
-import { STATUSES, WAITS_FOR_PMO, api, diffView, el, fill, markdown, showError } from "../lib.js";
-import { acProgress, actionButtons, displayKey, gateQuestion, steps, tone } from "../flow.js";
+import { STATUSES, WAITS_FOR_PMO, api, diffView, el, fill, isClosed, markdown, showError } from "../lib.js";
+import { acProgress, actionButtons, displayKey, gateBadge, gateQuestion, steps, tone } from "../flow.js";
 import { askAgent, placeChat, renderChat } from "./chat.js";
 import { renderConflicts, syncStatus } from "../sync.js";
 import { jiraCard, jiraChip, menuItem as jiraMenuItem, statusHint } from "./jira.js";
 import { remindedLater } from "../away.js";
 
 const selectedTab = new Map();
+let draft = ""; // request text the next "new ticket" form starts with
 
 const base = (project, id) => `/api/projects/${encodeURIComponent(project)}/tasks/${encodeURIComponent(id)}`;
 
@@ -53,6 +54,8 @@ export function renderNewTask(mid, project, onCreated) {
       showError(status, err);
     }
   });
+  form.elements.request.value = draft;
+  draft = "";
   mid.replaceChildren(el("h2", {}, t("createTicket")), form);
 }
 
@@ -94,7 +97,7 @@ function renderCode(box, project, detail, dev) {
     return el("section", { class: "card" },
       el("div", { class: "row" },
         el("strong", { class: "grow" }, r.repo),
-        el("span", { class: `badge ${r.gatePassed ? "done" : "wait_approval"}` }, r.gatePassed ? t("gatePassed") : t("gateNotPassed"))),
+        el("span", { class: `badge ${gateBadge(r.gate)[1]}` }, t(gateBadge(r.gate)[0]))),
       el("small", { class: "muted path" }, `${r.branch} ← ${r.baseBranch} @${short(r.baseCommit)} · ${r.worktree}`),
       el("p", { class: "small" }, r.pushedHead ? t("pushedAt", { sha: short(r.pushedHead) }) : t("notPushed")),
       r.commits.length ? el("ul", { class: "small" }, r.commits.map((c) => el("li", {}, c))) : el("p", { class: "muted small" }, t("noCommits")),
@@ -165,28 +168,6 @@ function renderHandoff(project, task) {
       }
     } }, t("handoffResume")),
     error);
-}
-
-/** Numbered or bulleted items under the "Câu hỏi chờ PMO" heading of summary.md (sa.md asks SA to keep that section). */
-export function pendingQuestions(md) {
-  const lines = (md ?? "").split("\n");
-  const start = lines.findIndex((l) => /^#{1,6}\s*(câu hỏi chờ pmo|questions for (the )?pmo)/i.test(l));
-  if (start < 0) {
-    return [];
-  }
-  const out = [];
-  for (const line of lines.slice(start + 1)) {
-    if (/^#{1,6}\s/.test(line)) {
-      break;
-    }
-    const m = /^\s*(?:\d+[.)]|[-*])\s+(.+)/.exec(line);
-    if (m && !/^\(?(không có|không còn|none|chưa có)/i.test(m[1])) {
-      out.push(m[1].trim());
-    } else if (!m && line.trim() && out.length) {
-      out[out.length - 1] += ` ${line.trim()}`;
-    }
-  }
-  return out;
 }
 
 /** Questions tab: each open question of the agent with its own answer box; one send starts one new session with all answers.
@@ -270,7 +251,7 @@ function gateSummary(dev, openCode) {
   return dev.repos.length ? el("div", { class: "gate-summary" },
     dev.repos.map((r) => el("div", { class: "row small" },
       el("span", { class: "grow path" }, r.repo),
-      el("span", { class: `badge ${r.gatePassed ? "done" : "wait_approval"}` }, r.gatePassed ? t("gatePassed") : t("gateNotPassed")))),
+      el("span", { class: `badge ${gateBadge(r.gate)[1]}` }, t(gateBadge(r.gate)[0])))),
     el("button", { type: "button", class: "link small", onclick: openCode }, t("viewCode"))) : null;
 }
 
@@ -548,15 +529,11 @@ function waivableRepos(task, dev, activity) {
     ? dev.repos.filter((r) => task.repos.includes(r.repo) && !r.gatePassed).map((r) => r.repo) : [];
 }
 
-/** D-106: one click skips the gate; the reason is the one the agent wrote in its question, else where the PMO clicked. */
+/** D-106 / BR-28: opens the skip form right there; the PMO picks why, the agent's own words are filled in as the detail. */
 function waiveButton(boxes, project, task, dev, error, question) {
-  const reason = question ? /lý do:\s*([^)]+)\)/i.exec(question)?.[1].trim() ?? question : t("gateCard.reason");
-  const button = el("button", { type: "button", class: "primary", onclick: async () => {
-    button.disabled = true;
-    await waiveNow(boxes.form, project, task, dev, error, reason);
-    button.disabled = false;
-  } }, t("waiveGate"));
-  return button;
+  const reason = question ? /lý do:\s*([^)]+)\)/i.exec(question)?.[1].trim() ?? question : "";
+  return el("button", { type: "button", class: "primary",
+    onclick: () => waiveBox(boxes.form, project, task, dev, error, reason) }, t("waiveGate"));
 }
 
 /** D-106: the last gate failed (or the agent asks about it): the decision is two buttons, not a question to type an answer to. */
@@ -642,7 +619,7 @@ function roomMenu(project, detail, dev, activity, boxes, risk, error) {
     !closed && dev.repos.length && !dev.direct && !running ? [t("handoff"), () => handoffReview(boxes.review, project, task, error)] : null,
     closed ? null : [t(task.flags?.syncPaused ? "menu.syncResume" : "menu.syncPause"),
       call("/room/pause", { paused: !task.flags?.syncPaused })],
-    closed || running ? null : [t("finishTask"), () => finishBox(boxes.form, project, task, error)],
+    closed ? null : [t("finishTask"), () => finishBox(boxes.form, project, task, error)],
     closed ? null : [t("cancelTask"), () => cancelBox(boxes.form, project, task, error)],
     [t("menu.history"), openDoc(project, task.id, "history.md")],
     queued ? [t("implementPause"), () => window.dispatchEvent(new Event("queue-pause"))] : null,
@@ -650,7 +627,7 @@ function roomMenu(project, detail, dev, activity, boxes, risk, error) {
     from === "implement" && dev.repos.length ? [t("runGate"), call("/dev/gate")] : null,
     from === "implement" ? [t("pullBase"), call("/dev/start")] : null,
     from === "implement" && dev.repos.length && !running ? [t("waiveGate"), () => waiveBox(boxes.form, project, task, dev, error)] : null,
-    running ? null : [t("forceStatus"), () => forceBox(boxes.form, project, task, error)],
+    [t("forceStatus"), () => forceBox(boxes.form, project, task, running, error)],
     task.status === "cancelled" ? null : jiraMenuItem(jiraConfig, project, task, error)
   ].filter(Boolean);
   const menu = el("details", { class: "menu" }, el("summary", { "aria-label": t("menu.more"), title: t("menu.more") }, "⋯"),
@@ -678,40 +655,76 @@ function formBox(box, title, hint, fields, sendLabel, onSend, error) {
   box.querySelector("textarea, select")?.focus();
 }
 
-/** 10.7: cancel always asks, and says the documents and unfinished code stay and the ticket can be restored. */
-function cancelBox(box, project, task, error) {
-  const area = el("textarea", { rows: 3, placeholder: t("cancelReason") });
-  formBox(box, t("cancelTask"), t("cancelHint"), area, t("cancelConfirm"),
-    () => post(project, task.id, "/cancel", { reason: area.value }, error), error);
+/** BR-12: what closing the ticket leaves behind, read when the box opens: open questions, uncommitted files per repo, gate, push. */
+function closeFacts(project, task) {
+  const box = el("ul", { class: "small close-facts" }, el("li", { class: "muted" }, t("loading")));
+  api(`${base(project, task.id)}/close-check`).then((c) => fill(box,
+    c.running ? el("li", {}, t("close.running")) : null,
+    el("li", {}, c.questions || c.proposals ? t("close.asked", { n: c.questions, p: c.proposals }) : t("close.nothingAsked")),
+    c.uncommitted.length ? c.uncommitted.map((r) => el("li", { class: "warn" }, t("close.dirty", { repo: r.repo, n: r.files })))
+      : el("li", {}, t("close.clean")),
+    el("li", {}, `${t("gateRow")}: ${t(gateBadge(c.gate)[0])}`),
+    c.pushed ? null : el("li", { class: "warn" }, t("close.notPushed"))), (err) => showError(box, err));
+  return box;
 }
 
-/** PMO closes the ticket as Done by hand: no gate, no push; then SA reviews the code and updates the documents. */
+/** 10.7: cancel always asks, and says what stays; "it is in fact done" closes the ticket as Done instead (BR-28). */
+function cancelBox(box, project, task, error) {
+  const area = el("textarea", { rows: 3, placeholder: t("cancelReason") });
+  const done = el("input", { type: "checkbox" });
+  formBox(box, t("cancelTask"), t("cancelHint"), [closeFacts(project, task), area,
+    el("label", { class: "check" }, done, " ", t("cancelIsDone"))], t("cancelConfirm"),
+  () => post(project, task.id, done.checked ? "/finish" : "/cancel", { reason: area.value }, error), error);
+}
+
+/** PMO closes the ticket as Done by hand: no gate, no commit, no push; then SA reads the code and leaves suggestions. */
 function finishBox(box, project, task, error) {
   const area = el("textarea", { rows: 3, placeholder: t("finishReason") });
-  formBox(box, t("finishTask"), t("finishHint"), area, t("finishTask"),
+  formBox(box, t("finishTask"), t("finishHint"), [closeFacts(project, task), area], t("finishTask"),
     () => post(project, task.id, "/finish", { reason: area.value }, error), error);
 }
 
-/** D-72 / D-92: way out of a stuck ticket, to any other status; reason required, no agent started. */
-function forceBox(box, project, task, error) {
-  const pick = el("select", {}, STATUSES.filter((s) => s !== task.status).map((s) => el("option", { value: s }, t(`status.${s}`))));
+/** D-72 / D-92: way out of a stuck ticket, to any other status; reason required. While an agent runs: only to a closed status. */
+function forceBox(box, project, task, running, error) {
+  const pick = el("select", {}, STATUSES.filter((s) => s !== task.status && (!running || isClosed({ status: s })))
+    .map((s) => el("option", { value: s }, t(`status.${s}`))));
   const area = el("textarea", { rows: 3, placeholder: t("forceReason") });
   formBox(box, t("forceStatus"), t("forceHint"), [pick, area], t("forceStatus"),
     () => post(project, task.id, "/status", { to: pick.value, reason: area.value }, error), error);
 }
 
+/** BR-14: what SA suggested after the ticket was finished; the PMO turns it into a new ticket. */
+function suggestionCard(task, summary) {
+  const text = rawSection(summary, "gợi ý sau khi xong")?.join("\n").trim();
+  if (task.status !== "done" || !text) {
+    return null;
+  }
+  return el("section", { class: "card note" }, el("strong", {}, t("suggest.title")), markdown(text),
+    /^không có gợi ý/i.test(text) ? null : el("div", { class: "row" }, el("button", { type: "button", class: "secondary small", onclick: () => {
+      draft = `${t("suggest.from", { id: task.id })}\n\n${text}`;
+      location.hash = "new";
+    } }, t("suggest.create"))));
+}
+
 /** D-65: the gate fails outside the ticket and the PMO checked by hand; scope files are approved here, the push commits them later. */
 function waiveBox(box, project, task, dev, error, reason = "") {
-  const area = el("textarea", { rows: 3, placeholder: t("waiveReason") });
+  const kinds = ["env", "no_tests", "known_failures", "urgent", "other"].map((k) =>
+    el("input", { type: "radio", name: "waive-kind", value: k }));
+  const area = el("textarea", { rows: 2, placeholder: t("waiveReason") });
   area.value = reason;
   const dirty = dev.repos.filter((r) => r.uncommitted.length);
   const pending = el("div");
   let approved = false;
-  formBox(box, t("waiveGate"), t("waiveHint"), [area,
+  formBox(box, t("waiveGate"), t("waiveHint"), [el("fieldset", {}, el("legend", {}, t("waiveKind")),
+    kinds.map((k) => el("label", { class: "check" }, k, " ", t(`waive.${k.value}`)))), area,
     dirty.length ? [el("p", { class: "warn small" }, t("waiveDirty")),
       el("ul", { class: "small" }, dirty.flatMap((r) => r.uncommitted.map((f) => el("li", {}, el("code", {}, `${r.repo}/${f}`)))))] : null,
     pending], t("waiveGate"), async () => {
     try {
+      const kind = kinds.find((k) => k.checked)?.value;
+      if (!kind || (kind === "other" && !area.value.trim())) {
+        throw new Error(t(kind ? "waiveOther" : "waiveKind"));
+      }
       const scopes = await Promise.all(dirty.map((r) => api(`${base(project, task.id)}/dev/scope?repo=${encodeURIComponent(r.repo)}`)));
       const secrets = scopes.flatMap((s) => s.secrets);
       if (secrets.length) {
@@ -728,28 +741,12 @@ function waiveBox(box, project, task, dev, error, reason = "") {
         await api(`${base(project, task.id)}/dev/approve`, { method: "POST", body: n });
       }
       selectedTab.set(task.id, "chat");
-      return post(project, task.id, "/dev/waive-gate", { reason: area.value }, error);
+      return post(project, task.id, "/dev/waive-gate", { kind, reason: area.value }, error);
     } catch (err) {
       showError(error, err);
       return false;
     }
   }, error);
-}
-
-/** D-106 one click: skips the gate at once; the form opens only when files still need the PMO's approval or hold secrets. */
-async function waiveNow(box, project, task, dev, error, reason) {
-  try {
-    const scopes = await Promise.all(dev.repos.filter((r) => r.uncommitted.length)
-      .map((r) => api(`${base(project, task.id)}/dev/scope?repo=${encodeURIComponent(r.repo)}`)));
-    if (scopes.some((s) => s.secrets.length || s.needApproval.length)) {
-      waiveBox(box, project, task, dev, error, reason);
-      return;
-    }
-    selectedTab.set(task.id, "chat");
-    await post(project, task.id, "/dev/waive-gate", { reason }, error);
-  } catch (err) {
-    showError(error, err);
-  }
 }
 
 /** "Báo bug / Bổ sung logic" of a Done ticket: SA starts at once from the description. */
@@ -875,7 +872,7 @@ export async function renderTask(mid, right, project, id, state) {
   const body = el("div", { class: "tab-body" });
   const totals = el("span", { class: "small" }, "–");
   const summary = detail.docs.includes("summary.md") ? await readDoc(project, id, "summary.md") : "";
-  const questions = pendingQuestions(summary);
+  const questions = detail.questions;
   const gateRepos = waivableRepos(detail.task, dev, activity);
   const names = [questions.length ? "questions" : null, "chat", "docs", dev.repos.length ? "code" : null].filter(Boolean);
   const saved = selectedTab.get(id);
@@ -950,7 +947,7 @@ export async function renderTask(mid, right, project, id, state) {
   fill(mid, roomHead(project, detail, dev, activity, boxes, error), stepBar(detail, activity),
     el("div", { class: "room-cards" }, shownFlash, blockCard(project, detail, questions, activity, error),
       gateCard(project, detail.task, dev, gateRepos, questions.find(gateQuestion), boxes, error), decision, scope,
-      feedbackCard(project, detail.task, error), error, boxes.form, boxes.review, renderHandoff(project, detail.task), conflicts, notice),
+      feedbackCard(project, detail.task, error), suggestionCard(detail.task, summary), error, boxes.form, boxes.review, renderHandoff(project, detail.task), conflicts, notice),
     tabs, body, actionSlot);
   body.scrollTop = bodyTop; // the tab scrolls on its own now: a refresh keeps where the PMO was reading
   if (mid.dataset.task !== id) {

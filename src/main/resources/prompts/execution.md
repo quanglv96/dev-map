@@ -6,7 +6,7 @@
 - Step 3 (Dev & AI Code Assistant): Implement code, execute local static code analysis (Linter/CI), and confirm completed task status back to PMO.
 
 2. REPOSITORY & SYNC RULES
-- Always execute `git pull` on the target service repository before processing any task or analysis.
+- DevMap brings the base branch up to date itself; agents never run git commands.
 - Do NOT perform a full initial scan or full codebase re-indexing on startup.
 - Track updates incrementally using `git diff`: Only scan and analyze modified or newly added files/modules to update the system topology.
 
@@ -19,4 +19,4 @@
 
 4. QUALITY GATES & CONVENTIONS
 - Enforce strict layer separation (Controller -> Service -> Repository).
-- Every code modification must pass static analysis (ESLint, SonarQube, Checkstyle) and unit tests before confirming task closure to PMO.
+- Every code modification must pass the quality gate DevMap runs (`run_quality_gate`: the lint, build and test tools configured for that repo) before confirming task closure to PMO.

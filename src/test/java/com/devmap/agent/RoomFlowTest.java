@@ -170,6 +170,9 @@ class RoomFlowTest {
       if (agents != null && e instanceof TaskChanged tc) {
         agents.onTaskChanged(tc);
       }
+      if (sync != null && e instanceof TaskChanged tc) {
+        sync.onTaskChanged(tc);
+      }
       if (sync != null && e instanceof AgentService.SessionEnded se) {
         sync.onSessionEnded(se);
       }
@@ -330,7 +333,7 @@ class RoomFlowTest {
     proposals.create("shop", id, new ProposalService.Input("DEV", "QUESTION", gate, null, null, null, List.of(), null));
     tasks.block("shop", id, "env_unavailable", "Môi trường test không chạy được");
 
-    dev.waiveGate("shop", id, "7 test lỗi có sẵn", Actor.PMO);
+    dev.waiveGate("shop", id, "known_failures", "7 test lỗi có sẵn", Actor.PMO);
     proposals.gateWaived("shop", id, "7 test lỗi có sẵn");
 
     assertThat(status(id)).isEqualTo(TaskStatus.VERIFY);
@@ -941,28 +944,6 @@ class RoomFlowTest {
     assertThat(r.status()).isEqualTo(TaskStatus.IMPLEMENT);
     assertThat(fake.calls).hasSize(1);
     assertThat(history(id)).contains("implement → paused", "paused → implement", "pull nhánh nền");
-  }
-
-  /** PMO "Kết thúc task": Done with a reason, then SA reviews the code and updates the documents. */
-  @Test
-  void finishMakesDoneThenSaReviewsCodeAndDocs() throws Exception {
-    String id = implementing("R-FIN");
-    devWrote(id, Map.of(CODE + "Fin.java", "package com.shop.order.service;\n\nclass Fin {\n}\n"), false);
-    assertThatThrownBy(() -> agents.finish("shop", id, " ")).hasMessageContaining("lý do");
-    fake.scripts.add(c -> {
-      assertThat(c.prompt()).contains("PMO đã kết thúc ticket", "git_diff", "Không sửa code", "summary.md");
-      assertThat(status(id)).isEqualTo(TaskStatus.DONE);
-      return "Đã rà code, cập nhật summary.md";
-    });
-    Task t = agents.finish("shop", id, "đã push tay");
-    assertThat(t.status()).isEqualTo(TaskStatus.DONE);
-    Path repo = repos.resolve("order-service");
-    assertThat(git.uncommitted(repo)).isEmpty(); // committed as WIP, never pushed
-    assertThat(git.run(repo, "log", "-1", "--format=%s", t.branch()).output()).contains("WIP: finished by PMO", id);
-    assertThat(dev.view("shop", id).repos().get(0).pushedHead()).isNull();
-    assertThat(fake.calls).hasSize(1);
-    assertThat(agents.chat("shop", id).messages()).last().satisfies(m -> assertThat(m.from()).isEqualTo("SA"));
-    assertThat(history(id)).contains("→ done", "đã push tay");
   }
 
   /** AC-63: cancel then restore keeps documents, branch and WIP; the ticket comes back in ANALYSIS and SA picks it up. */

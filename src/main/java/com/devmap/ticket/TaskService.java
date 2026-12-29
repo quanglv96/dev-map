@@ -9,6 +9,8 @@ import com.devmap.config.RepoConfig;
 import com.devmap.config.Yaml;
 import com.devmap.config.ServiceInfo;
 import com.devmap.git.GitService;
+import com.devmap.proposal.Proposal;
+import com.devmap.proposal.ProposalRepository;
 import com.devmap.secret.SecretMasker;
 import com.devmap.ticket.TaskRepository.Stored;
 import com.github.difflib.DiffUtils;
@@ -54,10 +56,11 @@ public class TaskService {
   /**
    * reapproval: plan.md version when the ticket waits for "chốt lại · v<n>" (FR-87), null for the first approval.
    * FR-122 progress bar: rounds = times the ticket entered each status since the last reopen ("Triển khai ×2"); since = time of
-   * the last status change (how long the PMO has been waited on). blocking: FR-100 flags that need the PMO now.
+   * the last status change (how long the PMO has been waited on). blocking: FR-100 flags that need the PMO now;
+   * questions: what the agents wait for the PMO to answer (none once closed).
    */
   public record Detail(Task task, List<String> docs, List<Action> actions, Integer queuePosition, Integer reapproval,
-      java.util.Map<String, Integer> rounds, String since, List<String> blocking) {
+      java.util.Map<String, Integer> rounds, String since, List<String> blocking, List<String> questions) {
   }
 
   /** The ticket got its own Jira key after its branch was created in some repo. */
@@ -83,6 +86,7 @@ public class TaskService {
   private final RequestCleaner cleaner;
   private final ApplicationEventPublisher events;
   private final GitService git;
+  private final ProposalRepository proposals = new ProposalRepository(); // stateless file access; ProposalService needs this class
 
   public TaskService(ProjectService projects, TaskRepository repo, SecretMasker masker, RequestCleaner cleaner,
       ApplicationEventPublisher events, GitService git) {
@@ -124,7 +128,17 @@ public class TaskService {
       }
     }
     return new Detail(s.task(), repo.docs(s.folder()), actions(from, before), pos < 0 ? null : pos + 1, re, rounds, since,
-        s.task().flags().blocking());
+        s.task().status().isClosed() ? List.of() : s.task().flags().blocking(), questions(s));
+  }
+
+  /** What the agents still wait for the PMO to answer: nothing once the ticket is closed. Every channel asks here (BR-11). */
+  public List<String> questions(String project, String id) {
+    return questions(stored(project, id));
+  }
+
+  private List<String> questions(Stored s) {
+    return s.task().status().isClosed() ? List.of()
+        : repo.readDoc(s.folder(), "summary.md").map(PmoQuestions::list).orElse(List.of());
   }
 
   // a manual move (forceStatus) also starts the time in the new state
@@ -340,6 +354,7 @@ public class TaskService {
   private Task move(String project, Stored s, Task updated, Actor actor, String rule, String why) {
     TaskStatus from = s.task().status();
     TaskStatus to = updated.status();
+    updated = settle(s, updated);
     repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
     updateQueue(dir(project), s.task().id(), to);
     history(s, actor, null, rule, "Chuyển trạng thái " + from.code() + " → " + to.code() + " · " + rule + (why == null ? "" : " · " + why));
@@ -348,6 +363,38 @@ public class TaskService {
       releaseDependents(project, s.task().id());
     }
     return updated;
+  }
+
+  /**
+   * BR-11: whatever way a ticket is closed (push, finish, cancel, manual move), and again when it leaves the closed state (it may have
+   * been closed by an older DevMap): open questions and proposals are closed, flags cleared, one line in history.md. The documents are
+   * written before task.md, so a stop in between leaves an open ticket that can be closed again.
+   */
+  private Task settle(Stored s, Task next) {
+    if (!next.status().isClosed() && !s.task().status().isClosed()) {
+      return next;
+    }
+    String why = next.status() == TaskStatus.CANCELLED ? "ticket bị huỷ" : "không cần trả lời";
+    List<String> did = new ArrayList<>();
+    String old = repo.readDoc(s.folder(), "summary.md").orElse("");
+    int asked = PmoQuestions.list(old).size();
+    if (asked > 0) {
+      repo.writeDoc(s.folder(), "summary.md", PmoQuestions.close(old, why, now()));
+      did.add("đóng " + asked + " câu hỏi");
+    }
+    List<Proposal> open = proposals.list(s.folder()).stream().filter(Proposal::open).toList();
+    open.forEach(p -> proposals.write(s.folder(), p.closed(why, now())));
+    if (!open.isEmpty()) {
+      did.add("đóng " + open.size() + " đề xuất");
+    }
+    if (!s.task().flags().blocking().isEmpty()) {
+      did.add("gỡ cờ " + String.join(", ", s.task().flags().blocking()));
+    }
+    if (!did.isEmpty()) {
+      history(s, Actor.DEVMAP, null, "BR-11", "Dọn khi " + (next.status().isClosed() ? "đóng" : "mở lại") + " ticket: "
+          + String.join("; ", did) + " (" + why + ")");
+    }
+    return next.withFlags(next.flags().settled(), now()).withSelfFix(0);
   }
 
   private boolean docBlank(Stored s, String doc) {
@@ -1019,7 +1066,8 @@ public class TaskService {
   /** FR-88: changes the flags of a ticket; note (may be null) goes to history.md. */
   public synchronized Task flags(String project, String id, UnaryOperator<Task.Flags> change, Actor actor, String note) {
     Stored s = stored(project, id);
-    Task.Flags next = change.apply(s.task().flags());
+    Task.Flags wanted = change.apply(s.task().flags());
+    Task.Flags next = s.task().status().isClosed() ? wanted.settled() : wanted; // nothing raises a flag on a closed ticket
     if (next.equals(s.task().flags())) {
       return s.task();
     }
@@ -1114,7 +1162,7 @@ public class TaskService {
     String now = now();
     repo.writeDoc(s.folder(), entry, "# " + entry.substring(5, entry.length() - 3) + " – " + now + "\n\n" + desc.text() + "\n");
 
-    Task updated = s.task().reopen(now);
+    Task updated = settle(s, s.task().reopen(now));
     if (bug) {
       updated = updated.withCheck("lesson_needed", "bug sau deploy " + entry); // FR-114: regression test + a line in lessons.md
     }
@@ -1148,7 +1196,7 @@ public class TaskService {
       throw new IllegalArgumentException("Ticket đã ở " + to.code());
     }
     SecretMasker.Result why = masker.mask(reason.strip(), project(project).config().secrets());
-    Task updated = s.task().withStatus(to, now()).withPrevious(to == TaskStatus.PAUSED ? from : null);
+    Task updated = settle(s, s.task().withStatus(to, now()).withPrevious(to == TaskStatus.PAUSED ? from : null));
     repo.writeTask(s.folder(), updated, repo.readTaskBody(s.folder()));
     updateQueue(dir(project), id, to);
     history(s, actor, "Đổi trạng thái bằng tay " + from.code() + " → " + to.code() + ", lý do: " + why.text());

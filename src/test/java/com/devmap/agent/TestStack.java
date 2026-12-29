@@ -79,6 +79,9 @@ public final class TestStack {
       if (agent[0] != null && e instanceof TaskChanged tc) {
         agent[0].onTaskChanged(tc);
       }
+      if (sync[0] != null && e instanceof TaskChanged tc) {
+        sync[0].onTaskChanged(tc);
+      }
       if (sync[0] != null && e instanceof AgentService.SessionEnded se) {
         sync[0].onSessionEnded(se);
       }

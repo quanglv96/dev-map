@@ -444,6 +444,16 @@ async function scanNewRepos(button) {
   }
 }
 
+/** BR-13: code closed tickets left uncommitted, on every page of the project; DevMap never deletes it. */
+async function refreshLeftCode() {
+  const left = await api(`${api$}/left-code`).catch(() => []);
+  fill(document.getElementById("left-code-banner"), left.length ? el("details", { class: "left-code" },
+    el("summary", {}, t("leftCode.title", { n: left.length })),
+    el("ul", {}, left.map((l) => el("li", {}, el("strong", {}, l.repo), ` @${l.branch}: `, t("leftCode.files", { n: l.files }), " ",
+      l.tickets.map((id) => [el("a", { href: `#task=${encodeURIComponent(id)}` }, id), " "])))),
+    el("p", { class: "small muted" }, t("leftCode.hint"))) : null);
+}
+
 function newReposCard() {
   if (!newRepos?.length) {
     return newReposNote;
@@ -584,6 +594,7 @@ function listen() {
       await renderTask(mid, right, name, r.id, state);
     }
     renderList();
+    await refreshLeftCode();
   });
   events.addEventListener("graph", () => refreshGraph?.());
   events.addEventListener("agent", async (e) => {
@@ -619,6 +630,7 @@ try {
   await render();
   listen();
   scanNewRepos();
+  refreshLeftCode();
   reportFocus(name, () => (route().view === "task" ? route().id : null));
 } catch (err) {
   document.title = `${name} · DevMap`;

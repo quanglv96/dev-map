@@ -3,7 +3,7 @@
 // the right; its headings open as a table of contents under it in the nav. Editing (analysis, plan, summary) and versions + diff
 // (FR-09) sit in the head of each document.
 import { applyI18n, mountLangSwitch, t } from "./i18n.js";
-import { acProgress } from "./flow.js";
+import { acProgress, gateBadge } from "./flow.js";
 import { changedFunctions, duration, historyStats, testStats } from "./docstats.js";
 import { GLOSSARY, HOME, REF, acStatus, compareVersions, formatted, objects, sections } from "./docview.js";
 import { api, diffView, el, fill, markdown, setFavicon, showError } from "./lib.js";
@@ -102,7 +102,7 @@ function codeSection(dev, functions) {
     dev.repos.map((r) => el("div", { class: "repo-block" },
       el("h3", {}, r.repo),
       el("p", { class: "small" }, el("code", {}, r.branch), ` ← ${r.baseBranch} @ ${short(r.baseCommit)} · head ${short(r.head)} · `,
-        r.gatePassed ? el("span", { class: "ok" }, t("reader.gatePassed")) : el("span", { class: "muted" }, t("reader.gateNot")),
+        el("span", { class: r.gate === "pass" ? "ok" : "muted" }, t(gateBadge(r.gate)[0])),
         r.pushedHead ? ` · push ${short(r.pushedHead)}` : ""),
       r.commits.length ? [el("h4", {}, `${t("reader.commits")} (${r.commits.length})`), el("ul", {}, r.commits.map((c) => el("li",
         { class: "path" }, c)))] : null,

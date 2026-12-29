@@ -999,3 +999,26 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
 - Ticket Done hoặc Đã huỷ, quá 10 ngày không cập nhật (mở lại là một lần cập nhật), không có cờ chặn: danh sách chỉ hiện mã và tiêu đề, bấm
   vào mới tải nội dung. DevMap không đọc phòng chat của chúng để tính trạng thái, `task.md` chỉ đọc lại khi file đổi.
 - Tổng token dự án vẫn tính đủ; số liệu lấy từ `chat.json` của mọi ticket được giữ trong bộ nhớ, chỉ đọc lại file nào đổi.
+
+## D-113 Đóng ticket dọn hết việc đang chờ (BRD tối ưu, GĐ1: BR-11 → BR-13)
+- Mọi đường vào hoặc ra khỏi Done / Đã huỷ (push xong, Kết thúc task, Huỷ, đổi trạng thái bằng tay, mở lại, khôi phục) dùng chung một bước dọn
+  trong `TaskService`: đóng câu hỏi (chỉ đổi tiêu đề mục trong `summary.md`, chữ giữ nguyên), đóng đề xuất (trạng thái mới `CLOSED`), gỡ cờ
+  chặn, một dòng trong `history.md`. Ticket đã đóng từ bản cũ được dọn lúc mở lại.
+- **Kết thúc task không còn tạo commit WIP** (thay phần đó của D-100): code giữ nguyên trên máy. "Tạm dừng" cũng đổi theo ở D-117.
+- Ticket đang chạy agent vẫn kết thúc được: DevMap dừng phiên rồi mới đóng, trong lúc đó không phiên nào mở được.
+- Code chưa commit của ticket đã đóng hiện thành dải cảnh báo ở đầu trang dự án, nêu tên ticket. DevMap không xoá, không commit.
+- Cờ `sync_conflict` không bao giờ được đặt trên ticket trong code hiện tại; xung đột đồng bộ đã hiện ở cấp dự án, nên không phải xử lý thêm.
+
+## D-114 Phiên rà code sau khi xong chỉ gợi ý (BR-14, thay phần rà code của D-100)
+- Chế độ phiên riêng `REVIEW`, chỉ được dùng công cụ đọc. Câu trả lời của SA do DevMap ghi vào mục "Gợi ý sau khi xong" của `summary.md`;
+  SA không còn sửa `summary.md`, `plan.md` trong phiên này. Nút **Tạo ticket mới** điền sẵn nội dung gợi ý.
+- Tắt bằng `-Ddevmap.agent.review-after-finish=false` (mặc định bật, Q4 của BRD).
+- Mọi phiên trên ticket đã đóng (cả hỏi đáp) chỉ có công cụ đọc (INV-2).
+
+## D-115 Bỏ qua gate phải chọn lý do và mang nhãn "Chưa kiểm" (BR-28, thay "một nút bấm" của D-106)
+- Năm lý do: thiếu môi trường, repo không có test, test lỗi sẵn, gấp, khác (phải ghi rõ). Lưu ở `checks.gate_unchecked` của `task.md`.
+- Nhãn giữ tới sau Done và cả khi mở lại; chỉ mất khi gate chạy thật và mọi bước đều đạt. Gate đạt nhờ lỗi đã được bỏ qua vẫn là "Chưa kiểm".
+
+## D-116 Sửa prompt lệch với code (BR-26, BR-27)
+- Tiêu đề thống nhất "Chỗ gọi đã kiểm"; code vẫn nhận tiêu đề cũ. `PromptHeadingsTest` kiểm mọi tiêu đề code đòi đều có trong prompt.
+- `execution.md`, `workflow.md` bỏ SonarQube và `git pull` nên **khác nguyên văn trong SRS**; `docs/SRS.md` giữ nguyên.

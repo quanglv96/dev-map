@@ -1,8 +1,11 @@
 // CR-04 §10: what the PMO sees of a ticket — group in the task list, color, plain-language label, progress steps.
-import { WAITS_FOR_PMO } from "./lib.js";
+import { WAITS_FOR_PMO, isClosed } from "./lib.js";
 
 /** FR-100 blocking flags (same list as Task.Flags.blocking() on the server). */
 export function blocking(task) {
+  if (isClosed(task)) {
+    return [];
+  }
   const f = task.flags ?? {};
   return [f.needsPmo ? "needs_pmo" : null, f.agentError ? "agent_error" : null, f.envUnavailable ? "env_unavailable" : null,
     f.fileOverlap?.length ? "file_overlap" : null, f.baseConflict ? "base_conflict" : null, f.syncConflict ? "sync_conflict" : null]
@@ -14,7 +17,7 @@ export function blocking(task) {
  * something. A session that failed and is being retried is not on the PMO yet (10.8).
  */
 export function needsYou(task, activity = {}) {
-  return WAITS_FOR_PMO.includes(task.status) || blocking(task).length > 0 || Boolean(activity.questions?.[task.id]);
+  return !isClosed(task) && (WAITS_FOR_PMO.includes(task.status) || blocking(task).length > 0 || Boolean(activity.questions?.[task.id]));
 }
 
 /**
@@ -112,3 +115,7 @@ export function actionButtons(status, actions) {
 
 /** D-106: a question whose answer is "skip the gate"; same rule as GATE_QUESTION in ProposalService. */
 export const gateQuestion = (q) => /\bgate\b/i.test(q) && /bỏ qua|skip|waive/i.test(q);
+
+/** Badge of gate_result: [i18n key, css class]. A skipped gate never reads as passed (SYNC-35). */
+export const gateBadge = (gate) => ({ pass: ["gatePassed", "done"], unchecked: ["gateUnchecked", "wait_approval"],
+  fail: ["gateFailed", "cancelled"] })[gate] ?? ["gateNotPassed", "wait_approval"];
