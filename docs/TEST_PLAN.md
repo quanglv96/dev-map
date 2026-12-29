@@ -624,3 +624,11 @@ Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotF
 - [x] SYNC-19, 39, 40, 41, 51: `store.test.js`; BR-17: `flow.test.js`.
 - [x] SYNC-14, 52 trên Telegram: `TelegramFlowTest`. BR-03 qua HTTP: `WebTest`. CLI: `CliTest`.
 - [x] INV-1 → INV-8: `TicketViews.violations` gọi trong các test trên và khi khởi động (`Recovery`).
+
+## BRD tối ưu, GĐ3: màn hình ticket và brief.md
+- [x] SYNC-50: `ticket.test.js` (vùng đang gõ không bị vẽ lại). Đã kiểm trên Edge với server tạm, dữ liệu mẫu: trang đổi trạng thái sau 235 ms,
+      chữ, con trỏ, vùng chọn trong ô chat giữ nguyên.
+- [x] BR-15 → BR-17, BR-19, BR-20: `ticket.test.js`, `flow.test.js`; trên Edge: một thẻ, một nút chính, "Có bản mới" khoá nút Chốt tới khi xem.
+- [x] BR-21, BR-23, BR-24: `BriefTest`, `BriefFlowTest`; BR-22, BR-26: `PromptHeadingsTest`; BR-25: `BriefFlowTest`, `ticket.test.js`.
+- [x] Ticket cũ dùng `analysis.md` đi tiếp được: `RoomFlowTest`, `StateFlowTest` chạy hết trên ticket có `analysis.md`; `BriefFlowTest`.
+- [ ] Với agent thật: SA viết `brief.md` khoảng một trang, đúng 5 mục, đủ nhóm case; Dev ghi mã `AC-n` vào test.

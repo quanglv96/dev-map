@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 
 /**
  * FR-79 hard rule, local and without an LLM: whatever the agent says, a change of an AC line, of the business rules or of the scope in
- * analysis.md, or a new repo in plan.md / the ticket, needs the PMO. Test cases ("Ca kiểm thử", TC-n) may grow without that: a
+ * analysis.md / brief.md, or a new repo in plan.md / the ticket, needs the PMO. Test cases ("Ca kiểm thử", TC-n) may grow without that: a
  * missed case of an existing AC is technical (FR-92 B1).
  */
 public final class ImpactRules {
@@ -23,9 +23,9 @@ public final class ImpactRules {
 
   private static final Pattern HEADING = Pattern.compile("^#{1,6}\\s+(.*)$");
   private static final Pattern TESTS = Pattern.compile("(?iu)(ca kiểm thử|test case|kiểm thử)");
-  private static final Pattern RULES = Pattern.compile("(?iu)(business rule|quy tắc|nghiệp vụ)");
-  private static final Pattern SCOPE = Pattern.compile("(?iu)(phạm vi|scope)");
-  private static final Pattern AC_HEAD = Pattern.compile("(?iu)(\\bac\\b|tiêu chí|acceptance)");
+  private static final Pattern RULES = Pattern.compile("(?iu)(business rule|quy tắc|nghiệp vụ|tính năng này làm gì)");
+  private static final Pattern SCOPE = Pattern.compile("(?iu)(phạm vi|scope|không làm và phần bị ảnh hưởng)");
+  private static final Pattern AC_HEAD = Pattern.compile("(?iu)(\\bac\\b|tiêu chí|acceptance|case cần lưu ý)");
   private static final Pattern AC_LINE = Pattern.compile("(?iu)^[\\s>*|-]*\\**\\s*(AC-?\\d+|given\\b|when\\b|then\\b)");
 
   private ImpactRules() {
@@ -45,16 +45,16 @@ public final class ImpactRules {
       return new Verdict("SCOPE", "plan.md thêm repo/service " + named, true);
     }
     if (analysisBefore.isBlank()) {
-      return new Verdict("TECHNICAL_ONLY", "chưa có analysis.md để so", false);
+      return new Verdict("TECHNICAL_ONLY", "chưa có tài liệu yêu cầu để so", false);
     }
     if (!part(analysisBefore, SCOPE).equals(part(analysisAfter, SCOPE))) {
-      return new Verdict("SCOPE", "đổi mục phạm vi trong analysis.md", false);
+      return new Verdict("SCOPE", "đổi mục phạm vi trong tài liệu yêu cầu", false);
     }
     if (!part(analysisBefore, RULES).equals(part(analysisAfter, RULES))) {
-      return new Verdict("BUSINESS_RULE", "đổi business rule trong analysis.md", false);
+      return new Verdict("BUSINESS_RULE", "đổi business rule trong tài liệu yêu cầu", false);
     }
     if (!acLines(analysisBefore).equals(acLines(analysisAfter))) {
-      return new Verdict("AC", "đổi nội dung AC trong analysis.md", false);
+      return new Verdict("AC", "đổi nội dung AC trong tài liệu yêu cầu", false);
     }
     return new Verdict("TECHNICAL_ONLY", "không đổi AC, business rule, phạm vi", false);
   }

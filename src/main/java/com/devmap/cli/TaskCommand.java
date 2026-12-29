@@ -125,7 +125,8 @@ class TaskCommand implements Runnable {
   }
 
   private static String waits(TicketView v) {
-    return v.needsPmo() ? "cần bạn: " + v.pmoItems().get(0).title() + (v.pmoItems().size() > 1 ? " (+" + (v.pmoItems().size() - 1) + ")" : "")
+    return v.needsPmo() ? "cần bạn: " + v.pmoItems().get(0).title()
+        + (v.pmoItems().size() > 1 ? " (+" + (v.pmoItems().size() - 1) + ")" : "")
         : v.activity() != null ? v.activity().role() + " đang làm" : v.waitingReason() == null ? "" : v.waitingReason();
   }
 

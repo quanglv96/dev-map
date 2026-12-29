@@ -53,7 +53,7 @@ class VerifyFacts {
     String markdown() {
       StringBuilder sb = new StringBuilder("## Dữ kiện kiểm chứng (DevMap tính từ git diff và graph)\n\n### File đã đổi\n");
       files.forEach(f -> sb.append("- ").append(f).append('\n'));
-      sb.append("\n### File không được nêu trong analysis.md/plan.md (có thể lệch phạm vi)\n");
+      sb.append("\n### File không được nêu trong brief.md/plan.md (có thể lệch phạm vi)\n");
       list(sb, outOfScope);
       sb.append("\n### Chữ ký class/method bị đổi hoặc xoá\n");
       list(sb, signatures.stream().map(s -> s.repo() + ":" + s.file() + " `" + s.symbol() + "`: `" + s.before() + "` → `"

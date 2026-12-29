@@ -82,7 +82,7 @@ public class AgentService {
 
   /**
    * Published once a session ended and its slot is free: the orchestration compares the documents with how they were when the
-   * session started (FR-79) and picks the next event of the ticket (FR-82). startVersions: plan.md / analysis.md version then.
+   * session started (FR-79) and picks the next event of the ticket (FR-82). startVersions: plan.md and brief.md (analysis.md) then.
    * waiting: it ran out of tokens and DevMap resumes it when the usage window resets.
    */
   public record SessionEnded(String project, String taskId, String role, String mode, String trigger, int messageId, boolean ok,
@@ -120,10 +120,10 @@ public class AgentService {
   private static final ObjectMapper JSON = new ObjectMapper();
   /** Question of the SA session DevMap starts by itself when the PMO creates a ticket with "analyse now". */
   static final String AUTO_ANALYZE = "Ticket mới: phân tích yêu cầu, đánh giá ảnh hưởng và đề xuất hướng xử lý cho PMO duyệt.";
-  static final String REANALYZE = "PMO yêu cầu phân tích lại: plan.md đã chốt không còn khớp với các quyết định mới. Đọc analysis.md, "
+  static final String REANALYZE = "PMO yêu cầu phân tích lại: plan.md đã chốt không còn khớp với các quyết định mới. Đọc brief.md, "
       + "summary.md, plan.md và code hiện có, ghi plan.md bản mới chỉ gồm phần còn phải làm, rồi set_status wait_approval.";
-  static final String REVISE = "PMO yêu cầu phân tích lại: phương án chưa được chốt. Đọc spec.json, summary.md, analysis.md, plan.md, "
-      + "xem lại phương án, sửa analysis.md và plan.md nếu cần, rồi set_status wait_approval.";
+  static final String REVISE = "PMO yêu cầu phân tích lại: phương án chưa được chốt. Đọc spec.json, summary.md, brief.md, plan.md, "
+      + "xem lại phương án, sửa brief.md và plan.md nếu cần, rồi set_status wait_approval.";
   static final String IMPLEMENT = "Triển khai theo plan.md đã chốt";
   static final String RESUME_DEV = "PMO cho tiếp tục sau khi tạm dừng. DevMap đã pull nhánh nền, code đang làm còn nguyên (chưa "
       + "commit); làm tiếp plan.md từ đó, không làm lại phần đã có.";
@@ -136,14 +136,14 @@ public class AgentService {
       + "đối chiếu với spec.json và plan.md. Chỉ đọc: không sửa code, không ghi tài liệu, không hỏi PMO. Trả lời bằng một danh sách "
       + "ngắn, mỗi gợi ý một dòng \"- \": vấn đề hoặc việc còn lại, ở file nào, nên làm gì. DevMap ghi danh sách này vào mục \""
       + SUGGESTIONS + "\" của summary.md. Không có gì đáng nêu thì trả lời đúng một dòng: Không có gợi ý.";
-  static final String RESUME_SA = "PMO cho tiếp tục ticket. Đọc spec.json, summary.md, analysis.md, plan.md, làm tiếp phần phân tích "
+  static final String RESUME_SA = "PMO cho tiếp tục ticket. Đọc spec.json, summary.md, brief.md, plan.md, làm tiếp phần phân tích "
       + "còn dở rồi set_status wait_approval.";
   static final String RETRY_DEV = "PMO cho chạy tiếp sau khi gỡ cờ chặn. Đọc summary.md, tests.md, làm tiếp từ code hiện có.";
   static final String STALLED_DEV = "Task đứng: không có phiên nào chạy. PMO cho chạy tiếp. Đọc summary.md, tests.md, làm tiếp "
       + "plan.md từ code hiện có, không làm lại phần đã có.";
-  static final String STALLED_SA = "Task đứng: không có phiên nào chạy. PMO cho chạy tiếp. Đọc spec.json, summary.md, analysis.md, "
+  static final String STALLED_SA = "Task đứng: không có phiên nào chạy. PMO cho chạy tiếp. Đọc spec.json, summary.md, brief.md, "
       + "plan.md rồi làm tiếp bước đang dở.";
-  static final String RETRY_SA = "PMO cho chạy tiếp sau khi gỡ cờ chặn. Đọc spec.json, summary.md, analysis.md, plan.md rồi làm tiếp.";
+  static final String RETRY_SA = "PMO cho chạy tiếp sau khi gỡ cờ chặn. Đọc spec.json, summary.md, brief.md, plan.md rồi làm tiếp.";
   static final String FIX_ON_FEEDBACK = "DevMap phân loại góp ý là lỗi code. Sửa theo góp ý, thêm test hồi quy cho đúng lỗi này, "
       + "chạy quality gate rồi set_status verify.";
   private final TaskService tasks;
@@ -969,7 +969,7 @@ public class AgentService {
       Task t = tasks.detail(project, id).task();
       startStatus = t.status();
       startRepos = t.repos();
-      for (String doc : List.of("analysis.md", "plan.md")) {
+      for (String doc : List.of(tasks.requirement(project, id), "plan.md")) {
         try {
           startVersions.put(doc, tasks.readDoc(project, id, doc).versions());
         } catch (NoSuchElementException e) {
@@ -1227,6 +1227,31 @@ public class AgentService {
       restart(project, id, tasks.detail(project, id).task(), "PMO đã duyệt " + repo + ": " + files
           + " trên thẻ duyệt của DevMap. Chạy quality gate rồi làm tiếp từ code hiện có.", RETRY_SA);
     }
+  }
+
+  /** FR-32: the PMO approves every waiting file of the ticket at once; Dev goes on when the ticket is still in the Dev step. */
+  public Task approveScope(String project, String id) {
+    Task t = tasks.detail(project, id).task();
+    List<String> all = new ArrayList<>();
+    for (String repo : t.repos()) {
+      TicketGitService.ScopeCheck check;
+      try {
+        check = dev.checkScope(project, id, repo);
+      } catch (java.util.NoSuchElementException e) {
+        continue; // no branch in this repo
+      }
+      if (!check.needApproval().isEmpty()) {
+        dev.approve(project, id, repo, check.needApproval(), Actor.PMO);
+        check.needApproval().forEach(f -> all.add(repo + "/" + f));
+      }
+    }
+    if (all.isEmpty()) {
+      throw new IllegalArgumentException("Không còn file nào chờ duyệt");
+    }
+    if (t.status() == TaskStatus.IMPLEMENT) {
+      continueAfterApproval(project, id, String.join(", ", t.repos()), all);
+    }
+    return tasks.detail(project, id).task();
   }
 
   /** AC-58 "Bỏ qua bước này": the step no longer counts, verify.md lists it, Dev runs the gate again. */

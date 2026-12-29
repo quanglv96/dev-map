@@ -11,7 +11,6 @@ import com.devmap.sync.SyncService.Status;
 import com.devmap.sync.SyncService.SyncChanged;
 import com.devmap.telegram.AwayModeService;
 import com.devmap.telegram.AwayModeService.AwayChanged;
-import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskChanged;
 import com.devmap.ticket.TaskService;
 import com.devmap.view.TicketView;
@@ -80,7 +79,8 @@ public class TrayService implements TrayActions {
   private long lastRefresh;
   private AwayModeService away;
 
-  public TrayService(ProjectService projects, TaskService tasks, AgentService agents, TicketViews views, SyncService sync, SecretMasker masker,
+  public TrayService(ProjectService projects, TaskService tasks, AgentService agents, TicketViews views, SyncService sync,
+      SecretMasker masker,
       NotificationRepository settings, TrayNotifier notifier, LoginLinks links, StartupShortcut shortcut, Environment env) {
     this.projects = projects;
     this.tasks = tasks;

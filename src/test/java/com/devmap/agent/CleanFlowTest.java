@@ -48,8 +48,8 @@ class CleanFlowTest {
     script(c -> {
       assertThat(tool(c, "find_similar", Map.of("name", "roundAmount", "signature", "BigDecimal roundAmount(BigDecimal amount)")))
           .contains("MoneyUtils.round");
-      tool(c, "write_ticket_doc", Map.of("name", "analysis.md", "content", "# Làm tròn\n\n## Tiêu chí nghiệm thu {#ac}\n"
-          + "- AC-1: Khi tạo đơn Thì số tiền được làm tròn 2 số lẻ\n\n## Ca kiểm thử\n| TC-1 | AC-1 | 0.005 | biên |\n"));
+      tool(c, "write_ticket_doc", Map.of("name", "brief.md", "content", RoomFlowTest.brief("Làm tròn",
+          "Số tiền 0.005 | Làm tròn 2 số lẻ | Lệch sổ")));
       tool(c, "write_ticket_doc", Map.of("name", "plan.md", "content", "## Việc theo repo {#t}\n"
           + "| Mã | Repo | File | Mô tả | AC | Phụ thuộc | Ước lượng | Dùng lại | Được tạo mới | Ước lượng diff |\n"
           + "|---|---|---|---|---|---|---|---|---|---|\n"

@@ -25,7 +25,7 @@ public final class TriggerRules {
   public enum Kind {
     DEV_PROPOSAL("SA", Context.PROPOSAL, EnumSet.of(TaskStatus.ANALYSIS, TaskStatus.WAIT_APPROVAL, TaskStatus.READY,
         TaskStatus.IMPLEMENT, TaskStatus.VERIFY), "SA đang đánh giá đề xuất của Dev",
-        "Dev vừa ghi đề xuất ở trên. Đánh giá: đúng thì cập nhật đúng phần liên quan của plan.md / analysis.md (AC) bằng "
+        "Dev vừa ghi đề xuất ở trên. Đánh giá: đúng thì cập nhật đúng phần liên quan của plan.md / brief.md (AC) bằng "
             + "write_ticket_doc, sai thì giữ nguyên. Phân loại ảnh hưởng và gọi resolve_proposal (APPLIED / REJECTED kèm lý do "
             + "ngắn). Thay đổi chạm AC, business rule hay phạm vi thì affects tương ứng: DevMap sẽ dừng Dev và đưa PMO chốt lại."),
     DOC_CHANGED("DEV", Context.DOC_DIFF, EnumSet.of(TaskStatus.IMPLEMENT), "Dev đang điều chỉnh code theo tài liệu SA vừa đổi",
@@ -39,25 +39,25 @@ public final class TriggerRules {
             + "rồi set_status verify."),
     // retired with test-first (D-88): never enqueued now, kept so an events.json written before still reads
     TRACE_REVIEW("SA", Context.TEXT, EnumSet.of(TaskStatus.IMPLEMENT), "SA đang duyệt bảng AC → test của Dev",
-        "Dev đã viết test trước và chúng fail như mong đợi (bằng chứng ở trên). Đọc trace.md và analysis.md: mỗi AC và mỗi ca biên có "
+        "Dev đã viết test trước và chúng fail như mong đợi (bằng chứng ở trên). Đọc trace.md và brief.md: mỗi AC và mỗi ca biên có "
             + "test chưa, test có kiểm đúng điều AC nói không. Đủ thì approve_trace; thiếu thì write_proposal cho Dev nêu rõ thiếu gì."),
     TRACE_APPROVED("DEV", Context.TEXT, EnumSet.of(TaskStatus.IMPLEMENT), "Dev đang viết code sau khi SA duyệt test",
         "SA đã duyệt trace.md. Viết code cho tới khi các test đó pass, rồi tự kiểm theo mức rủi ro (gate, test bị ảnh hưởng, contract), "
             + "rồi set_status verify."),
     PMO_CODE_CHANGE("SA", Context.TEXT, EnumSet.of(TaskStatus.IMPLEMENT, TaskStatus.VERIFY), "SA đang ghi nhận code PMO tự sửa",
         "PMO tự sửa code trên branch của ticket (commit ở trên; DevMap đã ghi changes.md). Xem git_diff các commit đó, kiểm AC trong "
-            + "analysis.md còn đúng không, ghi nhận vào summary.md. AC hay plan cần đổi thì cập nhật và ghi rõ vì sao."),
+            + "brief.md còn đúng không, ghi nhận vào summary.md. AC hay plan cần đổi thì cập nhật và ghi rõ vì sao."),
     BUG_AFTER_DEPLOY("SA", Context.TEXT, EnumSet.of(TaskStatus.ANALYSIS), "SA đang cập nhật logic đúng theo bug PMO báo",
-        "PMO báo bug sau deploy (ở trên, mục bugs/ tương ứng). Tìm nguyên nhân, cập nhật analysis.md theo logic đúng và thêm case "
+        "PMO báo bug sau deploy (ở trên, mục bugs/ tương ứng). Tìm nguyên nhân, cập nhật brief.md theo logic đúng và thêm case "
             + "mang mã mục bugs/ vào AC trước khi giao Dev; ghi plan.md phần sửa, rồi set_status wait_approval."),
     PMO_CHANGE("SA", Context.PROPOSAL, EnumSet.of(TaskStatus.IMPLEMENT, TaskStatus.VERIFY, TaskStatus.READY),
         "SA đang phân loại thay đổi của PMO",
         "PMO đổi yêu cầu khi đang triển khai (đề xuất ở trên, tác giả PMO). Phân loại: A1 làm rõ kỹ thuật (không đổi AC) thì chỉ bổ "
-            + "sung plan.md; A2 đổi nghiệp vụ/AC/phạm vi thì cập nhật analysis.md. Câu hỏi thuần thì chỉ trả lời. Gọi "
+            + "sung plan.md; A2 đổi nghiệp vụ/AC/phạm vi thì cập nhật brief.md. Câu hỏi thuần thì chỉ trả lời. Gọi "
             + "resolve_proposal với affects đúng mức."),
     PMO_BUG("SA", Context.PROPOSAL, EnumSet.of(TaskStatus.IMPLEMENT, TaskStatus.VERIFY), "SA đang tìm nguyên nhân bug PMO báo",
         "PMO báo bug trong phần đang làm (B1, đề xuất BUG_FOUND ở trên). Tìm nguyên nhân bằng get_snippet, ghi vào plan.md cách sửa "
-            + "và thêm ca kiểm thử (TC) vào analysis.md mục \"Ca kiểm thử\". Chỉ là case bị sót của AC hiện có thì không sửa AC; AC "
+            + "(cột Mô tả của T-n) kèm ca kiểm thử còn thiếu. Chỉ là case bị sót của AC hiện có thì không sửa AC; AC "
             + "sai thì sửa AC (DevMap sẽ đưa PMO chốt lại). resolve_proposal."),
     PMO_BUG_DEV("DEV", Context.PROPOSAL, EnumSet.of(TaskStatus.IMPLEMENT), "Dev đang sửa bug PMO báo",
         "PMO báo bug ở code bạn vừa viết (B1, vị trí ở trên). Viết test tái hiện, sửa, chạy gate. Thấy AC sai thì "
@@ -65,7 +65,7 @@ public final class TriggerRules {
     REANALYZE("SA", Context.TEXT, EnumSet.of(TaskStatus.ANALYSIS, TaskStatus.IMPLEMENT),
         "SA đang cập nhật plan.md theo thay đổi (chuẩn bị chốt lại)",
         "Thay đổi giữa chừng chạm AC/business rule/phạm vi (ở trên); Dev đã dừng, code đang làm giữ nguyên (chưa commit). (1) Cập nhật "
-            + "analysis.md thành bản mới nếu chưa. (2) So code đã viết (git_diff từng repo) với yêu cầu mới, ghi vào plan.md mục "
+            + "brief.md thành bản mới nếu chưa. (2) So code đã viết (git_diff từng repo) với yêu cầu mới, ghi vào plan.md mục "
             + "\"## Ảnh hưởng tới code đang làm\" bảng `file | giữ nguyên / phải sửa / phải bỏ | vì sao`. "
             + "(3) Thêm phần việc mới vào plan."),
     REAPPROVED("DEV", Context.DOC_DIFF, EnumSet.of(TaskStatus.IMPLEMENT), "Dev đang làm phần thay đổi sau khi PMO chốt lại",

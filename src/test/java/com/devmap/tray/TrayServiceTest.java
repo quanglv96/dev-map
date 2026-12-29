@@ -113,7 +113,8 @@ class TrayServiceTest {
     }
     settings.write(NotificationSettings.defaults());
     notifier = new FakeNotifier();
-    tray = new TrayService(projects, tasks, agents, views, sync, new SecretMasker(), settings, notifier, links, new StartupShortcut((Path) null),
+    tray = new TrayService(projects, tasks, agents, views, sync, new SecretMasker(), settings, notifier, links,
+        new StartupShortcut((Path) null),
         env);
     tray.activate(() -> { });
     now = 1_000_000;

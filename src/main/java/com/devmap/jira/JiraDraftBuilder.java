@@ -3,6 +3,7 @@ package com.devmap.jira;
 import com.devmap.config.JiraConfig;
 import com.devmap.secret.SecretMasker;
 import com.devmap.secret.SecretsConfig;
+import com.devmap.ticket.Brief;
 import com.devmap.ticket.DocFormat;
 import com.devmap.ticket.PlanItems;
 import com.devmap.ticket.Task;
@@ -97,8 +98,9 @@ public final class JiraDraftBuilder {
       String parent) {
     List<PlanItems.Item> items = PlanItems.parse(plan).stream().map(JiraDraftBuilder::withoutTestNote).toList();
     Map<String, String> acText = new LinkedHashMap<>();
-    DocFormat.objects("analysis.md", analysis == null ? "" : analysis).stream().filter(o -> o.id().startsWith("AC-"))
-        .forEach(o -> acText.put(o.id(), oneLine(o.text(), o.id())));
+    String req = analysis == null ? "" : Brief.withoutTests(analysis);
+    DocFormat.objects(Brief.nameOf(req), req).stream().filter(o -> o.id().startsWith("AC-"))
+        .forEach(o -> acText.put(o.id(), oneLine(o.text().replaceAll("\\|\\s*" + Brief.WAITING + "\\s*\\|\\s*$", "|"), o.id())));
     Set<String> repos = new LinkedHashSet<>();
     items.stream().map(PlanItems.Item::repo).filter(r -> !r.isBlank()).forEach(repos::add);
     if (repos.isEmpty()) {
@@ -216,8 +218,11 @@ public final class JiraDraftBuilder {
   /** The parent's description (FR-171): Tóm tắt, Phạm vi and the AC table of analysis.md; plan.md's summary when there is none. */
   static String parentDescription(String analysis, String plan) {
     StringBuilder d = new StringBuilder();
-    for (String[] s : new String[][] {{"tom-tat", "Tóm tắt"}, {"pham-vi", "Phạm vi"}, {"ac", "Tiêu chí nghiệm thu"}}) {
-      DocFormat.Section sec = analysis == null || analysis.isBlank() ? null : DocFormat.section("analysis.md", analysis, s[0]);
+    String req = analysis == null ? "" : Brief.withoutTests(analysis);
+    boolean brief = Brief.nameOf(req).equals(Brief.DOC);
+    for (String[] s : new String[][] {{brief ? "lam-gi" : "tom-tat", "Tóm tắt"}, {brief ? "khong-lam" : "pham-vi", "Phạm vi"},
+        {"ac", "Tiêu chí nghiệm thu"}}) {
+      DocFormat.Section sec = req.isBlank() ? null : DocFormat.section(Brief.nameOf(req), req, s[0]);
       if (sec != null && !sec.text().isBlank()) {
         d.append("## ").append(s[1]).append("\n\n").append(sec.text().strip()).append("\n\n");
       }

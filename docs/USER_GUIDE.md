@@ -61,7 +61,7 @@ Trình duyệt tự mở và đăng nhập sẵn (token đổi mỗi lần chạ
    - PMO có thể tự sửa/commit trong worktree (đường dẫn ở cột phải); phiên Dev sau được báo.
 5. **Kiểm chứng** tự chạy: SA đối chiếu AC với diff, ghi `verify.md`. Lệch phạm vi hoặc chữ ký bị đổi mà nơi gọi chưa kiểm → trả về Dev, Dev tự nhận danh sách lỗi. Đạt → "Chờ PMO xác nhận push".
 6. **Xác nhận push**: DevMap kiểm code đúng là code đã qua gate và kiểm chứng, **commit một lần duy nhất** (`<mã>: <tên ticket>`), rồi push lên nhánh làm việc của ticket (không bao giờ vào nhánh bảo vệ, trừ khi chọn "Không tạo branch"). Push lỗi bấm lại thì chỉ push, không commit thêm. Ticket chờ push mà repo cần cho ticket khác: DevMap cất code chưa commit của ticket đó sang một ref riêng (`refs/devmap/parked/…`) và trả lại khi quay về nhánh đó; xác nhận push vẫn commit được dù repo đang ở ticket khác. Ticket sang Done; ngữ cảnh phiên bị xoá, tài liệu giữ lại. Không muốn đưa class test lên remote: bỏ chọn **Push cả class test lên remote** ở Cấu hình dự án (`room.push_tests: false` trong `config.yml`); trên máy vẫn commit và chạy test như cũ, lúc push DevMap đẩy một commit cùng code nhưng file test giữ như ở nhánh nền.
-7. **Báo bug / Bổ sung logic** sau deploy: mở lại cùng mã (về Phân tích, cờ "Mở lại" +1), SA tự cập nhật logic đúng vào analysis.md trước khi giao Dev; tiến trình hiện ở tab Room.
+7. **Báo bug / Bổ sung logic** sau deploy: mở lại cùng mã (về Phân tích, cờ "Mở lại" +1), SA tự cập nhật logic đúng vào brief.md trước khi giao Dev; tiến trình hiện ở tab Room.
 
 Sau khi chốt, ticket vào khung "Hàng đợi Dev" ở cột trái: xếp thứ tự (↑↓) rồi bấm **Dev triển khai**; Dev làm lần lượt, ticket sau bắt đầu khi ticket trước đã qua SA kiểm chứng. Bấm **Tạm dừng triển khai** (ở khung này hoặc trên trang ticket) thì phiên đang chạy vẫn làm xong và ticket kế tiếp chưa bắt đầu. Ticket nào lỗi, bị trả về hoặc không bắt đầu được thì được bỏ qua chờ bạn xử lý, ticket kế tiếp vẫn chạy. Muốn làm riêng một ticket: bấm ▶ ở dòng của ticket hoặc **Dev triển khai** trên trang ticket.
 
@@ -78,6 +78,13 @@ Tick "Quét toàn bộ dự án cho câu này" khi graph thiếu quan hệ: qué
 **Màn hình đã cũ**: nếu ticket vừa đổi ở tab khác, ở Telegram hay do agent, nút bạn bấm sẽ không có tác dụng và màn hình hiện trạng thái mới. Mất kết nối thì các nút đổi trạng thái bị khoá tới khi nối lại.
 
 **Tạm dừng** giữ nguyên code chưa commit trên máy, không tạo commit WIP.
+
+### Đọc màn hình ticket
+- Ba câu ở đầu trang: đang làm gì, có cần bạn không, tiếp theo là gì.
+- Thẻ **Việc cần bạn** chỉ nêu việc quan trọng nhất và một nút chính; mở **Còn n việc** để chọn việc khác.
+- **Xem chi tiết** mở brief kèm nút duyệt. Khi duyệt lại, phần đã đổi được đánh dấu, phần giữ nguyên thu gọn.
+- Đang đọc mà SA ghi bản mới: hiện "Có bản mới", bấm **Xem phần thay đổi** rồi mới chốt được.
+- Bấm nút nào thì nút đó hiện "Đang xử lý…"; bị từ chối thì nút trở lại kèm lý do.
 
 ## 5. Các màn hình khác
 
@@ -221,7 +228,7 @@ Mỗi ticket là một **room** ba thành viên: PMO (bên phải), SA (xanh) v�
 **Đề xuất.** SA, Dev (và câu thay đổi/báo bug của bạn khi đang triển khai) thành thẻ đề xuất: tác giả, loại, mức ảnh hưởng, trạng thái. Bấm vào để xem chi tiết; thẻ "NEEDS_PMO" có nút Đồng ý / Không đồng ý.
 
 **Đồng bộ tự động.** Agent không nói chuyện với nhau, chỉ qua tài liệu và sự kiện:
-- Dev phát hiện bug hay cần đổi giải pháp → SA tự đánh giá và cập nhật plan.md/analysis.md.
+- Dev phát hiện bug hay cần đổi giải pháp → SA tự đánh giá và cập nhật plan.md/brief.md.
 - Thay đổi chỉ kỹ thuật → Dev làm tiếp; bạn thấy thẻ "SA đã cập nhật plan.md (v4) theo đề xuất của Dev" với **Xem diff** và **Hoàn tác**.
 - Thay đổi chạm AC, business rule, phạm vi hay thêm repo → luôn về bạn, kể cả khi agent nói là kỹ thuật: Dev dừng ở điểm an toàn (code giữ nguyên, chưa commit, không push), ticket về Phân tích, SA ghi "Ảnh hưởng tới code đang làm" (giữ / sửa / bỏ) rồi "Chờ PMO chốt · chốt lại". Có thông báo quan trọng ở khay.
 - SA kiểm chứng không đạt → Dev tự nhận danh sách lỗi. Bạn tự commit code trong repo → SA tự ghi nhận và kiểm AC (DevMap kiểm mỗi phút).
@@ -251,12 +258,13 @@ Mỗi tài liệu có bộ mục cố định, mục đầu là **Tóm tắt** (
 
 | File | Mục |
 |---|---|
-| analysis.md | Tóm tắt · Phạm vi · Business rule (BR-n) · Tiêu chí nghiệm thu (AC-n) · Ca kiểm thử · Câu hỏi đã chốt (Q-n) |
+| brief.md | Trang bạn đọc để duyệt, 5 mục: Tính năng này làm gì · Cần sửa gì · Case cần lưu ý (AC-n, cột Test do DevMap điền sau gate) · Không làm · Cần bạn quyết |
+| analysis.md (ticket cũ) | Tóm tắt · Phạm vi · Business rule (BR-n) · Tiêu chí nghiệm thu (AC-n) · Ca kiểm thử · Câu hỏi đã chốt (Q-n) |
 | plan.md | Tóm tắt · Ảnh hưởng · Giải pháp · Quyết định (D-n) · Việc theo repo (T-n) · Rủi ro (R-n) |
 | verify.md | Tóm tắt (có kết luận) · AC → test → kết quả · Thay đổi ngoài AC · Chỗ gọi đã kiểm |
 | summary.md | Trạng thái · Đã chốt · Đang làm · Còn mở (câu hỏi chờ bạn) |
 
-- Mỗi thứ chỉ viết ở một chỗ: nghiệp vụ trong analysis.md, giải pháp trong plan.md, bằng chứng trong verify.md. Chỗ khác ghi mã (ví dụ "theo BR-2"), muốn xem thì mở file gốc.
+- Mỗi thứ chỉ viết ở một chỗ: nghiệp vụ và case trong brief.md, giải pháp trong plan.md, bằng chứng trong verify.md. Chỗ khác ghi mã (ví dụ "theo AC-2"), muốn xem thì mở file gốc.
 - Ticket tạo trước bản này: chạy `devmap docs migrate <dự án>` một lần.
   - DevMap dùng model rẻ chuyển từng tài liệu sang định dạng mới, bản cũ giữ trong `backup/format1/` của ticket.
   - Ticket có dòng "CẦN PMO XEM LẠI" thì mở tab Tài liệu đối chiếu với bản cũ.
@@ -296,7 +304,7 @@ Máy khác (sau đồng bộ) có sẵn cấu hình nhưng không có token: tab
 **Đẩy một ticket**
 - Lúc **tạo ticket** (Jira bật) có thêm mục Jira: chọn **Project Jira** của ticket (mặc định project trong Cấu hình) và nhập **Mã ticket cha** nếu việc đã có issue trên Jira (ví dụ `LB-123`).
   Có ticket cha thì mọi việc `T-n` của ticket thành **Sub-task** của issue đó (không có `T-n` thì chính ticket là một Sub-task), đẩy vào project của ticket cha; DevMap không sửa issue cha.
-- Đến lúc đã chọn, room hiện thẻ vàng **Đẩy lên Jira** với cây issue DevMap dựng từ bảng `T-n` của plan.md và bảng AC của analysis.md (không gọi AI):
+- Đến lúc đã chọn, room hiện thẻ vàng **Đẩy lên Jira** với cây issue DevMap dựng từ bảng `T-n` của plan.md và bảng case của brief.md (không gọi AI):
   - 1 repo, ít việc: một issue.
   - Từ 2 repo, hoặc từ 4 việc `T-n`, hoặc tổng ước lượng > 2 ngày: issue cha + mỗi `T-n` một Sub-task.
   - Từ 4 service hoặc nhiều nhóm tính năng: Epic → Story theo nhóm → Sub-task.

@@ -11,6 +11,7 @@ import com.devmap.config.RoomConfig;
 import com.devmap.orchestration.TriggerRules.Kind;
 import com.devmap.proposal.Proposal;
 import com.devmap.proposal.ProposalService;
+import com.devmap.ticket.Brief;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskChanged;
 import com.devmap.ticket.TaskService;
@@ -377,7 +378,8 @@ public class Orchestrator {
       }
       return;
     }
-    ImpactRules.Verdict hard = ImpactRules.classify(old(project, id, "analysis.md", e), doc(project, id, "analysis.md"),
+    String req = tasks.requirement(project, id);
+    ImpactRules.Verdict hard = ImpactRules.classify(Brief.withoutTests(old(project, id, req, e)), Brief.withoutTests(doc(project, id, req)),
         old(project, id, "plan.md", e), doc(project, id, "plan.md"), repoNames(project), e.startRepos(), t.repos());
     String agent = p == null ? "TECHNICAL_ONLY" : p.agentAffects();
     String affects = Proposal.heavier(hard.affects(), agent);
@@ -474,14 +476,16 @@ public class Orchestrator {
       }
       t = tasks.detail(project, id).task();
     }
-    if (t.status() == TaskStatus.ANALYSIS && !doc(project, id, "plan.md").isBlank() && !doc(project, id, "analysis.md").isBlank()) {
+    if (t.status() == TaskStatus.ANALYSIS && !doc(project, id, "plan.md").isBlank()
+        && !doc(project, id, tasks.requirement(project, id)).isBlank()) {
       tasks.transition(project, id, TaskStatus.WAIT_APPROVAL.code(), Actor.DEVMAP); // SA forgot set_status: the PMO still decides
     }
     if (tasks.detail(project, id).task().status() == TaskStatus.WAIT_APPROVAL) {
       int v = tasks.detail(project, id).reapproval() == null ? 0 : tasks.detail(project, id).reapproval();
       changed.forEach((doc, x) -> agents.card(project, id, Card.doc("SA đã cập nhật " + doc + " (v" + x[1] + ") cho bản chốt lại", doc,
           x[0], x[1])));
-      agents.card(project, id, Card.notice("important", "Chờ PMO chốt lại · v" + v + ": xem analysis.md (AC đổi) và plan.md mục "
+      agents.card(project, id, Card.notice("important", "Chờ PMO chốt lại · v" + v + ": xem "
+          + tasks.requirement(project, id) + " (AC đổi) và plan.md mục "
           + "\"Ảnh hưởng tới code đang làm\" (giữ / sửa / bỏ)."));
     }
   }
@@ -812,7 +816,7 @@ public class Orchestrator {
 
   private Map<String, int[]> changedDocs(String project, String id, Map<String, Integer> start) {
     Map<String, int[]> out = new LinkedHashMap<>();
-    for (String doc : List.of("plan.md", "analysis.md")) {
+    for (String doc : List.of("plan.md", tasks.requirement(project, id))) {
       int before = start.getOrDefault(doc, 0);
       int now = docVersion(project, id, doc);
       if (now > before) {

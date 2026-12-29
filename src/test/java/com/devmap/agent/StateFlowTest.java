@@ -526,7 +526,8 @@ class StateFlowTest {
     assertThatThrownBy(() -> agent[0].verify("shop", id)).hasMessageContaining("đang chạy");
     agent[0].answer("shop", id, "sa", "Hoàn tiền tính sao?", false, true);
     idle(agent[0], id);
-    assertThat(tools.get()).contains("get_spec", "write_proposal", "ask_pmo").doesNotContain("write_ticket_doc", "set_status", "write_file");
+    assertThat(tools.get()).contains("get_spec", "write_proposal", "ask_pmo")
+        .doesNotContain("write_ticket_doc", "set_status", "write_file");
   }
 
   // ---------------------------------------------------------------- flags and the gate

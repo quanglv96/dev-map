@@ -5,14 +5,14 @@ Review diff của ticket (`git_diff`), chỉ báo lỗi **tín hiệu cao**. Bá
 Báo khi:
 - Code sẽ không biên dịch/parse (sai cú pháp, sai kiểu, thiếu import, tham chiếu không tồn tại).
 - Code chắc chắn cho kết quả sai với mọi đầu vào (lỗi logic rõ ràng).
-- Vi phạm rõ một quy tắc của dự án (tách lớp, convention, AC trong analysis.md): trích đúng quy tắc bị vi phạm.
+- Vi phạm rõ một quy tắc của dự án (tách lớp, convention, AC trong brief.md): trích đúng quy tắc bị vi phạm.
 - Lỗ hổng bảo mật trong code mới: injection SQL/lệnh, XSS, path traversal, SSRF, thiếu kiểm quyền, bí mật hay log bí mật trong code, deserialize không an toàn.
 - Lỗi đúng đắn chắc chắn xảy ra: null, biên rỗng, off-by-one, race condition, rò tài nguyên, truy vấn N+1 hoặc vòng lặp không giới hạn trên đường nóng.
 
 Không báo: lỗi có sẵn trước ticket, phong cách/nitpick, thứ linter hay quality gate đã bắt, gợi ý chủ quan, lỗi phụ thuộc đầu vào giả định, chỗ đã chủ ý tắt cảnh báo.
 
 Quy trình:
-1. Đọc diff mọi repo của ticket; đối chiếu từng AC trong analysis.md.
+1. Đọc diff mọi repo của ticket; đối chiếu từng AC trong brief.md.
 2. Mỗi nghi vấn: kiểm lại bằng code thật (`get_snippet`, `search_graph` direction in để xem nơi gọi; Java có `java_diagnostics`/`java_references` nếu được cấp). Chấm độ tin 0–100.
 3. Chỉ giữ nghi vấn **≥ 80**. Mỗi lỗi: `repo:file:dòng`, mô tả, lý do (bug / quy tắc nào), cách sửa cụ thể. Nhóm theo Nghiêm trọng / Quan trọng.
 4. Không có lỗi: ghi "Không có lỗi tín hiệu cao. Đã kiểm bug, bảo mật và quy tắc dự án."

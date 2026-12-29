@@ -101,6 +101,18 @@ class RoomFlowTest {
       """;
   static final String CODE = "src/main/java/com/shop/order/service/";
 
+  /** BR-21: a complete brief.md; every case "Case | Phải xử lý thế nào | Nếu bỏ sót" becomes AC-1, AC-2… */
+  static String brief(String name, String... cases) {
+    StringBuilder rows = new StringBuilder();
+    for (int i = 0; i < cases.length; i++) {
+      rows.append("| AC-").append(i + 1).append(" | ").append(cases[i]).append(" | Chờ |\n");
+    }
+    return "# " + name + "\n\n## 1. Tính năng này làm gì\n- Hiện tại: chưa có\n- Sau khi sửa: có " + name + "\n- Luồng chính: tạo đơn\n\n"
+        + "## 2. Cần sửa gì\n| Chỗ sửa | Hiện tại | Sẽ thành | Vì sao |\n|---|---|---|---|\n| Tạo đơn | chưa có | có | yêu cầu |\n\n"
+        + "## 3. Case cần lưu ý khi code\n| Mã | Case | Phải xử lý thế nào | Nếu bỏ sót | Test |\n|---|---|---|---|---|\n" + rows
+        + "\n## 4. Không làm và phần bị ảnh hưởng\nKhông có\n\n## 5. Cần bạn quyết\nKhông có\n";
+  }
+
   final GitService git = new GitService();
   final FakeAgent fake = new FakeAgent();
   Path repos;
@@ -819,7 +831,7 @@ class RoomFlowTest {
     assertThat(history(id)).contains("plan.md thêm repo/service [payment-service]");
   }
 
-  /** FR-77: PMO edits code by hand → SA records it once; PMO reports a bug after deploy → SA fixes analysis.md before Dev. */
+  /** FR-77: PMO edits code by hand → SA records it once; PMO reports a bug after deploy → SA fixes the requirement before Dev. */
   @Test
   void pmoHandEditsAndBugsAfterDeployReachSa() throws Exception {
     String id = implementing("R-77");
@@ -841,8 +853,8 @@ class RoomFlowTest {
     put(other, "done");
     fake.scripts.add(c -> {
       assertThat(c.prompt()).contains("BUG_AFTER_DEPLOY", "REOPEN_BUG", "Hoàn tiền lần 2 bị trùng");
-      tool(c, "write_ticket_doc", Map.of("name", "analysis.md", "content", "- AC-1 …\n- AC-2: BUG-01 không hoàn hai lần\n\n"
-          + "## Ca kiểm thử\n| TC-1 | AC-2 | hoàn lần 2 → từ chối | biên |\n"));
+      tool(c, "write_ticket_doc", Map.of("name", "brief.md", "content", brief("Hoàn tiền",
+          "Huỷ đơn đã trả | Hoàn đủ tiền | Khách mất tiền", "BUG-01: hoàn lần 2 | Từ chối | Hoàn tiền đôi")));
       tool(c, "write_ticket_doc", Map.of("name", "plan.md", "content", "- sửa idempotency\n"));
       tool(c, "set_status", Map.of("to", "wait_approval"));
       return "ok";

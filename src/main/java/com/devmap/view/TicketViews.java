@@ -30,6 +30,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -147,6 +148,9 @@ public class TicketViews {
     Scheduled run = settled ? null : agents.scheduled(project, id);
     List<Question> open = settled ? List.of() : tasks.questions(project, id);
     List<PmoItem> items = settled ? new ArrayList<>() : items(project, t, open);
+    if (!settled && !working && run == null && lane.list(project, id).stream().noneMatch(e -> e.status().equals("RUNNING"))) {
+      scope(project, t).ifPresent(items::add);
+    }
     List<Blocker> blockers = new ArrayList<>();
     String on = "none";
     String why = st == TaskStatus.PAUSED ? "Đang tạm dừng" : null;
@@ -161,7 +165,7 @@ public class TicketViews {
     if (!settled && asksJira(project, id)) {
       items.add(item("jira", String.valueOf(t.version()), "Đẩy ticket lên Jira?", null, null, t.updated()));
     }
-    items.stream().filter(i -> !List.of("jira", "approve", "confirm", "question", "start", "start_dev").contains(i.kind()))
+    items.stream().filter(i -> !List.of("jira", "approve", "scope", "confirm", "question", "start", "start_dev").contains(i.kind()))
         .forEach(i -> blockers.add(new Blocker(i.title() + (i.detail() == null ? "" : ": " + i.detail()), fix(i.kind()))));
     Holder holder = holder(project);
     return new TicketView(id, t.title(), t.type(), 0, t.updated(), st.code(), t.riskLevel(), doing == null ? null
@@ -239,7 +243,8 @@ public class TicketViews {
       return new Wait("queue", held.isEmpty() ? "Chờ tới lượt" + (at > 0 ? ", thứ " + at : "") + (now == null ? "" : ": " + now
           + " đang làm") : heldText(held), position);
     }
-    items.add(item("start_dev", String.valueOf(t.approvalRound()), "Sẵn sàng, chờ bạn bấm Triển khai", held.isEmpty() ? null : heldText(held),
+    items.add(item("start_dev", String.valueOf(t.approvalRound()), "Sẵn sàng, chờ bạn bấm Triển khai",
+        held.isEmpty() ? null : heldText(held),
         null, t.updated()));
     return new Wait("pmo", items.get(0).title(), position);
   }
@@ -295,6 +300,24 @@ public class TicketViews {
           t.updated()));
     }
     return out;
+  }
+
+  /** FR-32: uncommitted files in a forbidden folder, a DB schema or a dependency file wait for the PMO before the ticket can be pushed. */
+  private Optional<PmoItem> scope(String project, Task t) {
+    if (t.status() != TaskStatus.IMPLEMENT && t.status() != TaskStatus.VERIFY && t.status() != TaskStatus.WAIT_CONFIRM) {
+      return Optional.empty();
+    }
+    List<String> files = new ArrayList<>();
+    for (String repo : t.repos()) {
+      try {
+        dev.checkScope(project, t.id(), repo).needApproval().forEach(f -> files.add(repo + "/" + f));
+      } catch (RuntimeException e) {
+        // no branch in this repo yet, or it cannot be read now
+      }
+    }
+    return files.isEmpty() ? Optional.empty() : Optional.of(item("scope", Integer.toHexString(files.hashCode()),
+        "Cần bạn duyệt " + files.size() + " file nhạy cảm trước khi push", String.join(", ", files), String.join(",", t.repos()),
+        t.updated()));
   }
 
   private static PmoItem item(String kind, String version, String title, String detail, String subject, String since) {

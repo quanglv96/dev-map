@@ -5,9 +5,10 @@
 import { applyI18n, mountLangSwitch, t } from "./i18n.js";
 import { acProgress, gateBadge } from "./flow.js";
 import { changedFunctions, duration, historyStats, testStats } from "./docstats.js";
-import { GLOSSARY, HOME, REF, acStatus, compareVersions, formatted, objects, sections } from "./docview.js";
+import { GLOSSARY, HOME, REF, acStatus, changedSections, compareVersions, formatted, objects, requirementDoc, sections } from "./docview.js";
 import { api, diffView, el, fill, markdown, setFavicon, showError } from "./lib.js";
 import { jiraChip } from "./views/jira.js";
+import { markChanged } from "./views/brief.js";
 
 applyI18n();
 mountLangSwitch(document.getElementById("lang"));
@@ -22,13 +23,14 @@ nav.setAttribute("aria-label", t("reader.jump"));
 /** Nav pages that show several documents one after the other; the overview page also carries the figures and the code. */
 const GROUPS = [
   { key: "overview", docs: ["task.md", "summary.md", "spec.json"] },
-  { key: "analysis", docs: ["analysis.md"] },
+  { key: "analysis", docs: ["brief.md", "analysis.md"] },
   { key: "plan", docs: ["plan.md", "verify.md"] },
   { key: "log", docs: ["history.md", "changes.md"] }];
 const GROUPED = GROUPS.flatMap((g) => g.docs);
 /** Read up front (grouped documents and the figures of the overview); every other document is read when opened. */
 const PRELOAD = [...GROUPED, "tests.md"];
-const EDITABLE = ["analysis.md", "plan.md", "summary.md"];
+/** What the PMO may edit; of the two requirement documents only the one this ticket has (BR-24). */
+const editable = (n) => ["plan.md", "summary.md"].includes(n) || n === requirementDoc(page?.detail.docs ?? []);
 
 const read = (name) => api(`${base}/doc?name=${encodeURIComponent(name)}`).catch(() => null);
 const anchor = (name) => `doc-${name.replace(/[^\w-]/g, "-")}`;
@@ -186,7 +188,8 @@ function formattedView(name, content) {
 
 /** Definitions of AC/BR/Q (analysis.md) and D/T/R (plan.md) for the hover text of the id chips. */
 function definitions() {
-  return { ...objects("analysis.md", page?.docs["analysis.md"]?.content ?? ""), ...objects("plan.md", page?.docs["plan.md"]?.content ?? "") };
+  const req = requirementDoc(page?.detail.docs ?? []);
+  return { ...objects(req, page?.docs[req]?.content ?? ""), ...objects("plan.md", page?.docs["plan.md"]?.content ?? "") };
 }
 
 /** A chip clicked whose definition is in another document: opened after that document shows (show()). */
@@ -201,7 +204,8 @@ function jump(id) {
     return;
   }
   pendingRef = id;
-  location.hash = anchor(HOME[id.split("-")[0]]);
+  const kind = id.split("-")[0];
+  location.hash = anchor(kind === "AC" ? requirementDoc(page.detail.docs) : HOME[kind]);
 }
 
 /**
@@ -212,7 +216,7 @@ function decorate(box, name) {
   const defs = definitions();
   box.querySelectorAll("tr, li, h3").forEach((row) => {
     const m = /^\s*\**((AC|BR|D|Q|R|T)-\d+)\b/.exec(row.textContent);
-    if (m && HOME[m[2]] === name && !document.getElementById(`obj-${m[1]}`) && !box.querySelector(`#obj-${m[1]}`)) {
+    if (m && (HOME[m[2]] === name || (m[2] === "AC" && name === "brief.md")) && !document.getElementById(`obj-${m[1]}`) && !box.querySelector(`#obj-${m[1]}`)) {
       row.id = `obj-${m[1]}`;
     }
   });
@@ -330,7 +334,7 @@ let refreshLater = false;
 function docSection(name, doc) {
   const out = el("div");
   const tools = el("span", { class: "row small" });
-  if (EDITABLE.includes(name)) {
+  if (editable(name)) {
     tools.append(el("button", { type: "button", class: "link", onclick: () => edit() }, t("edit")));
   }
   if (doc && doc.versions > 1) {
@@ -411,7 +415,7 @@ async function load(refresh = false) {
     + `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
   const open = !["done", "cancelled"].includes(task.status);
   const stats = {
-    ac: acProgress(text("analysis.md"), text("verify.md")),
+    ac: acProgress(text(requirementDoc(detail.docs)), text("verify.md")),
     tests: testStats(text("tests.md")),
     hist: historyStats(text("history.md"), open ? stamp : undefined),
     versions: Object.fromEntries(Object.entries(docs).filter(([, d]) => d.versions > 0).map(([n, d]) => [n, d.versions]))
@@ -420,8 +424,26 @@ async function load(refresh = false) {
   const diffs = await Promise.all(dev.repos.map((r) => api(`${base}/dev/diff?repo=${encodeURIComponent(r.repo)}`)
     .then((d) => changedFunctions(d.diff)).catch(() => [])));
   const functions = Object.fromEntries(dev.repos.map((r, i) => [r.repo, diffs[i]]));
-  page = { task, detail, dev, stats, docs, functions, glossary: info.config.docs?.glossary, jira: info.config.jira };
+  const next = { task, detail, dev, stats, docs, functions, glossary: info.config.docs?.glossary, jira: info.config.jira };
+  const req = requirementDoc(detail.docs);
+  const seen = page?.docs[req];
+  if (refresh && seen && docs[req] && docs[req].versions > seen.versions && current().docs.includes(req)) {
+    newVersion(next, req, seen.content); // BR-19: what the PMO is reading is not replaced under their eyes
+    return;
+  }
+  page = next;
   await show(refresh);
+}
+
+/** "Có bản mới [Xem phần thay đổi]" over the document being read; the click shows it with the changed lines marked. */
+function newVersion(next, name, before) {
+  document.getElementById("new-version")?.remove();
+  main.prepend(el("p", { id: "new-version", class: "card note new-version", role: "status" }, t("brief.newVersion"), " ",
+    el("button", { type: "button", class: "link", onclick: async () => {
+      page = next;
+      await show(true);
+      changedSections(before, next.docs[name].content).forEach((s) => markChanged(document.getElementById(anchor(name)), s));
+    } }, t("brief.seeChanges"))));
 }
 
 /**
@@ -447,7 +469,7 @@ async function show(refresh) {
   // a refresh keeps what the PMO was reading: scroll position and the folded parts they opened
   const opened = new Set([...main.querySelectorAll("details[open][data-key]")].map((d) => d.dataset.key));
   const top = main.scrollTop;
-  const sections = cur.docs.filter((n) => page.detail.docs.includes(n) || EDITABLE.includes(n)).map((n) => docSection(n, page.docs[n]));
+  const sections = cur.docs.filter((n) => page.detail.docs.includes(n) || editable(n)).map((n) => docSection(n, page.docs[n]));
   if (cur.key === "overview") {
     // PMO's request first, then the figures, summary and spec, then the code with the functions touched
     const request = page.detail.docs.includes("task.md") ? sections.shift() : null;
@@ -473,7 +495,7 @@ async function show(refresh) {
         e.preventDefault(); // the hash names the page; a heading only scrolls
         document.getElementById(h.id)?.scrollIntoView();
       } }, h.text)))) : null);
-  const shown = GROUPS.filter((g) => g.key === "overview" || g.docs.some((n) => page.detail.docs.includes(n) || EDITABLE.includes(n)));
+  const shown = GROUPS.filter((g) => g.key === "overview" || g.docs.some((n) => page.detail.docs.includes(n) || editable(n)));
   const others = page.detail.docs.filter((n) => !GROUPED.includes(n)).sort();
   fill(nav, el("ul", {}, shown.map((g) => item(g.key, `#group-${g.key}`, groupLabel(g.key))),
     others.map((n) => item(n, `#${anchor(n)}`, label(n)))));

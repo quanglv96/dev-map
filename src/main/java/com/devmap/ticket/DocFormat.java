@@ -42,6 +42,8 @@ public final class DocFormat {
 
   public static final Map<String, List<Sec>> SECTIONS = Map.of(
       "task.md", List.of(sec("tom-tat", "Tóm tắt"), sec("yeu-cau", "Yêu cầu gốc của PMO")),
+      "brief.md", List.of(sec("lam-gi", "Tính năng này làm gì"), sec("can-sua", "Cần sửa gì"), sec("ac", "Case cần lưu ý khi code"),
+          sec("khong-lam", "Không làm và phần bị ảnh hưởng"), sec("can-quyet", "Cần bạn quyết")),
       "analysis.md", List.of(sec("tom-tat", "Tóm tắt"), sec("pham-vi", "Phạm vi"), sec("br", "Business rule"),
           sec("ac", "Tiêu chí nghiệm thu"), sec("case-bien", "Ca kiểm thử"), sec("q", "Câu hỏi đã chốt")),
       "plan.md", List.of(sec("tom-tat", "Tóm tắt"), sec("anh-huong", "Ảnh hưởng"), sec("giai-phap", "Giải pháp"),
@@ -53,12 +55,13 @@ public final class DocFormat {
       "summary.md", List.of(sec("trang-thai", "Trạng thái"), sec("da-chot", "Đã chốt"), sec("dang-lam", "Đang làm"),
           sec("con-mo", "Còn mở")));
 
-  /** FR-135 / FR-136: where each kind of object is defined; other files cite it by id. */
+  /** FR-135 / FR-136: where each kind of object is defined; other files cite it by id. The AC of a new ticket are in brief.md (BR-23). */
   public static final Map<String, String> HOME = Map.of("AC", "analysis.md", "BR", "analysis.md", "Q", "analysis.md",
       "D", "plan.md", "T", "plan.md", "R", "plan.md");
 
   /** Documents DevMap gives a front matter (task.md has its own, history.md and spec.json none). */
-  private static final List<String> FRONT = List.of("analysis.md", "plan.md", "verify.md", "summary.md", "changes.md", "tests.md",
+  private static final List<String> FRONT = List.of("brief.md", "analysis.md", "plan.md", "verify.md", "summary.md", "changes.md",
+      "tests.md",
       "trace.md", "api-tests.md");
 
   public static final Pattern REF = Pattern.compile("\\b(AC|BR|D|Q|R|T)-(\\d+)\\b");
@@ -67,6 +70,11 @@ public final class DocFormat {
       "^(?:\\|\\s*|[-*]\\s+|#{3,6}\\s+)\\**`?((?:AC|BR|D|Q|R|T)-\\d+)`?\\**(?=[\\s|:.)–-]|$)");
 
   private DocFormat() {
+  }
+
+  /** The document that defines objects of this kind, given the one looked at. */
+  static boolean isHome(String kind, String name) {
+    return name.equals(HOME.get(kind)) || kind.equals("AC") && name.equals(Brief.DOC);
   }
 
   private static Sec sec(String id, String title) {
@@ -140,7 +148,7 @@ public final class DocFormat {
 
   /** The known section id of a title without {#id} ("Business rule" → br), else a slug of the title. */
   static String idOf(String name, String title) {
-    String t = fold(title);
+    String t = fold(title).replaceFirst("^\\d+[.)]\\s*", "");
     for (Sec s : SECTIONS.getOrDefault(name, List.of())) {
       if (t.startsWith(fold(s.title()))) {
         return s.id();
@@ -175,7 +183,7 @@ public final class DocFormat {
         continue;
       }
       String id = m.group(1);
-      if (homeOnly && !name.equals(HOME.get(id.substring(0, id.indexOf('-'))))) {
+      if (homeOnly && !isHome(id.substring(0, id.indexOf('-')), name)) {
         continue;
       }
       StringBuilder text = new StringBuilder(lines[i]);
@@ -270,7 +278,7 @@ public final class DocFormat {
     if (start < 0) {
       String title = SECTIONS.getOrDefault(name, List.of()).stream().filter(s -> s.id().equals(id)).map(Sec::title).findFirst()
           .orElseThrow(() -> new IllegalArgumentException(name + " không có mục {#" + id + "}; các mục: " + order));
-      block.add("## " + title + " {#" + id + "}");
+      block.add(name.equals(Brief.DOC) ? "## " + (order.indexOf(id) + 1) + ". " + title : "## " + title + " {#" + id + "}");
       start = end;
     } else {
       block.add(lines.get(start));

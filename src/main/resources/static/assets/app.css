@@ -485,6 +485,17 @@ ul.plain .clamp3 { display: -webkit-inline-box; vertical-align: top; }
 .proposal-dialog::backdrop { background: rgb(0 0 0 / 60%); }
 .proposal-dialog h3 { margin: 0; }
 .jira-dialog { width: min(1000px, 94vw); }
+.answers { margin: 6px 0; }
+.answers p { margin: 2px 0; }
+.headline { font-weight: 600; font-size: 16px; color: var(--text-strong); overflow-wrap: anywhere; }
+.need { color: var(--st-review); }
+.todo-rest { margin-top: 8px; }
+.busy { opacity: .7; cursor: progress; }
+.proposal-body details.same { margin: 6px 0; color: var(--muted); }
+.changed-section { margin: 10px 0; }
+.md tr.changed td, .md li.changed, .md p.changed { background: var(--st-review-bg); }
+.gone { color: var(--muted); }
+.new-version { position: sticky; top: 0; z-index: 5; background: var(--panel); }
 .proposal-body { margin: 8px 0; overflow-wrap: anywhere; }
 .proposal-body pre, .proposal-body table { max-width: 100%; overflow-x: auto; display: block; }
 .col.right > .tabs { margin-top: 0; }

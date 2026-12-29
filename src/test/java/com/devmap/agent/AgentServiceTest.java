@@ -509,9 +509,8 @@ class AgentServiceTest {
     graphs.update("shop", true);
     String id = ticket("NYX-3", "Thêm ghi chú khi tạo đơn ở order-service");
     fake.scripts.add(c -> {
-      tool(c, "write_ticket_doc", Map.of("name", "analysis.md",
-          "content", "# Ghi chú\n\n- AC-1: Given đơn mới When tạo Then lưu ghi chú\n\n## Ca kiểm thử\n"
-              + "| TC-1 | AC-1 | ghi chú rỗng → lưu rỗng | biên |\n"));
+      tool(c, "write_ticket_doc", Map.of("name", "brief.md", "content", RoomFlowTest.brief("Ghi chú",
+          "Ghi chú rỗng | Lưu rỗng | Không tạo được đơn")));
       tool(c, "write_ticket_doc", Map.of("name", "plan.md", "content", "# Plan\n\n- order-service: sửa OrderService.java, thêm test\n"));
       tool(c, "write_ticket_doc", Map.of("name", "summary.md", "content", "Chờ PMO chốt"));
       assertThat(tool(c, "set_repos", Map.of("repos", List.of("nope-service")))).startsWith("ERR");
@@ -745,8 +744,8 @@ class AgentServiceTest {
     String id = ticket("NYX-4", "Hoàn tiền một phần ở payment-service");
     tasks.setRepos("shop", id, List.of(), Actor.PMO); // documents only: no worktree in this flow
     fake.scripts.add(c -> {
-      tool(c, "write_ticket_doc", Map.of("name", "analysis.md", "content", "- AC-1: hoàn tối đa số đã trả\n\n## Ca kiểm thử\n"
-          + "| TC-1 | AC-1 | hoàn đúng bằng số đã trả | biên |\n"));
+      tool(c, "write_ticket_doc", Map.of("name", "brief.md", "content", RoomFlowTest.brief("Hoàn tiền",
+          "Hoàn đúng bằng số đã trả | Hoàn tối đa số đã trả | Hoàn quá tiền")));
       tool(c, "write_ticket_doc", Map.of("name", "plan.md", "content", "- payment-service: PaymentService.java\n"));
       tool(c, "write_ticket_doc", Map.of("name", "summary.md", "content", "Logic: hoàn tối đa số đã trả."));
       tool(c, "set_status", Map.of("to", "wait_approval"));
@@ -760,7 +759,7 @@ class AgentServiceTest {
     }
     assertThat(sessionDir).doesNotExist();
     assertThatThrownBy(() -> inputLog(id, 2)).hasMessageContaining("đã đóng");
-    assertThat(tasks.folder("shop", id).resolve("analysis.md")).exists();
+    assertThat(tasks.folder("shop", id).resolve("brief.md")).exists();
 
     tasks.reopen("shop", id, "bug", "Hoàn tiền lần 2 bị trùng", Actor.PMO);
     fake.scripts.add(c -> {
@@ -781,8 +780,8 @@ class AgentServiceTest {
       assertThat(tool(c, "add_lesson", Map.of("text",
           "Hoàn tiền phải idempotent theo mã đơn; test hồi quy hoàn lần 2"))).contains("lessons.md");
       assertThat(tool(c, "set_status", Map.of("to", "wait_confirm"))).startsWith("ERR").contains("BUG-01");
-      tool(c, "write_ticket_doc", Map.of("name", "analysis.md",
-          "content", "- AC-1: hoàn tối đa số đã trả\n- AC-2 (BUG-01): không hoàn trùng\n"));
+      tool(c, "write_ticket_doc", Map.of("name", "brief.md", "content", RoomFlowTest.brief("Hoàn tiền",
+          "Hoàn đúng bằng số đã trả | Hoàn tối đa số đã trả | Hoàn quá tiền", "BUG-01: hoàn lần 2 | Từ chối | Hoàn tiền đôi")));
       assertThat(tool(c, "set_status", Map.of("to", "wait_confirm"))).contains("wait_confirm");
       return "ok";
     });

@@ -36,9 +36,10 @@ public final class DocLint {
   }
 
   /** FR-138 defaults in estimated tokens; config.yml {@code docs.limits} overrides any of them. */
-  public static final Map<String, Integer> LIMITS = Map.of("summary", 300, "tom-tat", 120, "ac", 60, "br", 60, "giai-phap", 800);
+  public static final Map<String, Integer> LIMITS = Map.of("summary", 300, "tom-tat", 120, "ac", 60, "br", 60, "giai-phap", 800,
+      "brief", 1400, "case", 130);
 
-  private static final List<String> SHARED = List.of("analysis.md", "plan.md", "verify.md", "summary.md");
+  private static final List<String> SHARED = List.of("brief.md", "analysis.md", "plan.md", "verify.md", "summary.md");
   private static final int MIN_WORDS = 8;
   private static final double SAME = 0.8;
 
@@ -65,7 +66,7 @@ public final class DocLint {
         return;
       }
       structure(name, content, out);
-      ids(name, content, defined, out);
+      ids(name, content, sorted, defined, out);
       lengths(name, content, limits, out);
       if (name.equals("plan.md")) {
         workItems(content, out);
@@ -90,17 +91,26 @@ public final class DocLint {
     if (!actual.equals(order)) {
       out.add(new Issue("error", name, "ORDER", "thứ tự mục phải là " + order + ", đang là " + actual));
     }
+    if (name.equals(Brief.DOC)) { // BR-21: exactly these five
+      have.stream().filter(h -> want.stream().noneMatch(w -> w.id().equals(h.id()))).forEach(h -> out.add(new Issue("error", name, "EXTRA",
+          "brief.md chỉ có đúng 5 mục; bỏ mục \"" + h.title() + "\" (phần kỹ thuật ghi vào plan.md)")));
+    }
     if (want.get(0).id().equals("tom-tat") && !ids.isEmpty() && !ids.get(0).equals("tom-tat")) {
       out.add(new Issue("error", name, "ORDER", "mục đầu tiên phải là \"Tóm tắt {#tom-tat}\" (FR-139)"));
     }
   }
 
-  private static void ids(String name, String content, Set<String> defined, List<Issue> out) {
+  private static String home(String kind, Map<String, String> docs) {
+    return kind.equals("AC") ? Brief.of(n -> docs.getOrDefault(n, "")) : DocFormat.HOME.get(kind);
+  }
+
+  private static void ids(String name, String content, Map<String, String> docs, Set<String> defined, List<Issue> out) {
     Set<String> here = new HashSet<>();
     for (Obj o : DocFormat.definitions(name, content, false)) {
-      String home = DocFormat.HOME.get(o.id().substring(0, o.id().indexOf('-')));
-      if (!name.equals(home)) {
-        out.add(new Issue("warn", name, "OUTSIDE_HOME", o.id() + " chỉ định nghĩa ở " + home + "; ở đây ghi mã, không chép nội dung"));
+      String kind = o.id().substring(0, o.id().indexOf('-'));
+      if (!DocFormat.isHome(kind, name)) {
+        out.add(new Issue("warn", name, "OUTSIDE_HOME", o.id() + " chỉ định nghĩa ở " + home(kind, docs)
+            + "; ở đây ghi mã, không chép nội dung"));
       } else if (!here.add(o.id())) {
         out.add(new Issue("error", name, "DUP_ID", o.id() + " được định nghĩa hai lần"));
       }
@@ -112,7 +122,7 @@ public final class DocLint {
   private static void references(Map<String, String> docs, Set<String> defined, List<Issue> out) {
     Set<String> homes = new HashSet<>();
     docs.forEach((name, c) -> {
-      if (DocFormat.HOME.containsValue(name) && DocFormat.format(c) >= DocFormat.VERSION) {
+      if ((DocFormat.HOME.containsValue(name) || name.equals(Brief.DOC)) && DocFormat.format(c) >= DocFormat.VERSION) {
         homes.add(name);
       }
     });
@@ -123,18 +133,21 @@ public final class DocLint {
       Set<String> missing = new LinkedHashSet<>();
       Matcher m = DocFormat.REF.matcher(DocFormat.body(content));
       while (m.find()) {
-        if (homes.contains(DocFormat.HOME.get(m.group(1))) && !defined.contains(m.group())) {
+        if (homes.contains(home(m.group(1), docs)) && !defined.contains(m.group())) {
           missing.add(m.group());
         }
       }
       missing.forEach(id -> out.add(new Issue("error", name, "MISSING_REF", id + " được nhắc tới nhưng không có trong "
-          + DocFormat.HOME.get(id.substring(0, id.indexOf('-'))))));
+          + home(id.substring(0, id.indexOf('-')), docs))));
     });
   }
 
   private static void lengths(String name, String content, Map<String, Integer> limits, List<Issue> out) {
     if (name.equals("summary.md")) {
       over(name, "summary.md", TokenLog.estimate(DocFormat.body(content)), limit(limits, "summary"), out);
+    }
+    if (name.equals(Brief.DOC)) {
+      over(name, "brief.md (khoảng 1 trang)", TokenLog.estimate(DocFormat.body(content)), limit(limits, "brief"), out);
     }
     for (Section s : DocFormat.sections(name, content)) {
       if (s.id().equals("tom-tat")) {
@@ -146,7 +159,8 @@ public final class DocLint {
     for (Obj o : DocFormat.objects(name, content)) {
       String kind = o.id().substring(0, o.id().indexOf('-'));
       if (kind.equals("AC") || kind.equals("BR")) {
-        over(name, o.id(), TokenLog.estimate(o.text()), limit(limits, kind.toLowerCase(java.util.Locale.ROOT)), out);
+        over(name, o.id(), TokenLog.estimate(o.text()), limit(limits,
+            name.equals(Brief.DOC) ? "case" : kind.toLowerCase(java.util.Locale.ROOT)), out);
       }
     }
   }

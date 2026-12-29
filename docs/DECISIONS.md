@@ -1048,3 +1048,28 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
 - **Tạm dừng không tạo commit WIP**: code giữ nguyên trên đĩa. Bàn giao sang máy khác vẫn commit WIP vì phải push.
 - Ticket đứng (không phiên, không lịch, không hàng đợi, không việc chờ) hiện ngay trên màn hình; Telegram và khay chỉ nhắc sau ngưỡng
   `stallMinutes` để không báo nhầm lúc chuyển bước.
+
+## D-120 `brief.md` thay `analysis.md` cho ticket mới (BRD tối ưu, GĐ3: BR-21 → BR-24)
+- Ticket có `analysis.md` không trống thì dùng tiếp `analysis.md`; còn lại dùng `brief.md`. Quyết định theo nội dung, không thêm cờ. Mọi nơi đọc
+  hỏi `Brief.of` / `TaskService.requirement`. Ticket cũ chưa có tài liệu nào sẽ viết `brief.md`.
+- Prompt chỉ dạy `brief.md`; ticket cũ được thêm một đoạn nói rõ nó dùng `analysis.md`. Bảng ngữ cảnh (`docs.context`) giữ tên mục cũ, tự đổi
+  sang mục tương ứng của `brief.md`.
+- `brief.md` không có `BR-n`, `Q-n`, `TC-n`: chỉ còn `AC-n`, mỗi case một dòng. SA chỉ gửi chốt được khi đủ 5 mục và mỗi case có "Phải xử lý
+  thế nào" và "Nếu bỏ sót" (thay cho luật "phải có chữ biên").
+- **Khác nguyên văn SRS** ở tên tài liệu; `docs/SRS.md` giữ nguyên.
+- **Quay về bản cũ:** bản trước không biết `brief.md` nên ticket mới sẽ hiện như chưa có phân tích; file vẫn nằm trong folder ticket.
+
+## D-121 Cột Test do code điền (BR-23)
+- Một case tính là có test khi file test mà ticket thêm hoặc sửa có nêu mã case (`AC-1`, `ac1…`) trên dòng của ticket và bước gate chạy file đó
+  đã chạy. Bước đạt → Đạt. Bước lỗi và lỗi nêu tên lớp test đó → Lỗi. Còn lại → Chưa kiểm. Prompt Dev yêu cầu ghi mã case vào test.
+- Giới hạn: tính theo lớp test, nên một test lỗi làm mọi case trong cùng lớp hiện Lỗi cho tới lần gate sau. Kết quả nói "có test nêu mã này và
+  bước test đạt", không chứng minh test kiểm đúng điều cần kiểm; việc đó vẫn thuộc SA kiểm chứng.
+- Ghi cột Test không tạo bản mới, không tính là đổi yêu cầu. Agent hay PMO sửa cột này thì DevMap trả về giá trị cũ; đổi nội dung case thì về "Chờ".
+
+## D-122 Màn hình ticket: ba câu trả lời, một thẻ việc (BR-15 → BR-20, BR-25)
+- Đầu trang luôn có: đang làm gì, có cần bạn không, tiếp theo là gì. Thẻ "Việc cần bạn" lấy từ `pmoItems` của bản tóm tắt, một nút chính, việc
+  khác nằm trong "Còn n việc". Các câu hỏi gộp thành một việc.
+- Thêm loại việc `scope` (file nhạy cảm chờ duyệt) để thẻ này cũng có trên Telegram; chỉ tính khi không có phiên nào chạy.
+- Trang chia thành vùng, vùng nào đổi dữ liệu mới vẽ lại (`regions.js`). Trước đây trang ngừng cập nhật hoàn toàn khi PMO đang gõ. Tin nhắn và câu
+  trả lời gõ dở giữ được cả khi chuyển tab hay sang ticket khác (mất khi tải lại trang).
+- Phiên bản PMO chốt gần nhất lưu ở `checks.approved_brief`, giữ qua lần mở lại.

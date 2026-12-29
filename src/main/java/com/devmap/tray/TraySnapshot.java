@@ -11,7 +11,10 @@ import java.util.Map;
  */
 public record TraySnapshot(Map<String, Item> items) {
 
-  /** waiting: DECISION or PUSH while the ticket sits at that PMO gate, else null; blocks: the other kinds of TicketView.pmoItems. Key = project/ticket. */
+  /**
+   * waiting: DECISION or PUSH while the ticket sits at that PMO gate, else null; blocks: the other kinds of TicketView.pmoItems.
+   * Key = project/ticket.
+   */
   public record Item(String project, String ticket, NoticeKind waiting, int questions, List<String> blocks) {
 
     public Item {
@@ -68,6 +71,7 @@ public record TraySnapshot(Map<String, Item> items) {
       case "base_conflict" -> "Xung đột khi pull nhánh nền, cần bạn xử lý";
       case "sync_conflict" -> "Xung đột đồng bộ, cần bạn xử lý";
       case "overlap" -> "Chạm cùng file với task khác, cần bạn chọn task làm trước";
+      case "scope" -> "Có file nhạy cảm chờ bạn duyệt trước khi push";
       case "stalled" -> "Ticket đang đứng, cần chạy lại";
       case "start_dev" -> "Sẵn sàng, chờ bạn bấm Triển khai";
       case "jira" -> "Đẩy ticket lên Jira?";

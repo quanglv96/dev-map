@@ -34,7 +34,8 @@ public record TicketView(String ticketId, String title, String type, long revisi
   }
 
   /** Order of importance (BR-16): decisions, questions, environment, agent errors, the rest. */
-  public static final List<String> KINDS = List.of("approve", "confirm", "question", "env", "agent_error", "base_conflict", "sync_conflict",
+  public static final List<String> KINDS = List.of("approve", "scope", "confirm", "question", "env", "agent_error", "base_conflict",
+      "sync_conflict",
       "overlap", "proposal", "needs_pmo", "dependency", "sync_paused", "stalled", "jira", "start_dev", "start");
 
   public record Blocker(String text, String fix) {

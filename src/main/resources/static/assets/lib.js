@@ -1,6 +1,7 @@
 // Small helpers shared by every page: JSON API calls, DOM building, Markdown, project-colored favicon, browser notifications.
 import { marked } from "../vendor/marked.esm.js";
 import DOMPurify from "../vendor/purify.es.js";
+import { t } from "./i18n.js";
 
 /** Markdown → sanitized DOM; documents are written by agents, so never trust their HTML. */
 export function markdown(text) {
@@ -116,6 +117,37 @@ export function settingsNav(body) {
     el("div", { class: "settings-group" }, b.querySelector(".settings-heading")?.textContent ?? ""),
     [...b.querySelectorAll(":scope > section, :scope > .grid2 > section")].map((s) => el("button", { type: "button", class: "settings-link",
       onclick: () => s.scrollIntoView({ behavior: "smooth", block: "start" }) }, title(s)))]));
+}
+
+/**
+ * BR-20: a button that asks the server for something. It says so at once, nothing else on the page changes until the server confirms; a
+ * refusal brings the button back with the reason in error. run() may return a promise.
+ */
+export function actionButton(label, cls, run, error, attrs = {}) {
+  const button = el("button", { type: "button", class: cls, ...attrs, onclick: () => working(button, run, error) }, label);
+  return button;
+}
+
+export async function working(button, run, error) {
+  if (button.disabled) {
+    return;
+  }
+  const label = [...button.childNodes];
+  button.disabled = true;
+  button.classList.add("busy");
+  button.replaceChildren(t("working"));
+  if (error) {
+    showError(error, null);
+  }
+  try {
+    await run();
+  } catch (err) {
+    showError(error ?? button.parentElement, err);
+  } finally {
+    button.disabled = false;
+    button.classList.remove("busy");
+    button.replaceChildren(...label);
+  }
 }
 
 export function showError(target, err) {

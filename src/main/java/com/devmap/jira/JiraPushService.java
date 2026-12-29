@@ -216,7 +216,7 @@ public class JiraPushService {
   }
 
   private Draft build(String project, Task task, JiraConfig cfg, String plan, String parent) {
-    return JiraDraftBuilder.build(task, doc(project, task.id(), "analysis.md"), plan, cfg, masker,
+    return JiraDraftBuilder.build(task, doc(project, task.id(), tasks.requirement(project, task.id())), plan, cfg, masker,
         projects.get(project).config().secrets(), parent);
   }
 

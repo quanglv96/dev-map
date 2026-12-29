@@ -676,6 +676,7 @@ public class TicketGitService {
         + (skipped.isEmpty() ? "" : "\n_PMO bỏ qua (môi trường test không chạy được): " + skipped + "_\n"));
     CleanCodeConfig clean = tasks.project(project).config().cleanCode();
     List<CleanReport.Part> parts = new ArrayList<>();
+    Map<String, String> proved = new java.util.HashMap<>(); // BR-23
     for (RepoWork w : current) {
       Path wt = Path.of(w.worktree());
       String code = git.workTree(wt, w.branch()); // before the run: an edit made while the gate runs is not what passed
@@ -686,6 +687,7 @@ public class TicketGitService {
       List<String> failures = results.stream().flatMap(r -> r.steps().stream())
           .filter(st -> !st.passed() && !skipped.contains(st.name())).flatMap(st -> errors(st).stream()).distinct().toList();
       boolean passed = passes(results, skipped, w);
+      CaseTests.add(proved, tests(wt, w), results);
       dev = dev.with(w.withGate(passed ? code : null, failures));
       all.addAll(results);
       md.append("\n## ").append(w.repo()).append(" – ").append(passed ? "ĐẠT" : "KHÔNG ĐẠT").append("\n\n");
@@ -716,8 +718,11 @@ public class TicketGitService {
     StringBuilder heads = new StringBuilder();
     current.forEach(w -> heads.append(w.repo()).append('@').append(git.head(Path.of(w.worktree()))).append(" tree ")
         .append(git.workTree(Path.of(w.worktree()), w.branch()), 0, 8).append(' '));
-    tasks.evidence(project, id, "gate", "Code (commit nền + cây file chưa commit): " + heads.toString().strip() + "\n\n"
+    String evidence = tasks.evidence(project, id, "gate", "Code (commit nền + cây file chưa commit): " + heads.toString().strip() + "\n\n"
         + outputs(md.toString(), outputs, false));
+    if (!trial) {
+      tasks.caseTests(project, id, cases -> CaseTests.cells(cases, proved, evidence));
+    }
     boolean passed = dev.repos().stream().filter(w -> names.contains(w.repo())).allMatch(w -> w.gateHead() != null);
     if (passed && !trial && all.stream().allMatch(r -> r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())))) {
       tasks.check(project, id, Task.GATE_UNCHECKED, null, Actor.DEVMAP); // passed for real, not only on errors the PMO waived
@@ -734,6 +739,21 @@ public class TicketGitService {
       failed(project, id, all, skipped); // CR-04 FR-128: Dev fixes it by itself, no pop-up; past the limit it becomes a blocking flag
     }
     return all;
+  }
+
+  /** The test files this ticket touched, with the lines that are its own. */
+  private List<CaseTests.TestFile> tests(Path wt, RepoWork w) {
+    List<CaseTests.TestFile> out = new ArrayList<>();
+    git.changedLines(wt, w.baseCommit()).forEach((file, lines) -> {
+      if (isTestFile(file) && Files.isRegularFile(wt.resolve(file))) {
+        try {
+          out.add(new CaseTests.TestFile(file, CaseTests.pick(Files.readString(wt.resolve(file)), lines)));
+        } catch (java.io.IOException e) {
+          // not text or gone meanwhile: its cases stay "Chưa kiểm"
+        }
+      }
+    });
+    return out;
   }
 
   private static boolean passes(List<QualityGate.Result> results, List<String> skipped, RepoWork w) {
@@ -1020,6 +1040,8 @@ public class TicketGitService {
     String tests = repo.readDoc(s.folder(), "tests.md").orElse("# Test và quality gate – " + id + "\n");
     tasks.writeDoc(project, id, "tests.md", tests + "\n## PMO bỏ qua gate – " + now() + "\n\n" + note + "\n", Actor.DEVMAP);
     tasks.history(s, actor, null, "quality gate, PMO duyệt ngoại lệ", note);
+    tasks.caseTests(project, id, cases -> cases.stream().filter(c -> c.test().equals(Brief.WAITING))
+        .collect(java.util.stream.Collectors.toMap(Brief.Case::id, c -> Brief.UNCHECKED, (a, b) -> a)));
     tasks.check(project, id, Task.GATE_UNCHECKED, why, actor); // SYNC-35: "Chưa kiểm" from now on, past DONE
     tasks.transition(project, id, TaskStatus.VERIFY.code(), actor);
     return why;

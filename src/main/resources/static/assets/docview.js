@@ -5,6 +5,11 @@
 export const REF = /\b(AC|BR|D|Q|R|T)-\d+\b/g;
 export const HOME = { AC: "analysis.md", BR: "analysis.md", Q: "analysis.md", D: "plan.md", T: "plan.md", R: "plan.md" };
 
+/** BR-24: the document with the cases of a ticket: brief.md, or analysis.md of a ticket from before. names: its documents. */
+export const requirementDoc = (names) => (names.includes("analysis.md") ? "analysis.md" : "brief.md");
+
+const isHome = (kind, name) => HOME[kind] === name || (kind === "AC" && name === "brief.md");
+
 /** FR-159 default glossary; config.yml docs.glossary adds or replaces terms. */
 export const GLOSSARY = {
   worktree: "Bản sao riêng của repo cho ticket này, để code đang làm không lẫn với nhánh khác.",
@@ -60,7 +65,7 @@ export function objects(name, text) {
   const out = {};
   for (const line of frontMatter(text).body.split("\n")) {
     const m = /^(?:\|\s*|[-*]\s+|###\s+)\**((AC|BR|D|Q|R|T)-\d+)\b/.exec(line);
-    if (m && HOME[m[2]] === name && !(m[1] in out)) {
+    if (m && isHome(m[2], name) && !(m[1] in out)) {
       out[m[1]] = oneLine(line, m[1]);
     }
   }
@@ -127,4 +132,67 @@ export function compareVersions(name, before, after) {
     }
   }
   return out;
+}
+
+const cells = (line) => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/);
+
+/** Text without marks, links and spaces: the same line in Markdown and as drawn on the page gives the same key. */
+export const plain = (text) => text.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
+
+/** The lines of a section as { key, text }. The "Test" column is DevMap's (BR-23): a new result there is no change of the document. */
+function lineKeys(text) {
+  const out = [];
+  let test = -1;
+  let table = false;
+  for (const line of text.split("\n")) {
+    const row = line.trim().startsWith("|");
+    if (!row) {
+      table = false;
+      const key = plain(line.replace(/^\s*\d+[.)]\s+/, ""));
+      if (key) {
+        out.push({ key, text: line.replace(/^\s*(?:[-*]|\d+[.)])\s+/, "").trim() });
+      }
+      continue;
+    }
+    const c = cells(line);
+    if (!table) { // header
+      table = true;
+      test = c.findIndex((x) => plain(x) === "test");
+      continue;
+    }
+    if (!/^[\s:|-]+$/.test(line)) {
+      const kept = c.filter((_, i) => i !== test);
+      out.push({ key: plain(kept.join("")), text: kept.map((x) => x.trim()).filter(Boolean).join(" · ") });
+    }
+  }
+  return out;
+}
+
+/**
+ * BR-25: the sections of a document next to the version read before: { id, title, text, changed, had, gone }. had: keys of the lines that
+ * were there already; gone: lines that are no longer there. A section that was dropped comes last, with an empty text.
+ */
+export function changedSections(before, after) {
+  const old = new Map(sections(before).map((s) => [s.id, s]));
+  const out = sections(after).map((s) => {
+    const then = lineKeys(old.get(s.id)?.text ?? "");
+    const now = lineKeys(s.text);
+    const had = new Set(then.map((l) => l.key));
+    const has = new Set(now.map((l) => l.key));
+    const gone = then.filter((l) => !has.has(l.key)).map((l) => l.text);
+    const changed = !old.has(s.id) || gone.length > 0 || now.some((l) => !had.has(l.key));
+    old.delete(s.id);
+    return { ...s, changed, had, gone };
+  });
+  return [...out, ...[...old.values()].map((s) => ({ id: s.id, title: s.title, text: "", changed: true, had: new Set(),
+    gone: lineKeys(s.text).map((l) => l.text) }))];
+}
+
+/** The cases of brief.md with what the "Test" column says: { id, result } with result pass | fail | unchecked | waiting. */
+export function briefCases(text) {
+  const says = { đạt: "pass", lỗi: "fail", chưakiểm: "unchecked" };
+  return text.split("\n").filter((l) => /^\|\s*\**AC-\d+\b/.test(l.trim())).map((l) => {
+    const c = cells(l);
+    return { id: /AC-\d+/.exec(c[0])[0], result: says[plain(c.at(-1))] ?? "waiting" };
+  });
 }

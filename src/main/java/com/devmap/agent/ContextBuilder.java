@@ -11,6 +11,7 @@ import com.devmap.graph.Utilities;
 import com.devmap.rule.ConventionService;
 import com.devmap.rule.RuleService;
 import com.devmap.secret.SecretMasker;
+import com.devmap.ticket.Brief;
 import com.devmap.ticket.CleanReport;
 import com.devmap.ticket.DocFormat;
 import com.devmap.ticket.RequestCleaner;
@@ -214,11 +215,12 @@ class ContextBuilder {
       sb.append("\n## PMO yêu cầu sửa (làm trước)\n\n").append(reason).append('\n');
       p.cut("pmo", sb);
     }
-    DocFormat.Section ac = DocFormat.section("analysis.md", raw(project, id, "analysis.md"), "ac");
+    String req = tasks.requirement(project, id);
+    DocFormat.Section ac = DocFormat.section(req, raw(project, id, req), "ac");
     if (ac != null) {
-      files.add("analysis.md#ac");
+      files.add(req + "#ac");
       sb.append("\n## Tiêu chí nghiệm thu\n\n").append(ac.text().strip()).append('\n');
-      p.cut("doc:analysis.md#ac", sb);
+      p.cut("doc:" + req + "#ac", sb);
     }
     CleanReport clean = tasks.clean(project, id);
     if (clean != null) {
@@ -254,6 +256,7 @@ class ContextBuilder {
         .append("Ticket: ").append(t.type()).append(", trạng thái `").append(t.status().code()).append("`, repo ").append(t.repos())
         .append(dev.view(project, id).direct() ? ", code trên nhánh đang checkout của repo (PMO chọn, không tạo branch ticket)"
             : ", branch `" + t.branch() + "`").append(", mở lại ").append(t.reopened()).append(" lần.\n");
+    sb.append(oldLayout(project, id));
     var opt = tasks.options(project, id); // CR-05: the PMO's choices on the create form
     if (opt.pmoTest()) {
       sb.append("PMO tự test: không dựng môi trường hay chạy smoke/integration test. SA ghi mục \"Hướng dẫn PMO tự test\" trong "
@@ -264,7 +267,7 @@ class ContextBuilder {
           + "kết quả mong đợi); không ghi token hay mật khẩu thật, dùng {{token}}. Postman nhập thẳng curl (Import → Raw text).\n");
     }
     p.cut("ticket", sb);
-    String step = step(role, mode, t.status(), !raw(project, id, "analysis.md").isBlank());
+    String step = step(role, mode, t.status(), !raw(project, id, tasks.requirement(project, id)).isBlank());
     Map<String, String> tail = new LinkedHashMap<>();
     if (mode == Mode.VERIFY) {
       List<String> approved = dev.approved(project, id); // what history.md used to tell: never loaded (FR-147)
@@ -276,11 +279,12 @@ class ContextBuilder {
     tail.put("questions", questions(project, id, question, mode));
     tail.put("notes", notes(notes));
     String use = plugins.stepLine(role, mode, t.status());
-    tail.put("task", "\n## Nhiệm vụ\n\n" + task(role, mode, t) + "\n" + (use.isEmpty() ? "" : use + "\n"));
+    tail.put("task", "\n## Nhiệm vụ\n\n" + Brief.named(task(role, mode, t), tasks.requirement(project, id)) + "\n"
+        + (use.isEmpty() ? "" : use + "\n"));
     String asked = "";
     if (question != null && !question.isBlank()) {
       RequestCleaner.Cleaned c = cleaner.clean(question);
-      asked = c.summary().isBlank() ? question : c.summary();
+      asked = Brief.named(c.summary().isBlank() ? question : c.summary(), tasks.requirement(project, id));
       StringBuilder pmo = new StringBuilder("\n## Câu hỏi của PMO (đã làm sạch cục bộ)\n\n").append(asked).append('\n');
       c.constraints().forEach(x -> pmo.append("- Ràng buộc: ").append(x).append('\n'));
       tail.put("pmo", pmo.toString());
@@ -330,7 +334,7 @@ class ContextBuilder {
       }
     }
     Map<String, Item> items = new LinkedHashMap<>();
-    for (String ref : cfg.load(step)) {
+    for (String ref : cfg.load(step).stream().flatMap(r -> Brief.refs(r, tasks.requirement(project, id)).stream()).distinct().toList()) {
       resolve(project, id, ref, asked, docs).forEach(i -> items.putIfAbsent(i.name(), i));
     }
     StringBuilder index = new StringBuilder();
@@ -456,10 +460,10 @@ class ContextBuilder {
         .append("\n\nKhông có lịch sử chat, không có toàn bộ tài liệu ticket: chỉ phần thay đổi dưới đây. Cần thêm thì dùng ")
         .append("get_ticket_docs / get_snippet cho đúng đoạn cần, tối đa 2–3 tầng.\n")
         .append("Ticket: ").append(t.type()).append(", trạng thái `").append(t.status().code()).append("`, repo ").append(t.repos())
-        .append(", branch `").append(t.branch()).append("`.\n");
+        .append(", branch `").append(t.branch()).append("`.\n").append(oldLayout(project, id));
     p.cut("ticket", sb);
     Map<String, String> docs = new LinkedHashMap<>();
-    for (String name : List.of("spec.json", "summary.md", "analysis.md", "plan.md", "verify.md", "changes.md")) {
+    for (String name : List.of("spec.json", "summary.md", tasks.requirement(project, id), "plan.md", "verify.md", "changes.md")) {
       docs.put(name, raw(project, id, name));
     }
     List<Item> items = new ArrayList<>();
@@ -467,7 +471,7 @@ class ContextBuilder {
       switch (ref) {
         case "change" -> { } // always sent, in the tail
         case "refs" -> {
-          for (String r : trigger.refs()) {
+          for (String r : trigger.refs().stream().flatMap(x -> Brief.refs(x, tasks.requirement(project, id)).stream()).toList()) {
             String section = section(project, id, r);
             if (!section.isBlank()) {
               items.add(new Item(r, "Đoạn tài liệu liên quan · " + r, section));
@@ -480,7 +484,7 @@ class ContextBuilder {
             items.add(new Item("graph", "Chữ ký code liên quan (theo location, 1 tầng)", code));
           }
         }
-        default -> items.addAll(resolve(project, id, ref, "", docs));
+        default -> Brief.refs(ref, tasks.requirement(project, id)).forEach(r -> items.addAll(resolve(project, id, r, "", docs)));
       }
     }
     Map<String, String> tail = new LinkedHashMap<>();
@@ -488,7 +492,8 @@ class ContextBuilder {
         : trigger.change()) + "\n");
     tail.put("questions", questions(project, id, trigger.change(), Mode.SYNC));
     tail.put("notes", notes(notes));
-    tail.put("task", "\n## Nhiệm vụ\n\n" + trigger.task() + " Luôn ghi summary.md cuối phiên (chỉ sửa mục của mình: "
+    tail.put("task", "\n## Nhiệm vụ\n\n" + Brief.named(trigger.task(), tasks.requirement(project, id))
+        + " Luôn ghi summary.md cuối phiên (chỉ sửa mục của mình: "
         + "write_ticket_doc với section).\n" + plugins.stepLine(role, Mode.SYNC, t.status()) + "\n");
     emit(sb, items, "", tail, projects.get(project).config().docs().budget("sync"), files, p);
     return context(project, id, role, Mode.SYNC, sb, files, p, "sync." + trigger.kind());
@@ -560,6 +565,14 @@ class ContextBuilder {
     }
   }
 
+  /** BR-24: the prompts describe brief.md; a ticket from before is told what it has instead. */
+  private String oldLayout(String project, String id) {
+    return tasks.requirement(project, id).equals(Brief.DOC) ? ""
+        : "Ticket này theo định dạng cũ: tài liệu yêu cầu là analysis.md (Tóm tắt, "
+        + "Phạm vi, Business rule, Tiêu chí nghiệm thu, Ca kiểm thử, Câu hỏi đã chốt; mã AC-n, BR-n, Q-n, TC-n). Chỗ nào hướng dẫn nói "
+        + "brief.md thì dùng analysis.md, không tạo brief.md.\n";
+  }
+
   private static String task(Role role, Mode mode, Task t) {
     if (t.status().isClosed()) {
       return "Ticket ĐÃ ĐÓNG: phiên này chỉ đọc. Trả lời ngay trong câu trả lời; không ghi tài liệu, không đổi trạng thái, không đặt câu "
@@ -578,9 +591,9 @@ class ContextBuilder {
           + "pháp thì ghi write_proposal (SA tự cập nhật tài liệu), không tự đổi phạm vi.";
     }
     String what = switch (t.status()) {
-      case NEW, ANALYSIS -> "PHÂN TÍCH theo action_type trong spec.json; hỏi lại nếu mơ hồ; đủ rồi thì ghi analysis.md, plan.md, "
+      case NEW, ANALYSIS -> "PHÂN TÍCH theo action_type trong spec.json; hỏi lại nếu mơ hồ; đủ rồi thì ghi brief.md, plan.md, "
           + "summary.md và set_status wait_approval.";
-      default -> "Trả lời câu hỏi của PMO. Phương án đã chốt thì không sửa analysis.md, plan.md trong phiên này.";
+      default -> "Trả lời câu hỏi của PMO. Phương án đã chốt thì không sửa brief.md, plan.md trong phiên này.";
     };
     // a follow-up question must not rebuild the impact table: that is the graph sweep that costs tokens on every answer
     String known = t.repos().isEmpty() ? "" : " Service ảnh hưởng đã xác định " + t.repos()

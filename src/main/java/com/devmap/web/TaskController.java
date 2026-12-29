@@ -1,6 +1,7 @@
 package com.devmap.web;
 
 import com.devmap.agent.AgentService;
+import com.devmap.agent.ChatMessage;
 import com.devmap.jira.JiraPushService;
 import com.devmap.orchestration.Orchestrator;
 import com.devmap.ticket.DevState;
@@ -137,6 +138,18 @@ public class TaskController {
   @PostMapping("/projects/{project}/tasks/{id}/resume")
   public Task resume(@PathVariable String project, @PathVariable String id) {
     return agents.resume(project, id);
+  }
+
+  /** BR-17 "Phân tích" of a ticket nobody started yet. */
+  @PostMapping("/projects/{project}/tasks/{id}/analyze")
+  public ChatMessage analyze(@PathVariable String project, @PathVariable String id) {
+    return agents.analyzeNew(project, id);
+  }
+
+  /** BR-18 "Chạy tiếp" of a ticket that stands still: the agent of its step starts again. */
+  @PostMapping("/projects/{project}/tasks/{id}/continue")
+  public Task goOn(@PathVariable String project, @PathVariable String id) {
+    return agents.continueWork(project, id);
   }
 
   @PostMapping("/projects/{project}/tasks/{id}/restore")

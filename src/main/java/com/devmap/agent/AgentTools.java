@@ -24,6 +24,7 @@ import com.devmap.rule.ToolOutput;
 import com.devmap.rule.RuleService;
 import com.devmap.secret.SecretFiles;
 import com.devmap.secret.SecretMasker;
+import com.devmap.ticket.Brief;
 import com.devmap.ticket.CleanReport;
 import com.devmap.ticket.DocFormat;
 import com.devmap.ticket.DocLint;
@@ -82,7 +83,7 @@ class AgentTools {
   private static final Pattern COMMIT = Pattern.compile("[0-9a-fA-F]{7,40}");
   private static final Pattern DIFF_FILE = Pattern.compile("(?m)^diff --git a/(.+?) b/");
   private static final Map<Role, List<String>> DOCS = Map.of(
-      Role.SA, List.of("analysis.md", "plan.md", "summary.md", "verify.md"),
+      Role.SA, List.of("brief.md", "analysis.md", "plan.md", "summary.md", "verify.md"),
       Role.DEV, List.of("summary.md", "trace.md", "api-tests.md"));
   /** Statuses where SA may still rewrite the plan in any session; after approval only a sync session may (FR-77, FR-79). */
   private static final Set<TaskStatus> PLANNING = Set.of(TaskStatus.NEW, TaskStatus.ANALYSIS, TaskStatus.WAIT_APPROVAL);
@@ -105,11 +106,12 @@ class AgentTools {
 
   private final List<Tool> tools = List.of(
       tool("get_spec", "spec.json của ticket: yêu cầu PMO đã làm sạch (không có nguyên văn).", Set.of(Role.SA, Role.DEV)),
-      tool("doc_index", "Mục lục tài liệu ticket: mỗi mục (analysis.md#ac…) và đối tượng (AC-n, BR-n, Q-n, D-n, T-n, R-n) một dòng, "
+      tool("doc_index", "Mục lục tài liệu ticket: mỗi mục (brief.md#ac…) và đối tượng (AC-n, BR-n, Q-n, D-n, T-n, R-n) một dòng, "
           + "kèm số token và tóm tắt một dòng. Dùng trước doc_get để lấy đúng thứ cần.", Set.of(Role.SA, Role.DEV)),
       tool("doc_get", "Lấy mục hoặc đối tượng theo mã: \"plan.md#giai-phap\", \"AC-2\", \"T-1\". Thứ đã có trong ngữ cảnh phiên và "
           + "chưa đổi thì không gửi lại.", Set.of(Role.SA, Role.DEV), "ids:array:Mã mục hoặc đối tượng"),
-      tool("get_ticket_docs", "Đọc nguyên tài liệu của ticket: analysis.md, plan.md, summary.md, changes.md, tests.md, verify.md, "
+      tool("get_ticket_docs", "Đọc nguyên tài liệu của ticket: brief.md (ticket cũ: analysis.md), plan.md, summary.md, changes.md, "
+          + "tests.md, verify.md, "
           + "bugs/…md, evidence/…md (tên file bằng chứng có trong verify_facts). Chỉ cần một mục thì dùng doc_get.",
           Set.of(Role.SA, Role.DEV), "names:array:Tên tài liệu"),
       tool("search_graph", "Tìm node trong dependency graph theo tên và trả lân cận tối đa 3 tầng (chỉ chữ ký).", Set.of(Role.SA, Role.DEV),
@@ -133,7 +135,7 @@ class AgentTools {
           + "không sửa được. " + EXCEL, Set.of(Role.SA, Role.DEV),
           "ref:string:Tên thư mục tham khảo", "file:string:Đường dẫn trong thư mục",
           "from?:integer:Dòng đầu", "to?:integer:Dòng cuối"),
-      tool("write_ticket_doc", "Ghi tài liệu của ticket (SA: analysis.md, plan.md, summary.md, verify.md; "
+      tool("write_ticket_doc", "Ghi tài liệu của ticket (SA: brief.md, plan.md, summary.md, verify.md; "
           + "Dev: summary.md, trace.md, api-tests.md). Bí mật bị che.",
           Set.of(Role.SA, Role.DEV), "name:string:Tên tài liệu",
           "content:string:Nội dung Markdown đầy đủ, hoặc chỉ nội dung một mục khi có section",
@@ -162,7 +164,7 @@ class AgentTools {
           "type:string:BUG_FOUND | SOLUTION_CHANGE | SCOPE_CHANGE", "summary:string:Tóm tắt một câu",
           "proposal:string:Đề xuất cụ thể", "affects:string:TECHNICAL_ONLY | AC | BUSINESS_RULE | SCOPE (tự đánh giá)",
           "repo?:string:Repo", "file?:string:File trong repo", "signature?:string:Chữ ký method",
-          "refs?:array:Đoạn tài liệu liên quan, dạng analysis.md#AC-2 hoặc plan.md#Bước 3",
+          "refs?:array:Đoạn tài liệu liên quan, dạng brief.md#AC-2 hoặc plan.md#Bước 3",
           "reply_to?:string:Id đề xuất đang trao đổi tiếp (giữ cùng mạch, DevMap đếm vòng)"),
       tool("resolve_proposal", "SA chốt một đề xuất sau khi đánh giá: APPLIED (đã cập nhật tài liệu), REJECTED (giữ nguyên, ghi lý do), "
           + "NEEDS_PMO (cần PMO quyết). affects: mức ảnh hưởng SA đánh giá; DevMap vẫn áp luật cứng (đổi AC, business rule, thêm repo "
@@ -317,7 +319,7 @@ class AgentTools {
   /** Facts are computed once per verify session (and again after Dev changed code, since each session is new). */
   VerifyFacts.Facts facts(AgentSession s) {
     return facts.computeIfAbsent(s.token,
-        k -> verifier.compute(s.project, s.taskId, optDoc(s, "analysis.md") + "\n" + optDoc(s, "plan.md")));
+        k -> verifier.compute(s.project, s.taskId, required(s) + "\n" + optDoc(s, "plan.md")));
   }
 
   void forget(AgentSession s) {
@@ -632,8 +634,12 @@ class AgentTools {
     // FR-08 / NFR-03: after approval the plan changes only in a sync session (Dev proposal, PMO change), where DevMap classifies
     // the impact afterwards and sends AC / business rule / scope changes back to the PMO (FR-79); never while verifying
     TaskStatus st = tasks.detail(s.project, s.taskId).task().status();
-    if ((name.equals("plan.md") || name.equals("analysis.md")) && !PLANNING.contains(st)
-        && !(s.mode == Mode.SYNC && SYNC_EDIT.contains(st)) && !(s.mode == Mode.VERIFY && name.equals("analysis.md"))) {
+    String req = tasks.requirement(s.project, s.taskId);
+    if ((name.equals(Brief.DOC) || name.equals(Brief.OLD)) && !name.equals(req)) { // BR-24
+      throw new IllegalArgumentException("Ticket này dùng " + req + ", không ghi " + name);
+    }
+    if ((name.equals("plan.md") || name.equals(req)) && !PLANNING.contains(st)
+        && !(s.mode == Mode.SYNC && SYNC_EDIT.contains(st)) && !(s.mode == Mode.VERIFY && name.equals(req))) {
       throw new IllegalArgumentException(name + " đã được PMO chốt: chỉ cập nhật trong phiên đồng bộ (đề xuất của Dev, thay đổi của "
           + "PMO). Lệch plan khi kiểm chứng thì ghi vào verify.md và trả về Dev (implement)");
     }
@@ -683,10 +689,15 @@ class AgentTools {
           + "; chốt giải pháp và push là việc của PMO");
     }
     Task t = tasks.detail(s.project, s.taskId).task();
-    if (to.equals(TaskStatus.WAIT_APPROVAL.code()) && (optDoc(s, "analysis.md").isBlank() || optDoc(s, "plan.md").isBlank())) {
-      throw new IllegalArgumentException("Cần analysis.md và plan.md trước khi gửi PMO chốt");
+    if (to.equals(TaskStatus.WAIT_APPROVAL.code()) && (required(s).isBlank() || optDoc(s, "plan.md").isBlank())) {
+      throw new IllegalArgumentException("Cần " + tasks.requirement(s.project, s.taskId) + " và plan.md trước khi gửi PMO chốt");
     }
-    if (to.equals(TaskStatus.WAIT_APPROVAL.code()) && t.riskLevel() != RiskLevel.LIGHT
+    boolean old = tasks.requirement(s.project, s.taskId).equals(Brief.OLD);
+    String incomplete = old || !to.equals(TaskStatus.WAIT_APPROVAL.code()) ? null : Brief.incomplete(required(s));
+    if (incomplete != null) {
+      throw new IllegalArgumentException("brief.md chưa gửi PMO được: " + incomplete);
+    }
+    if (old && to.equals(TaskStatus.WAIT_APPROVAL.code()) && t.riskLevel() != RiskLevel.LIGHT
         && !String.valueOf(section(optDoc(s, "analysis.md"), "ca kiểm thử")).toLowerCase(java.util.Locale.ROOT).contains("biên")) {
       throw new IllegalArgumentException("Mức " + t.riskLevel() + ": mục \"Ca kiểm thử\" của analysis.md cần ca biên của business rule "
           + "(cột loại = biên) trước khi gửi (mục 9)");
@@ -809,8 +820,9 @@ class AgentTools {
     if (t.reopened() > 0) {
       List<String> bugs = tasks.detail(s.project, s.taskId).docs().stream().filter(d -> d.startsWith("bugs/")).toList();
       String last = bugs.isEmpty() ? null : bugs.get(bugs.size() - 1).replaceAll("^bugs/|\\.md$", "");
-      if (last != null && !optDoc(s, "analysis.md").contains(last)) {
-        throw new IllegalArgumentException("Ticket mở lại: cập nhật analysis.md theo logic đúng và thêm case " + last
+      if (last != null && !required(s).contains(last)) {
+        throw new IllegalArgumentException("Ticket mở lại: cập nhật " + tasks.requirement(s.project, s.taskId)
+            + " theo logic đúng và thêm case " + last
             + " vào AC trước (FR-11)");
       }
     }
@@ -857,7 +869,7 @@ class AgentTools {
   private void requireEvidence(AgentSession s, Task t, String verify) {
     List<String> docs = tasks.detail(s.project, s.taskId).docs();
     List<String> noProof = new ArrayList<>();
-    for (String ac : acIds(optDoc(s, "analysis.md"))) {
+    for (String ac : acIds(required(s))) {
       boolean proved = verify.lines().filter(l -> l.contains(ac)).anyMatch(l -> {
         Matcher m = EVIDENCE.matcher(l);
         while (m.find()) {
@@ -898,7 +910,7 @@ class AgentTools {
       if (DocFormat.section("verify.md", verify, "toi-thieu") == null) {
         throw new IllegalArgumentException("verify.md cần mục \"" + MINIMAL + "\": mỗi hàm/class mới gắn với T-n/AC-n (FR-245)");
       }
-      Set<String> known = new java.util.HashSet<>(acIds(optDoc(s, "analysis.md")));
+      Set<String> known = new java.util.HashSet<>(acIds(required(s)));
       com.devmap.ticket.PlanItems.table(optDoc(s, "plan.md")).items().forEach(i -> known.add(i.id()));
       List<String> untied = clean.untied(verify, known, dev.reasons(s.project, s.taskId));
       if (!untied.isEmpty()) {
@@ -1323,6 +1335,11 @@ class AgentTools {
     } catch (NoSuchElementException e) {
       return "";
     }
+  }
+
+  /** The document with the ticket's AC: brief.md, or analysis.md of a ticket from before. */
+  private String required(AgentSession s) {
+    return optDoc(s, tasks.requirement(s.project, s.taskId));
   }
 
   String optDoc(AgentSession s, String name) {

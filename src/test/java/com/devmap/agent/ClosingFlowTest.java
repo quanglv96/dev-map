@@ -221,7 +221,8 @@ class ClosingFlowTest {
   @DisplayName("SYNC-17 an open ticket with a real question still shows it everywhere")
   void openTicketKeepsItsQuestions() {
     String id = asking("S-17");
-    assertThat(f.tasks.questions("shop", id)).extracting(com.devmap.ticket.Question::text).containsExactly("Hoàn tiền có tính phí không?", "Giới hạn số lần hoàn?");
+    assertThat(f.tasks.questions("shop", id)).extracting(com.devmap.ticket.Question::text)
+        .containsExactly("Hoàn tiền có tính phí không?", "Giới hạn số lần hoàn?");
     assertThat(summary(id)).contains("### Câu hỏi chờ PMO");
     assertThat(f.views.overview().get(0).pending()).anyMatch(x -> x.id().equals(id));
     assertThat(f.views.get("shop", id).pmoItems()).extracting(i -> i.kind()).containsExactly("question", "question");

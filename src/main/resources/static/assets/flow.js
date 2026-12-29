@@ -72,6 +72,28 @@ export function headline(view) {
   return first ? { key: `head.${first.kind}`, params: { why: first.detail ?? "", what: first.title } } : { key: `head.${view.status}`, params: {} };
 }
 
+/**
+ * BR-15: the three lines on top of a ticket, whatever its state: what goes on now, whether the PMO is needed, what comes next. Each is
+ * { key, params }; next.step is a status code.
+ */
+export function answers(view) {
+  const doing = view.activity?.text;
+  // the server's words already name who works when there is nothing more concrete to say ("Dev đang làm việc")
+  const now = /^(SA|Dev) /.test(doing ?? "") ? { key: "head.queue", params: { why: doing } } : doing ? { key: "head.doing", params: { who: { key: `head.work.${view.activity.role}` }, what: doing } }
+    : view.status === "done" && view.gateResult === "unchecked" ? { key: "head.doneUnchecked", params: {} } : headline(view);
+  const tasks = todo(view);
+  const you = view.readOnly ? { key: "you.readOnly", params: { machine: view.readOnly.machine } }
+    : tasks.length ? { key: "you.yes", params: { n: tasks.length } } : { key: "you.no", params: {} };
+  const step = view.nextSteps?.[0];
+  return { now, you, next: view.status === "cancelled" || !step ? { key: "next.none", params: {} } : { key: `next.${step}`, params: {} } };
+}
+
+/** BR-16: what the PMO has to do, most important first (the server's order); all questions together are one thing to do. */
+export function todo(view) {
+  const asked = view.pmoItems.findIndex((i) => i.kind === "question");
+  return view.pmoItems.filter((i, at) => i.kind !== "question" || at === asked);
+}
+
 /** What the tab title and icon say about a ticket: its line and a color, null when there is nothing to say. */
 export function workState(view) {
   if (view.activity) {

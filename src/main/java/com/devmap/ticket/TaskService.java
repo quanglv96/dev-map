@@ -243,7 +243,8 @@ public class TaskService {
     }
     if (fresh > 0) {
       writeQuestions(s, all);
-      history(s, role, null, "BR-08", "Hỏi PMO: " + String.join(", ", asked.stream().map(q -> q.id() + " " + clip(q.text(), 120)).toList()));
+      history(s, role, null, "BR-08", "Hỏi PMO: "
+          + String.join(", ", asked.stream().map(q -> q.id() + " " + clip(q.text(), 120)).toList()));
       events.publishEvent(new Asked(project, id, role.name(), asked));
       changed(project, id);
     }
@@ -524,6 +525,8 @@ public class TaskService {
     if (approve) {
       updated = updated.withApprovalRound(updated.approvalRound() + 1).withFlags(updated.flags()
           .withApprovedPlan(repo.versionCount(s.folder(), "plan.md")).withMidChange(false).withNeedsPmo(null), now());
+      int read = repo.versionCount(s.folder(), requirement(s));
+      updated = read == 0 ? updated : updated.withCheck(Task.APPROVED_BRIEF, String.valueOf(read)); // BR-25
     } else if (from.isReanalysis(to)) {
       updated = updated.withFlags(updated.flags().withMidChange(true), now()); // FR-104: approve again, even when LIGHT
     }
@@ -589,6 +592,27 @@ public class TaskService {
     return next.withFlags(next.flags().settled(), now()).withSelfFix(0);
   }
 
+  /** BR-24: brief.md, or analysis.md for a ticket that has one from before. */
+  public String requirement(String project, String id) {
+    return requirement(stored(project, id));
+  }
+
+  String requirement(Stored s) {
+    return Brief.of(n -> repo.readDoc(s.folder(), n).orElse(""));
+  }
+
+  /** BR-23: the results of the gate in the "Test" column of brief.md. No new version: what the PMO approved did not change. */
+  synchronized void caseTests(String project, String id,
+      java.util.function.Function<List<Brief.Case>, java.util.Map<String, String>> cells) {
+    Stored s = stored(project, id);
+    String text = repo.readDoc(s.folder(), Brief.DOC).orElse("");
+    String next = text.isBlank() ? text : Brief.withTests(text, cells.apply(Brief.cases(text)));
+    if (!next.equals(text)) {
+      repo.writeDoc(s.folder(), Brief.DOC, next);
+      history(s, Actor.DEVMAP, null, "BR-23", "Điền cột Test của brief.md từ kết quả quality gate");
+    }
+  }
+
   private boolean docBlank(Stored s, String doc) {
     return repo.readDoc(s.folder(), doc).map(String::isBlank).orElse(true);
   }
@@ -602,7 +626,7 @@ public class TaskService {
 
   RiskLevel.Floor floor(String project, Stored s) {
     StringBuilder text = new StringBuilder();
-    repo.readDoc(s.folder(), "analysis.md").ifPresent(t -> text.append(t).append('\n'));
+    repo.readDoc(s.folder(), requirement(s)).ifPresent(t -> text.append(t).append('\n'));
     repo.readDoc(s.folder(), "plan.md").ifPresent(t -> text.append(t).append('\n'));
     for (DevState.RepoWork w : devState(project, s).repos()) {
       Path wt = Path.of(w.worktree());
@@ -1198,6 +1222,9 @@ public class TaskService {
     SecretMasker.Result masked = masker.mask(content == null ? "" : content, project(project).config().secrets());
     String text = DocFormat.normalize(name, name.equals("verify.md") ? withSkipped(withClean(s, masked.text()),
         s.task().flags().skippedSteps()) : masked.text());
+    if (name.equals(Brief.DOC) && !text.isBlank()) {
+      text = Brief.keepTests(text, repo.readDoc(s.folder(), name).orElse(""));
+    }
     if (text.equals(repo.readDoc(s.folder(), name).orElse(null))) {
       return new Doc(name, text, repo.versionCount(s.folder(), name), true, masked.count());
     }
@@ -1324,10 +1351,11 @@ public class TaskService {
     }
   }
 
-  /** Unified diff between two versions of analysis.md or plan.md (FR-09). */
+  /** Unified diff between two versions of brief.md, analysis.md or plan.md (FR-09); test results are no change of the text. */
   public String diff(String project, String id, String doc, int from, int to) {
-    List<String> a = version(project, id, doc, from).lines().toList();
-    List<String> b = version(project, id, doc, to).lines().toList();
+    UnaryOperator<String> plain = doc.equals(Brief.DOC) ? Brief::withoutTests : t -> t;
+    List<String> a = plain.apply(version(project, id, doc, from)).lines().toList();
+    List<String> b = plain.apply(version(project, id, doc, to)).lines().toList();
     return String.join("\n", UnifiedDiffUtils.generateUnifiedDiff(doc + " v" + from, doc + " v" + to, a, DiffUtils.diff(a, b), 3));
   }
 

@@ -6,6 +6,7 @@ import com.devmap.secret.SecretsConfig;
 import com.devmap.proposal.ProposalService;
 import com.devmap.secret.SecretMasker;
 import com.devmap.sync.SyncService;
+import com.devmap.ticket.Brief;
 import com.devmap.ticket.Question;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
@@ -143,6 +144,10 @@ public class PendingItems {
         lines = confirmLines(project, t, secrets);
         options.addAll(confirmOptions());
       }
+      case "scope" -> {
+        group = "GATE";
+        options.add(new Option("✅ Duyệt các file này", "scope", null));
+      }
       case "question" -> {
         group = "QUESTION";
         title = "Agent hỏi bạn · câu " + no + "/" + questions;
@@ -212,9 +217,9 @@ public class PendingItems {
   }
 
   private List<String> approveLines(String project, Task t, String round, SecretsConfig secrets) {
-    String analysis = doc(project, t.id(), "analysis.md");
+    String analysis = doc(project, t.id(), tasks.requirement(project, t.id()));
     List<String> lines = new ArrayList<>();
-    section(analysis, "Tóm tắt").stream().limit(3).map(l -> clean(l, secrets)).filter(l -> !l.isBlank()).forEach(lines::add);
+    Brief.summary(analysis).lines().limit(3).map(l -> clean(l, secrets)).filter(l -> !l.isBlank()).forEach(lines::add);
     lines.add("Mức rủi ro: " + t.riskLevel() + " · Repo: " + (t.repos().isEmpty() ? "chưa chọn" : String.join(", ", t.repos())));
     List<String> acs = acs(analysis);
     if (!acs.isEmpty()) {
@@ -225,7 +230,7 @@ public class PendingItems {
   }
 
   private List<String> confirmLines(String project, Task t, SecretsConfig secrets) {
-    String analysis = doc(project, t.id(), "analysis.md");
+    String analysis = doc(project, t.id(), tasks.requirement(project, t.id()));
     String verify = doc(project, t.id(), "verify.md");
     List<String> lines = new ArrayList<>();
     List<String> acs = acs(analysis);
@@ -262,7 +267,7 @@ public class PendingItems {
     SecretsConfig secrets = projects.get(project).config().secrets();
     List<String> out = new ArrayList<>();
     out.add("Trạng thái: " + TelegramNotifier.statusName(t.status()) + " · mức " + t.riskLevel());
-    section(doc(project, id, "analysis.md"), "Tóm tắt").stream().map(l -> clean(l, secrets)).filter(l -> !l.isBlank()).limit(5)
+    Brief.summary(doc(project, id, tasks.requirement(project, id))).lines().map(l -> clean(l, secrets)).filter(l -> !l.isBlank()).limit(5)
         .forEach(out::add);
     of(project, id).forEach(i -> out.add("Đang chờ bạn: " + i.headline()));
     return out.subList(0, Math.min(10, out.size()));

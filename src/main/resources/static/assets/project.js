@@ -154,10 +154,10 @@ function viewChanged(id) {
   }
 }
 
-/** Redraws the open ticket, never under an open editor. */
+/** Brings the open ticket up to date; what the PMO types or reads there stays (views/task.js). */
 async function refreshTicket(id) {
   const r = route();
-  if (r.view === "task" && r.id === id && !document.querySelector(EDITING)) {
+  if (r.view === "task" && r.id === id) {
     await renderTask(mid, right, name, id, state);
   }
 }
@@ -337,7 +337,7 @@ async function setQueueRun(on) {
     await renderQueue();
     renderLive();
     const r = route();
-    if (r.view === "task" && !document.querySelector(EDITING)) {
+    if (r.view === "task") {
       await renderTask(mid, right, name, r.id, state);
     }
   } catch (err) {
@@ -561,9 +561,9 @@ async function refreshTasks() {
   await renderQueue();
 }
 
-const EDITING = "textarea.editor, .reopen textarea, .confirm-card, .card input:not(:placeholder-shown), .chat-input:not(:placeholder-shown)";
+const EDITING = "textarea.editor, .confirm-card, .card input:not(:placeholder-shown)";
 
-/** Another tab, the CLI or (later) an agent changed a ticket: refresh, but never under an open editor. */
+/** Another tab, the CLI or an agent changed a ticket. */
 const events = new EventSource(`/api/events?project=${encodeURIComponent(name)}`);
 
 function listen() {
@@ -587,7 +587,7 @@ function listen() {
   events.addEventListener("sync", (e) => onSyncEvent(JSON.parse(e.data)));
   onSync(async (s, pulled) => {
     renderList();
-    if (pulled && !document.querySelector(EDITING)) {
+    if (pulled && (route().view === "task" || !document.querySelector(EDITING))) {
       project = await api(api$);
       await render(); // another machine pushed: show its tickets and documents
     }

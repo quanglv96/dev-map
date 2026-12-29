@@ -93,6 +93,12 @@ public class DevController {
     return check;
   }
 
+  /** Every file that waits, in one click (the card of the ticket). */
+  @PostMapping("/dev/approve-all")
+  public com.devmap.ticket.Task approveAll(@PathVariable String project, @PathVariable String id) {
+    return agents.approveScope(project, id);
+  }
+
   @PostMapping("/dev/gate")
   public List<QualityGate.Result> gate(@PathVariable String project, @PathVariable String id) {
     return dev.gate(project, id, Actor.PMO);

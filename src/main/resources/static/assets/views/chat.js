@@ -2,7 +2,7 @@
 // document updates with diff and undo, notices) in between. The PMO writes once; the server's local router picks who answers.
 // Agents never read this room: they exchange through documents and events. Steps stream in over SSE ("agent" / "task" events).
 import { t } from "../i18n.js";
-import { api, diffView, el, fill, markdown, showError } from "../lib.js";
+import { api, diffView, el, fill, markdown, showError, working } from "../lib.js";
 
 let current = null;
 
@@ -174,11 +174,15 @@ const atBottom = (list) => list.scrollHeight - list.scrollTop - list.clientHeigh
 
 /** A finished agent message never changes: its node stays, so an opened step or input log and the reading position survive. */
 function messageNode(m, proposals) {
-  if (m.card) {
-    return messageView(current.project, current.id, m, proposals); // cards change (undone, proposal status): always fresh
-  }
-  const key = `${m.from}/${m.id}/${m.at}`;
+  const key = `${m.from}/${m.id}/${m.at}${m.card ? `/${m.card.type}/${m.card.proposal ?? m.card.text}` : ""}`;
   const kept = current.nodes.get(key);
+  if (m.card) { // drawn again only when it changed (undone, proposal status): a note being typed in it stays
+    const now = JSON.stringify([m, proposals.get(m.card.proposal)]);
+    if (kept?.state !== now) {
+      current.nodes.set(key, { state: now, node: messageView(current.project, current.id, m, proposals) });
+    }
+    return current.nodes.get(key).node;
+  }
   if (kept && kept.state === m.state && m.state !== "running") {
     return kept.node;
   }
@@ -270,9 +274,25 @@ async function sendRoom(body) {
   const res = await api(`${base(current.project, current.id)}/room/send`, { method: "POST", body });
   drawAsk(body.text, res);
   if (!res.ask) {
-    current.input.value = "";
+    clearDraft();
     current.status.replaceChildren(res.guess ? el("small", { class: "muted" }, t("room.caseSent", { kase: res.guess })) : "");
   }
+  await draw();
+}
+
+const drafts = new Map(); // project/ticket → message not sent yet: another tab or ticket does not lose it
+
+function clearDraft() {
+  current.input.value = "";
+  drafts.delete(`${current.project}/${current.id}`);
+}
+
+/** The room of this ticket is on the page: {@link updateChat} is enough. */
+export const chatOpen = (project, id) => current?.project === project && current.id === id && current.list.isConnected;
+
+/** SYNC-50: the ticket changed: new messages and the bar; the form with what is typed in it is not touched. */
+export async function updateChat(detail) {
+  current.detail = detail;
   await draw();
 }
 
@@ -283,20 +303,23 @@ export async function renderChat(box, project, detail, totals, actions = null) {
   const bar = el("div", { class: "room-bar" });
   const status = el("div");
   const ask = el("div");
-  const input = el("textarea", { class: "chat-input", rows: 3, placeholder: t("room.placeholder") });
+  const key = `${project}/${id}`;
+  const input = el("textarea", { class: "chat-input", rows: 3, placeholder: t("room.placeholder"), value: drafts.get(key) ?? "",
+    oninput: () => drafts.set(key, input.value) });
   const role = el("select", {},
     el("option", { value: "" }, t("roleAuto", { role: "SA / Dev" })),
     el("option", { value: "sa" }, "@SA"),
     el("option", { value: "dev" }, "@Dev"));
   const scan = el("input", { type: "checkbox" });
+  const send = el("button", { type: "submit", class: "primary" }, t("send"));
   const form = el("form", { class: "chat-form" }, ask, input,
     el("div", { class: "row" }, role, actions,
       el("label", { class: "check small grow" }, scan, " ", t("fullScanOnce")),
-      el("button", { type: "submit", class: "primary" }, t("send"))),
+      send),
     status);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    try {
+    await working(send, async () => {
       if (scan.checked) {
         // AC-09: a full scan belongs to one question of one role, outside the router
         const est = await api(`/api/projects/${encodeURIComponent(project)}/graph/estimate`);
@@ -304,15 +327,13 @@ export async function renderChat(box, project, detail, totals, actions = null) {
           return;
         }
         await askAgent(project, id, input.value, role.value, true);
-        input.value = "";
+        clearDraft();
         scan.checked = false;
         await draw();
         return;
       }
       await sendRoom({ text: input.value, to: role.value });
-    } catch (err) {
-      showError(status, err);
-    }
+    }, status);
   });
   const same = current?.project === project && current.id === id && current.list.isConnected;
   const restore = same && !atBottom(current.list) ? current.list.scrollTop : null;

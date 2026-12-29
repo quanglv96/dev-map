@@ -8,7 +8,6 @@ import com.devmap.jira.JiraPushService;
 import com.devmap.orchestration.Orchestrator;
 import com.devmap.room.RoomService;
 import com.devmap.sync.SyncService;
-import com.devmap.telegram.AwayModeService.AwayChanged;
 import com.devmap.telegram.AwayModeService.Mode;
 import com.devmap.telegram.PendingItems.Item;
 import com.devmap.telegram.PendingItems.Option;
@@ -36,7 +35,6 @@ import java.util.Optional;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 /**
@@ -579,6 +577,7 @@ public class TelegramCommandRouter {
       case "answer" -> answered(msg, fallback, chosen, p, id, item(r).subject(), r.arg());
       case "retry" -> done(r, msg, fallback, chosen, () -> agents.clearFlag(p, id, r.arg()));
       case "proceed" -> done(r, msg, fallback, chosen, () -> agents.answerQuestions(p, id, Map.of(), true));
+      case "scope" -> done(r, msg, fallback, chosen, () -> agents.approveScope(p, id));
       case "implement" -> done(r, msg, fallback, chosen, () -> agents.implement(p, id));
       case "pause" -> done(r, msg, fallback, chosen, () -> agents.pause(p, id));
       case "resume" -> done(r, msg, fallback, chosen, () -> agents.resume(p, id));
