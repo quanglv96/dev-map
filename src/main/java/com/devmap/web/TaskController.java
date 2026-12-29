@@ -9,6 +9,7 @@ import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
 import com.devmap.ticket.TicketGitService;
+import com.devmap.view.TicketViews;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -44,7 +45,8 @@ public class TaskController {
   public record CancelRequest(String reason) {
   }
 
-  public record ForceStatusRequest(String to, String reason) {
+  /** keepQuestions: true keeps the open questions, false closes them, null = there are none or the PMO was not asked yet. */
+  public record ForceStatusRequest(String to, String reason, Boolean keepQuestions) {
   }
 
   public record ReopenRequest(String kind, String description) {
@@ -74,8 +76,11 @@ public class TaskController {
   private final AgentService agents;
   private final Orchestrator sync;
   private final JiraPushService jiraPush;
+  private final TicketViews views;
 
-  public TaskController(TaskService tasks, TicketGitService dev, AgentService agents, Orchestrator sync, JiraPushService jiraPush) {
+  public TaskController(TaskService tasks, TicketGitService dev, AgentService agents, Orchestrator sync, JiraPushService jiraPush,
+      TicketViews views) {
+    this.views = views;
     this.dev = dev;
     this.tasks = tasks;
     this.agents = agents;
@@ -85,7 +90,7 @@ public class TaskController {
 
   @GetMapping("/overview")
   public List<TaskService.ProjectOverview> overview() {
-    return tasks.overview();
+    return views.overview();
   }
 
   @GetMapping("/projects/{project}/tasks")
@@ -181,7 +186,7 @@ public class TaskController {
 
   @PostMapping("/projects/{project}/tasks/{id}/status")
   public Task forceStatus(@PathVariable String project, @PathVariable String id, @RequestBody ForceStatusRequest req) {
-    return agents.forceStatus(project, id, req.to(), req.reason());
+    return agents.forceStatus(project, id, req.to(), req.reason(), req.keepQuestions());
   }
 
   /** BR-12: what the confirmation of "Kết thúc task" / "Huỷ" says: open questions, uncommitted files per repo, the gate. */

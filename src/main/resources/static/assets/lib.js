@@ -26,10 +26,31 @@ export const WAITS_FOR_PMO = ["wait_approval", "wait_confirm"];
 /** A closed ticket waits for nobody (BR-11). */
 export const isClosed = (task) => task.status === "done" || task.status === "cancelled";
 
+/** BR-03: the pages say which revision of a ticket a click was decided on; see store.js. null = this page shows no summaries. */
+let guard = null;
+export function guardActions(store) {
+  guard = store;
+}
+const TICKET = /^\/api\/projects\/[^/]+\/tasks\/([^/]+)\//;
+
+function actionHeaders(path, method) {
+  if (method === "GET") {
+    return {};
+  }
+  const headers = { "X-DevMap-Op": crypto.randomUUID() };
+  const id = TICKET.exec(path)?.[1];
+  const revision = id && guard?.revisionFor(decodeURIComponent(id));
+  if (revision) {
+    headers["X-DevMap-Revision"] = String(revision);
+  }
+  return headers;
+}
+
+/** A refusal because the ticket moved on carries .view, its summary now (already in the store). */
 export async function api(path, { method = "GET", body } = {}) {
   const res = await fetch(path, {
     method,
-    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...actionHeaders(path, method) },
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   if (res.status === 204) {
@@ -37,7 +58,12 @@ export async function api(path, { method = "GET", body } = {}) {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `${res.status} ${res.statusText}`);
+    const err = new Error(data.error || `${res.status} ${res.statusText}`);
+    if (res.status === 409 && data.view) {
+      err.view = data.view;
+      guard?.put(data.view);
+    }
+    throw err;
   }
   return data;
 }
@@ -68,30 +94,6 @@ export function fill(target, ...children) {
 
 /** Project-colored icon; dot by work state (same colors as the .work pills) or none. */
 const DOT = { sa: "#2563eb", dev: "#7c3aed", verify: "#0891b2", pmo: "#eab308", error: "#dc2626" };
-
-/**
- * What a ticket is waiting on, for the tab title, the task list and the ticket page: { key, cls } or null.
- * activity: GET /agents (working: id → SA | DEV | VERIFY, questions: id → open questions to the PMO).
- */
-export function workState(task, activity) {
-  const role = activity.working?.[task.id];
-  if (role) {
-    return { key: `work.${role}`, cls: role.toLowerCase() };
-  }
-  if (isClosed(task)) {
-    return null;
-  }
-  if (task.flags?.needsPmo) {
-    return { key: "flag.needs_pmo", cls: "pmo" }; // FR-89: the most visible state of the list
-  }
-  if (activity.questions?.[task.id]) {
-    return { key: "work.questions", cls: "pmo", n: activity.questions[task.id] };
-  }
-  if (WAITS_FOR_PMO.includes(task.status)) {
-    return { key: `work.${task.status}`, cls: "pmo" };
-  }
-  return activity.failed?.includes(task.id) ? { key: "work.error", cls: "error" } : null;
-}
 
 export function setFavicon(color, dot) {
   const mark = DOT[dot] ? `<circle cx="12" cy="12" r="4" fill="${DOT[dot]}" stroke="#fff" stroke-width="1.5"/>` : "";

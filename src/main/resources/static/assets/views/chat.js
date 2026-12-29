@@ -231,10 +231,9 @@ export async function onAgentEvent(change) {
   }
 }
 
-/** One PMO question = one new agent session (FR-37); role "" picks SA or Dev by status. Used by the Questions tab. */
-/** answered: the agent's questions this message answers (Questions tab); left out = all open ones. */
-export function askAgent(project, id, question, role = "", fullScan = false, answered = undefined) {
-  return api(`${base(project, id)}/ask`, { method: "POST", body: { role, question, fullScan, answered } });
+/** One PMO question = one new agent session (FR-37); role "" picks SA or Dev by status. */
+function askAgent(project, id, question, role = "", fullScan = false) {
+  return api(`${base(project, id)}/ask`, { method: "POST", body: { role, question, fullScan } });
 }
 
 /** Once the list is on the page: back to where the PMO was reading on this ticket, else the newest message. */

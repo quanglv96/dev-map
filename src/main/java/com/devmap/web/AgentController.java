@@ -4,6 +4,8 @@ import com.devmap.agent.AgentService;
 import com.devmap.agent.ChatMessage;
 import com.devmap.agent.TokenLog;
 import com.devmap.proposal.ProposalService;
+import com.devmap.ticket.Question;
+import com.devmap.ticket.TaskService;
 import java.util.List;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,8 +21,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/projects/{project}")
 public class AgentController {
 
-  /** answered: the agent's questions the PMO filled in on the Questions tab (null from the chat box = all open ones). */
-  public record AskRequest(String role, String question, boolean fullScan, List<String> answered) {
+  public record AskRequest(String role, String question, boolean fullScan) {
+  }
+
+  /** answers: question id → text; proceed: "Tiếp tục với phần đã trả lời", the questions left are closed (BR-10). */
+  public record AnswerRequest(Map<String, String> answers, boolean proceed) {
   }
 
   public record QueueRun(boolean on) {
@@ -28,8 +33,10 @@ public class AgentController {
 
   private final AgentService agents;
   private final ProposalService proposals;
+  private final TaskService tasks;
 
-  public AgentController(AgentService agents, ProposalService proposals) {
+  public AgentController(AgentService agents, ProposalService proposals, TaskService tasks) {
+    this.tasks = tasks;
     this.agents = agents;
     this.proposals = proposals;
   }
@@ -41,8 +48,19 @@ public class AgentController {
 
   @PostMapping("/tasks/{id}/ask")
   public ChatMessage ask(@PathVariable String project, @PathVariable String id, @RequestBody AskRequest req) {
-    proposals.pmoAnswered(project, id, req.question(), req.answered());
+    proposals.pmoReplied(project, id, req.question());
     return agents.ask(project, id, req.role(), req.question(), req.fullScan());
+  }
+
+  /** BR-07: every question of the ticket, answered and closed ones too. */
+  @GetMapping("/tasks/{id}/questions")
+  public List<Question> questions(@PathVariable String project, @PathVariable String id) {
+    return tasks.allQuestions(project, id);
+  }
+
+  @PostMapping("/tasks/{id}/questions/answer")
+  public AgentService.Answered answer(@PathVariable String project, @PathVariable String id, @RequestBody AnswerRequest req) {
+    return agents.answerQuestions(project, id, req.answers() == null ? Map.of() : req.answers(), req.proceed());
   }
 
   /** PMO approved the plan: Dev implements it from the documents; SA verifies by itself afterwards. */

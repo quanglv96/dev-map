@@ -33,7 +33,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
@@ -63,6 +62,8 @@ public class Orchestrator {
   private final Set<String> draining = ConcurrentHashMap.newKeySet();
   private final Set<String> again = ConcurrentHashMap.newKeySet();
   private final Map<String, Queue<SessionEnded>> finished = new ConcurrentHashMap<>();
+  /** Tickets whose Dev session made way for SA (INV-3). */
+  private final Set<String> interrupted = ConcurrentHashMap.newKeySet();
 
   @Autowired
   public Orchestrator(TaskService tasks, ProposalService proposals, AgentService agents, TicketGitService dev, ProjectService projects,
@@ -126,8 +127,13 @@ public class Orchestrator {
       return;
     }
     try {
+      boolean moved = false;
       while (again.remove(key)) {
+        moved |= finished.containsKey(key);
         step(project, id, key);
+      }
+      if (moved) {
+        tasks.changed(project, id); // the lane has decided what follows the session: show it
       }
     } catch (RuntimeException e) {
       safeNote(project, id, "Lỗi hàng đợi đồng bộ: " + e.getMessage());
@@ -158,6 +164,10 @@ public class Orchestrator {
       }
       SyncEvent next = all.stream().filter(e -> e.status().equals("PENDING")).findFirst().orElse(null);
       if (next == null) {
+        if (interrupted.remove(key) && t.status() == TaskStatus.IMPLEMENT && t.flags().blocking().isEmpty()
+            && !agents.busy(project, id) && tasks.questions(project, id).isEmpty()) {
+          agents.continueWork(project, id); // Dev made way for SA and nothing else started it again
+        }
         return;
       }
       if (t.status().isClosed()) {
@@ -172,8 +182,12 @@ public class Orchestrator {
             + next.kind().when.stream().map(TaskStatus::code).toList());
         continue;
       }
-      if (agents.busy(project, id, next.kind().role)) {
-        return; // the running session's SessionEnded continues the lane
+      if (agents.busy(project, id)) { // INV-3: one session writes at a time; its SessionEnded continues the lane
+        if (next.kind().role.equals("SA") && "PMO".equals(next.get("source")) && !agents.busy(project, id, "SA")) {
+          interrupted.add(key);
+          agents.askDevToStop(project, id, "PMO đổi yêu cầu, SA cập nhật tài liệu trước");
+        }
+        return;
       }
       if (agents.waitingQuota(project, id)) {
         return; // out of tokens: QuotaReset, or the end of a session the PMO starts, continues the lane
@@ -188,6 +202,9 @@ public class Orchestrator {
         return;
       }
       SyncEvent running = mark(project, id, next, "RUNNING", null);
+      if (next.kind().role.equals("DEV")) {
+        interrupted.remove(key);
+      }
       try {
         agents.trigger(project, id, next.kind().role, trigger(project, id, running));
       } catch (RuntimeException e) {
@@ -205,6 +222,7 @@ public class Orchestrator {
     try {
       TaskStatus st = tasks.detail(e.project(), e.taskId()).task().status();
       if (st.isClosed()) {
+        interrupted.remove(e.project() + "/" + e.taskId());
         events.read(tasks.folder(e.project(), e.taskId())).stream().filter(x -> x.status().equals("PENDING"))
             .forEach(x -> mark(e.project(), e.taskId(), x, "SKIPPED", "ticket đã " + st.code()));
       }
@@ -483,6 +501,13 @@ public class Orchestrator {
 
   // ---------------------------------------------------------------- proposals, undo, pause, bug after deploy
 
+  /** BR-08: the room shows what the agent asked. */
+  @EventListener
+  public void onAsked(TaskService.Asked a) {
+    agents.card(a.project(), a.taskId(), Card.notice("important", (a.role().equals("DEV") ? "Dev" : "SA") + " hỏi bạn:\n"
+        + String.join("\n", a.questions().stream().map(q -> "- " + q.id() + ": " + q.text()).toList())));
+  }
+
   /** FR-76 card for every proposal; FR-77 Dev's findings go to SA; FR-81 the third round goes to the PMO instead. */
   @EventListener
   public void onProposal(ProposalService.Created c) {
@@ -494,10 +519,6 @@ public class Orchestrator {
     };
     agents.card(c.project(), c.taskId(), Card.proposal(who + " ghi đề xuất " + p.type() + " (" + p.affects() + "): " + p.summary(),
         p.id()));
-    if (p.type().equals("QUESTION")) {
-      agents.card(c.project(), c.taskId(), Card.notice("important", "Câu hỏi chờ PMO: " + p.summary()));
-      return;
-    }
     if (!p.author().equals("DEV") || !DEV_TYPES.contains(p.type())) {
       return;
     }
@@ -565,7 +586,7 @@ public class Orchestrator {
   public int scanPmoChanges() {
     int n = 0;
     for (Project p : projects.list()) {
-      if (p.error() != null) {
+      if (p.error() != null || readOnly.test(p.name())) {
         continue;
       }
       for (Task t : tasks.list(p.name())) {
@@ -629,20 +650,7 @@ public class Orchestrator {
    */
   public TicketGitService.View confirmPush(String project, String id) {
     if (tasks.detail(project, id).task().status() == TaskStatus.WAIT_CONFIRM) {
-      List<String> moved = dev.baseMoved(project, id);
-      if (!moved.isEmpty()) {
-        tasks.transition(project, id, TaskStatus.VERIFY.code(), Actor.DEVMAP);
-        agents.card(project, id, Card.notice("important", "Nhánh nền có thay đổi mới ở " + moved + ", đang kiểm chứng lại; chưa push."));
-        try {
-          dev.start(project, id, Actor.DEVMAP);
-        } catch (RuntimeException e) {
-          tasks.transition(project, id, TaskStatus.IMPLEMENT.code(), Actor.DEVMAP);
-          tasks.block(project, id, "base_conflict", "Pull nhánh nền xung đột: " + e.getMessage());
-          agents.card(project, id, Card.notice("important", "Pull nhánh nền bị xung đột: " + e.getMessage()
-              + "\n\nXem file xung đột, để Dev thử lại hoặc tự xử lý."));
-          return dev.view(project, id);
-        }
-        gateThenVerify(project, id);
+      if (onNewBase(project, id)) {
         return dev.view(project, id);
       }
     }
@@ -660,10 +668,8 @@ public class Orchestrator {
     }
   }
 
-  /** FR-82: events that were running when DevMap stopped run again; then the PMO-edit watcher starts. */
-  @EventListener(ApplicationReadyEvent.class)
-  public void resume() {
-    recover();
+  /** While DevMap serves: every minute, what changes without telling DevMap (code edited by hand, blocks whose cause is gone, new base). */
+  public void watch() {
     var timer = Executors.newSingleThreadScheduledExecutor(r -> {
       Thread t = new Thread(r, "devmap-sync-watch");
       t.setDaemon(true);
@@ -673,34 +679,100 @@ public class Orchestrator {
     timer.scheduleWithFixedDelay(() -> {
       try {
         scanPmoChanges();
+        recheck();
+        if (minute++ % BASE_MINUTES == 0) {
+          scanBases();
+        }
       } catch (RuntimeException e) {
         // next round
       }
     }, 1, 1, TimeUnit.MINUTES);
   }
 
-  /** Running → pending again (the session was lost with the process), then every ticket with pending events runs. */
-  public int recover() {
-    int n = 0;
-    for (Project p : projects.list()) {
-      if (p.error() != null) {
-        continue;
+  private static final int BASE_MINUTES = 5;
+  private int minute;
+
+  /** SYNC-33: blocks whose cause is gone clear by themselves; a ticket nobody works on goes on. */
+  public void recheck() {
+    forOpen(t -> !t.flags().fileOverlap().isEmpty() || t.flags().baseConflict() != null, (project, t) -> {
+      if (dev.recheckBlocks(project, t.id()) && t.status() == TaskStatus.IMPLEMENT && !agents.busy(project, t.id())
+          && tasks.detail(project, t.id()).task().flags().blocking().isEmpty()) {
+        agents.continueWork(project, t.id());
       }
-      for (Task t : tasks.list(p.name())) {
-        try {
-          for (SyncEvent e : list(p.name(), t.id())) {
-            if (e.status().equals("RUNNING")) {
-              events.update(tasks.folder(p.name(), t.id()), e.id(),
-                  x -> x.with("PENDING", null, null, "chạy lại sau khi DevMap khởi động"));
-              n++;
+    });
+  }
+
+  /** SYNC-24: the base branch moved on while the ticket waits for the PMO: verified again on the new base before it can be approved. */
+  public void scanBases() {
+    forOpen(t -> t.status() == TaskStatus.WAIT_CONFIRM, (project, t) -> {
+      if (!dev.pushing(project, t.id()) && !agents.busy(project, t.id())) {
+        onNewBase(project, t.id());
+      }
+    });
+  }
+
+  private void forOpen(java.util.function.Predicate<Task> which, java.util.function.BiConsumer<String, Task> work) {
+    for (Project p : projects.list()) {
+      if (p.error() == null && !readOnly.test(p.name())) {
+        for (Task t : tasks.list(p.name())) {
+          if (!t.status().isClosed() && which.test(t)) {
+            try {
+              work.accept(p.name(), t);
+            } catch (RuntimeException e) {
+              // a repo that cannot be read now is checked again on the next round
             }
           }
-          if (list(p.name(), t.id()).stream().anyMatch(e -> e.status().equals("PENDING"))) {
-            kick(p.name(), t.id());
-          }
-        } catch (RuntimeException e) {
-          // a broken events.json stays for the PMO to see
         }
+      }
+    }
+  }
+
+  private java.util.function.Predicate<String> readOnly = p -> false;
+
+  /** FR-53: projects another machine holds are not touched. */
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  public void setSync(com.devmap.sync.SyncService sync) {
+    readOnly = sync::readOnly;
+  }
+
+  /** AC-60: back to VERIFY on the new base when it moved: pull, gate, SA. False = the base is the one the ticket was verified on. */
+  private boolean onNewBase(String project, String id) {
+    List<String> moved = dev.baseMoved(project, id);
+    if (moved.isEmpty()) {
+      return false;
+    }
+    tasks.transition(project, id, TaskStatus.VERIFY.code(), Actor.DEVMAP);
+    agents.card(project, id, Card.notice("important", "Nhánh nền có thay đổi mới ở " + moved + ", đang kiểm chứng lại; chưa push."));
+    try {
+      dev.start(project, id, Actor.DEVMAP);
+    } catch (RuntimeException e) {
+      tasks.transition(project, id, TaskStatus.IMPLEMENT.code(), Actor.DEVMAP);
+      tasks.block(project, id, "base_conflict", "Pull nhánh nền xung đột: " + e.getMessage());
+      agents.card(project, id, Card.notice("important", "Pull nhánh nền bị xung đột: " + e.getMessage()
+          + "\n\nXem file xung đột, để Dev thử lại hoặc tự xử lý."));
+      return true;
+    }
+    gateThenVerify(project, id);
+    return true;
+  }
+
+  /** Running → pending again (the session was lost with the process), then every ticket with pending events runs. */
+  public int recover(String project) {
+    int n = 0;
+    for (Task t : tasks.list(project)) {
+      try {
+        for (SyncEvent e : list(project, t.id())) {
+          if (e.status().equals("RUNNING") && !agents.busy(project, t.id())) {
+            events.update(tasks.folder(project, t.id()), e.id(), x -> x.with("PENDING", null, null, "chạy lại sau khi DevMap khởi động"));
+            tasks.note(project, t.id(), Actor.DEVMAP, "DevMap khởi động lại: chạy lại việc đồng bộ " + e.id() + " bị ngắt");
+            n++;
+          }
+        }
+        if (list(project, t.id()).stream().anyMatch(e -> e.status().equals("PENDING"))) {
+          kick(project, t.id());
+        }
+      } catch (RuntimeException e) {
+        // a broken events.json stays for the PMO to see
       }
     }
     return n;

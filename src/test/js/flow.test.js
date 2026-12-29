@@ -2,10 +2,16 @@
 // Runs in mvn verify (npm test) with the project-local Node.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { acProgress, actionButtons, dormant, gateQuestion, grouped, needsYou, steps, tone } from "../../main/resources/static/assets/flow.js";
+import { acProgress, actionButtons, dormant, gateQuestion, grouped, headline, steps, tone, workState }
+  from "../../main/resources/static/assets/flow.js";
+import { needsPmo } from "../../main/resources/static/assets/store.js";
 
 const task = (id, status, extra = {}) => ({ id, status, riskLevel: "STANDARD", approvalRound: 0, updated: "2026-11-16 10:00",
   flags: { fileOverlap: [], dependsOn: [], skippedSteps: [] }, ...extra });
+/** A TicketView as GET /views sends it. */
+const view = (ticketId, status, items = [], extra = {}) => ({ ticketId, title: ticketId, revision: 1, status, activity: null,
+  waitingOn: items.length ? "pmo" : "ai", waitingReason: null, waitingUntil: null, updatedAt: "2026-11-16 10:00", blockers: [],
+  pmoItems: items.map((i) => ({ key: i.kind, title: i.kind, detail: null, since: "2026-11-16 10:00", ...i })), ...extra });
 
 test("D-112: only a closed ticket untouched for 10 days shows by title only", () => {
   const now = new Date("2026-11-27T10:00");
@@ -16,24 +22,31 @@ test("D-112: only a closed ticket untouched for 10 days shows by title only", ()
 
 test("AC-70: 'Cần bạn' first, longest wait on top; blocked and asking tickets join it", () => {
   const list = [
-    task("A", "implement"),
-    task("B", "wait_confirm", { updated: "2026-11-16 09:00" }),
-    task("C", "wait_approval", { updated: "2026-11-16 08:00" }),
-    task("D", "implement", { flags: { fileOverlap: [], agentError: { reason: "x", since: "2026-11-16 07:00" } } }),
-    task("E", "analysis"),
-    task("F", "done"), task("G", "paused"), task("H", "cancelled")];
-  const g = grouped(list, { questions: { E: 1 } });
+    view("A", "implement"),
+    view("B", "wait_confirm", [{ kind: "confirm", since: "2026-11-16 09:00" }]),
+    view("C", "wait_approval", [{ kind: "approve", since: "2026-11-16 08:00" }]),
+    view("D", "implement", [{ kind: "agent_error", since: "2026-11-16 07:00" }]),
+    view("E", "analysis", [{ kind: "question" }]),
+    view("F", "done"), view("G", "paused"), view("H", "cancelled"), view("I", "new", [{ kind: "start" }])];
+  const g = grouped(list);
   assert.deepEqual(Object.keys(g), ["needs", "working", "paused", "done", "cancelled"]);
-  assert.deepEqual(g.needs.map((x) => x.id), ["D", "C", "B", "E"]);
-  assert.deepEqual(g.working.map((x) => x.id), ["A"]);
-  assert.equal(needsYou(task("X", "implement", { flags: { needsPmo: "3 lần tự sửa" } })), true);
-  assert.equal(tone(list[3], {}), "block");
-  assert.equal(tone(list[1], {}), "wait");
-  assert.equal(tone(list[0], {}), "ai");
-  assert.equal(tone(list[5], {}), "ok");
-  // 10.8: a failed session being retried stays with the AI; only the agent_error flag after the retries reaches the PMO
-  assert.equal(needsYou(list[0], { failed: ["A"] }), false);
-  assert.equal(tone(list[0], { failed: ["A"] }), "ai");
+  assert.deepEqual(g.needs.map((x) => x.ticketId), ["D", "C", "B", "E"]);
+  assert.deepEqual(g.working.map((x) => x.ticketId), ["A", "I"]);
+  assert.equal(needsPmo(list[8]), false); // not started yet: no reminder
+  assert.deepEqual([3, 1, 0, 5].map((i) => tone(list[i])), ["block", "wait", "ai", "ok"]);
+});
+
+test("BR-17: the line names what the ticket waits for, not the step it sits in", () => {
+  assert.deepEqual(headline(view("A", "analysis", [{ kind: "question" }, { kind: "question" }])), { key: "head.questions", params: { n: 2 } });
+  assert.equal(headline(view("A", "implement", [], { activity: { role: "DEV", text: "sửa A.java", since: "x" } })).key, "head.work.DEV");
+  assert.deepEqual(headline(view("A", "implement", [], { waitingOn: "quota", waitingUntil: "2026-12-29 13:10" })),
+    { key: "head.quota", params: { at: "2026-12-29 13:10" } });
+  assert.equal(headline(view("A", "ready", [], { waitingOn: "queue", waitingReason: "Chờ tới lượt, thứ 2: B đang làm" })).params.why,
+    "Chờ tới lượt, thứ 2: B đang làm");
+  assert.equal(headline(view("A", "implement", [{ kind: "stalled" }])).key, "head.stalled");
+  assert.equal(headline(view("A", "paused", [], { waitingOn: "none" })).key, "head.paused");
+  assert.equal(workState(view("A", "implement")), null);
+  assert.equal(workState(view("A", "implement", [{ kind: "env" }])).cls, "error");
 });
 
 test("AC-71: action bar = table 10.7 for every status, nothing else", () => {

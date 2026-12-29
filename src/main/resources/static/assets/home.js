@@ -173,7 +173,7 @@ async function loadOverview() {
 }
 
 const events = new EventSource("/api/events");
-events.addEventListener("task", loadOverview);
+events.addEventListener("view", loadOverview);
 events.addEventListener("sync", (e) => {
   const { status, pulled } = JSON.parse(e.data);
   const before = syncStates.get(status.project)?.state;

@@ -52,6 +52,9 @@ public final class TestStack {
   public final List<AgentProvider.Call> calls = new ArrayList<>();
   public final List<Consumer<Object>> extra = new ArrayList<>();
   public final Path home;
+  /** Set by {@link #connect}. */
+  public com.devmap.view.TicketViews views;
+  public com.devmap.view.TicketGuard guard;
 
   public TestStack(Path tmp) throws Exception {
     GitService git = new GitService();
@@ -88,6 +91,18 @@ public final class TestStack {
       if (sync[0] != null && e instanceof ProposalService.Created pc) {
         sync[0].onProposal(pc);
       }
+      if (sync[0] != null && e instanceof TaskService.Asked a) {
+        sync[0].onAsked(a);
+      }
+      if (views != null && e instanceof TaskChanged tc) {
+        views.onTaskChanged(tc);
+      }
+      if (views != null && e instanceof AgentService.AgentProgress ap) {
+        views.onAgent(ap);
+      }
+      if (views != null && e instanceof AgentService.QueueChanged q) {
+        views.onQueue(q);
+      }
       extra.forEach(x -> x.accept(e));
     };
     tasks = new TaskService(projects, taskRepo, masker, new RequestCleaner(), publish, git);
@@ -114,5 +129,11 @@ public final class TestStack {
     orchestrator = new Orchestrator(tasks, proposals, agents, dev, projects, new EventRepository(), Runnable::run);
     sync[0] = orchestrator;
     room = new RoomService(tasks, agents, orchestrator, proposals, new RoomRouter(), new BugCaseGuesser(tasks, dev), projects, dev);
+  }
+
+  /** The ticket summaries and the action guard, over the test's own idea of who holds the data. */
+  public void connect(com.devmap.sync.SyncService machine) {
+    views = new com.devmap.view.TicketViews(tasks, agents, orchestrator, dev, proposals, projects, machine, e -> { });
+    guard = new com.devmap.view.TicketGuard(views, dev);
   }
 }

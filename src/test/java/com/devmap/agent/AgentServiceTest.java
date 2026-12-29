@@ -696,12 +696,11 @@ class AgentServiceTest {
     graphs.update("shop", true); // the index SA analysed against
     String id = ticket("NYX-5", "Dọn log ở order-service");
     tasks.setRepos("shop", id, List.of("order-service"), Actor.PMO);
-    tasks.writeDoc("shop", id, "summary.md", "# Tóm tắt\n\n## Câu hỏi chờ PMO\n\n1. Giữ log lỗi?\n   (cả log cảnh báo)\n"
-        + "2. Bao nhiêu ngày?\n\n## Việc tiếp theo\n- chờ PMO\n", Actor.SA);
+    tasks.ask("shop", id, Actor.SA, null, List.of("Giữ log lỗi? (cả log cảnh báo)", "Bao nhiêu ngày?"));
     assertThat(agents.activity("shop").questions()).containsEntry(id, 2);
     assertThatThrownBy(() -> agents.implement("shop", id)).hasMessageContaining("PMO đã chốt");
     tasks.transition("shop", id, "analysis", Actor.SA);
-    tasks.writeDoc("shop", id, "summary.md", "# Tóm tắt\n\n## Câu hỏi chờ PMO\r\n- (không còn)\r\n", Actor.SA);
+    tasks.answer("shop", id, Map.of("PQ-1", "giữ", "PQ-2", "30"), true, Actor.PMO);
     tasks.writeDoc("shop", id, "plan.md", "- order-service: Cleanup.java\n", Actor.SA);
     tasks.setRisk("shop", id, "LIGHT", "dọn code", Actor.SA);
     assertThat(tasks.transition("shop", id, "wait_approval", Actor.SA).status()).isEqualTo(TaskStatus.READY);

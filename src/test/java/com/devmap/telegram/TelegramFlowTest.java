@@ -16,7 +16,6 @@ import com.devmap.telegram.FakeTelegram.Call;
 import com.devmap.telegram.TelegramClient.TelegramException;
 import com.devmap.ticket.TaskChanged;
 import com.devmap.ticket.TaskService.Actor;
-import com.devmap.ticket.PmoQuestions;
 import com.devmap.ticket.TaskStatus;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -149,17 +148,17 @@ class TelegramFlowTest {
     };
     away = new AwayModeService(repo, client, s.projects, sync, sleep, e -> s.extra.forEach(x -> x.accept(e)));
     away.clock(clock);
-    stalls = new StallWatchdog(s.projects, s.tasks, s.agents, s.orchestrator, repo);
-    pending = new PendingItems(s.tasks, s.projects, sync, s.proposals, null, s.masker, stalls, repo);
+    s.connect(sync);
+    stalls = new StallWatchdog(s.projects, s.tasks, s.agents, s.orchestrator, s.views, repo);
+    pending = new PendingItems(s.tasks, s.projects, sync, s.proposals, s.views, s.masker, stalls, repo);
     notifier = new TelegramNotifier(away, repo, client, pending, stalls, s.tasks, s.projects, sync);
     notifier.clock(clock);
     router = new TelegramCommandRouter(away, notifier, repo, client, pending, stalls, s.tasks, s.agents, s.orchestrator, s.room,
-        s.proposals, null, s.projects, sync);
+        null, s.projects, sync, s.views, s.guard);
     router.clock(clock);
     s.extra.add(e -> {
       if (e instanceof AwayChanged a) {
         notifier.onAwayChanged(a);
-        router.onAwayChanged(a);
       }
       if (e instanceof TaskChanged tc) {
         notifier.onTaskChanged(tc);
@@ -257,11 +256,7 @@ class TelegramFlowTest {
   }
 
   void question(String id, String... questions) {
-    StringBuilder md = new StringBuilder("# Tóm tắt\n\n## Còn mở\n\n### Câu hỏi chờ PMO\n");
-    for (int i = 0; i < questions.length; i++) {
-      md.append(i + 1).append(". ").append(questions[i]).append('\n');
-    }
-    s.tasks.writeDoc("shop", id, "summary.md", md.toString(), Actor.DEVMAP);
+    s.tasks.ask("shop", id, Actor.SA, null, List.of(questions));
   }
 
   /** A solution waiting for the PMO, with the plan "Chốt" needs. */
@@ -271,7 +266,7 @@ class TelegramFlowTest {
   }
 
   void status(String id, String to) {
-    s.tasks.forceStatus("shop", id, to, "test", Actor.PMO);
+    s.tasks.forceStatus("shop", id, to, "test", true, Actor.PMO);
   }
 
   String history(String id) throws Exception {
@@ -424,7 +419,7 @@ class TelegramFlowTest {
     turnOn();
     int before = s.calls.size();
     press("Hoàn toàn bộ");
-    assertThat(PmoQuestions.list(s.tasks.readDoc("shop", q, "summary.md").content())).isEmpty();
+    assertThat(s.tasks.questions("shop", q)).isEmpty();
     assertThat(s.calls.size()).isGreaterThan(before);
     List<ChatMessage> chat = s.agents.chat("shop", q).messages();
     ChatMessage pmo = chat.stream().filter(m -> m.from().equals("PMO")).findFirst().orElseThrow();
@@ -549,7 +544,7 @@ class TelegramFlowTest {
     later(Duration.ofSeconds(5));
     later(Duration.ofSeconds(61));
     Call msg = withButton("▶️ Chạy tiếp");
-    assertThat(msg.text()).contains("Task đứng").contains("Chẩn đoán").contains("Agent dừng không báo lỗi");
+    assertThat(msg.text()).contains("Ticket đang đứng, cần chạy lại").contains("Chẩn đoán").contains("Agent dừng không báo lỗi");
     assertThat(s.agents.chat("shop", id).messages()).anyMatch(m -> m.card() != null && m.card().text().contains("Task đứng"));
     int before = s.calls.size();
     press(msg, "▶️ Chạy tiếp");
@@ -593,6 +588,23 @@ class TelegramFlowTest {
     assertThat(tg.calls("deleteMessage")).hasSize(1);
     assertThat(tg.sent().get(0).text()).contains("PIN không đúng");
     assertThat(s.tasks.detail("shop", id).task().status()).isEqualTo(TaskStatus.WAIT_CONFIRM);
+  }
+
+  /** SYNC-52: a button in an old message of a ticket that was closed since says so and changes nothing. */
+  @Test
+  void sync52ButtonsOfAClosedTicketDoNothing() throws Exception {
+    String id = ticket("Hoàn tiền");
+    status(id, "wait_approval");
+    turnOn();
+    Call old = withButton("✅ Chốt");
+    s.agents.finish("shop", id, "làm tay rồi");
+    String before = history(id);
+    int calls = s.calls.size();
+    press(old, "✅ Chốt");
+    assertThat(s.tasks.detail("shop", id).task().status()).isEqualTo(TaskStatus.DONE);
+    assertThat(history(id)).isEqualTo(before);
+    assertThat(s.calls).hasSize(calls);
+    assertThat(tg.calls).anyMatch(c -> c.body().toString().contains("Ticket đã đóng"));
   }
 
   /** AC-126 on Telegram: "Code rườm rà" → reason → optional place; the ticket is back in Implement with that feedback. */
@@ -701,7 +713,7 @@ class TelegramFlowTest {
     int before = s.calls.size();
     press("Hoàn toàn bộ");
     assertThat(s.calls).hasSize(before); // nothing reaches the agent yet
-    assertThat(PmoQuestions.list(s.tasks.readDoc("shop", q, "summary.md").content())).hasSize(2);
+    assertThat(s.tasks.questions("shop", q)).hasSize(1);
     Call edited = tg.calls("editMessageText").get(tg.calls("editMessageText").size() - 1);
     assertThat(edited.text()).contains("Hoàn toàn bộ").contains("Còn 1 câu");
 
@@ -709,21 +721,20 @@ class TelegramFlowTest {
     assertThat(s.calls).hasSize(before + 1);
     List<ChatMessage> pmo = s.agents.chat("shop", q).messages().stream().filter(m -> m.from().equals("PMO")).toList();
     assertThat(pmo).hasSize(1);
-    assertThat(pmo.get(0).text()).contains("1. Hoàn tiền thế nào?").contains("→ Hoàn toàn bộ").contains("2. Gửi mail")
+    assertThat(pmo.get(0).text()).contains("PQ-1. Hoàn tiền thế nào?").contains("→ Hoàn toàn bộ").contains("PQ-2. Gửi mail")
         .contains("→ Gửi ngay");
-    assertThat(PmoQuestions.list(s.tasks.readDoc("shop", q, "summary.md").content())).isEmpty();
+    assertThat(s.tasks.questions("shop", q)).isEmpty();
   }
 
   @Test
-  void answersPickedBeforeAwayModeEndsAreNotLost() {
+  void anAnswerCountsAtOnceAndAwayModeEndingLosesNothing() {
     String q = ticket("Hoàn tiền");
     question(q, "Hoàn tiền thế nào? a) Hoàn toàn bộ b) Hoàn một phần", "Gửi mail cho khách? a) Gửi ngay b) Không gửi");
     turnOn();
     press("Hoàn một phần");
     away.off(AwayModeService.OffReason.BACK);
-    List<String> left = PmoQuestions.list(s.tasks.readDoc("shop", q, "summary.md").content());
-    assertThat(left).hasSize(1).allMatch(x -> x.startsWith("Gửi mail"));
-    assertThat(s.agents.chat("shop", q).messages()).anyMatch(m -> m.from().equals("PMO") && m.text().contains("→ Hoàn một phần"));
+    assertThat(s.tasks.questions("shop", q)).singleElement().satisfies(x -> assertThat(x.text()).startsWith("Gửi mail"));
+    assertThat(s.tasks.allQuestions("shop", q).get(0).answer()).isEqualTo("Hoàn một phần");
   }
 
   @Test

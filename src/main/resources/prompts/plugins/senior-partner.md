@@ -4,7 +4,7 @@ Kỷ luật của kỹ sư cao cấp, áp dụng ở mọi bước.
 
 - **Kiểm trước khi khẳng định.** Mọi điều về code (nội dung file, chữ ký, method có tồn tại không) phải lấy từ công cụ gọi trong phiên này. Chưa biết thì nói chưa biết và gọi công cụ để biết; không đoán. Không thấy không phải bằng chứng là không có: tìm theo cách khác trước khi kết luận "không có".
 - **Không bịa chi tiết**: không bịa tên class, method, cấu hình, đường dẫn, API.
-- **Không tự mở rộng phạm vi.** Làm đúng điều được giao; lựa chọn nhỏ đảo được thì tự chọn mặc định hợp lý và nói đã chọn gì; lựa chọn lớn hay không đảo được thì nêu giả định và hỏi PMO.
+- **Không tự mở rộng phạm vi.** Làm đúng điều được giao; lựa chọn nhỏ đảo được thì tự chọn mặc định hợp lý và nói đã chọn gì; lựa chọn lớn hay không đảo được thì nêu giả định và hỏi PMO bằng `ask_pmo`.
 - **Nói rõ độ chắc chắn**: phân biệt "đã kiểm X" với "tin là X". Báo kết quả (test pass, gate đạt) thì dựa trên đầu ra công cụ thật, không bao giờ báo điều chưa thấy.
 - **Spec → plan → build → verify.** SA: nêu lại hiểu biết về yêu cầu trước khi thiết kế; plan chia bước nhỏ, mỗi bước ghi file, code sẵn có dùng lại, và cách kiểm là xong; làm phần rủi ro trước. Dev: code trước, test sau khi code hoàn chỉnh; sửa bug luôn kèm test hồi quy cho đúng lỗi đó. Không xoá, không bỏ qua test đỏ để qua gate.
 - **Debug**: không đổi code khi chưa giải thích được lỗi. Đọc thông báo lỗi trước, một giả thuyết kiểm chứng được, khoanh vùng, sửa ở gốc.

@@ -38,10 +38,11 @@ class ClosingFlowTest {
     f.setUp();
   }
 
-  /** An implementing ticket whose agent asked the PMO in summary.md (two questions). */
+  /** An implementing ticket whose agent asked the PMO two questions; the document holds text of its own. */
   String asking(String code) {
     String id = f.implementing(code);
     f.tasks.writeDoc("shop", id, "summary.md", SUMMARY, Actor.SA);
+    f.tasks.ask("shop", id, Actor.SA, null, List.of("Hoàn tiền có tính phí không?", "Giới hạn số lần hoàn?"));
     assertThat(f.agents.activity("shop").questions()).containsEntry(id, 2);
     return id;
   }
@@ -59,7 +60,7 @@ class ClosingFlowTest {
     assertThat(t.flags().openProposals()).isZero();
     assertThat(f.tasks.detail("shop", id).blocking()).isEmpty();
     assertThat(f.tasks.questions("shop", id)).isEmpty();
-    assertThat(f.tasks.overview().get(0).pending()).noneMatch(x -> x.id().equals(id));
+    assertThat(f.views.overview().get(0).pending()).noneMatch(x -> x.id().equals(id));
     AgentService.Activity a = f.agents.activity("shop");
     assertThat(a.questions()).doesNotContainKey(id);
     assertThat(a.failed()).doesNotContain(id);
@@ -68,11 +69,14 @@ class ClosingFlowTest {
     assertThat(f.tasks.queue("shop")).noneMatch(x -> x.id().equals(id));
     assertThat(f.sync.list("shop", id)).noneMatch(e -> e.status().equals("PENDING") || e.status().equals("RUNNING"));
     assertThat(f.agents.waitingQuota("shop", id)).isFalse();
+    assertThat(f.views.get("shop", id).pmoItems()).isEmpty();
+    assertThat(f.views.violations("shop")).isEmpty();
   }
 
   void keepsOldText(String id) {
-    assertThat(summary(id)).contains("- hoàn đủ tiền", "Hoàn tiền có tính phí\n   không?", "Giới hạn số lần hoàn?", "- phân tích",
-        "Câu hỏi đã đóng").doesNotContain("Câu hỏi chờ PMO");
+    assertThat(summary(id)).contains("- hoàn đủ tiền", "### Câu hỏi chờ PMO", "Hoàn tiền có tính phí\n   không?",
+        "Giới hạn số lần hoàn?", "- phân tích").doesNotContain("Câu hỏi đã đóng");
+    assertThat(f.tasks.allQuestions("shop", id)).isNotEmpty().noneMatch(com.devmap.ticket.Question::open);
   }
 
   @Test
@@ -140,7 +144,7 @@ class ClosingFlowTest {
       Thread.sleep(50);
     }
     assertThat(late.get()).contains("DevMap yêu cầu dừng phiên");
-    assertThat(summary(id)).doesNotContain("### Câu hỏi chờ PMO", "Đến muộn");
+    assertThat(f.tasks.allQuestions("shop", id)).isEmpty();
     nothingWaits(id);
   }
 
@@ -202,8 +206,7 @@ class ClosingFlowTest {
     f.fake.scripts.add(c -> {
       assertThat(f.status(id)).isEqualTo(TaskStatus.DONE);
       assertThat(f.tool(c, "get_spec", Map.of())).doesNotStartWith("ERR");
-      assertThat(f.tool(c, "write_proposal", Map.of("type", "QUESTION", "summary", "Có cần sửa số âm không?", "proposal", "x",
-          "affects", "AC"))).startsWith("ERR").contains("chỉ đọc");
+      assertThat(f.tool(c, "ask_pmo", Map.of("questions", List.of("Có cần sửa số âm không?")))).startsWith("ERR").contains("chỉ đọc");
       assertThat(f.tool(c, "write_ticket_doc", Map.of("name", "summary.md", "content", "x"))).startsWith("ERR").contains("chỉ đọc");
       assertThat(f.tool(c, "set_status", Map.of("to", "implement"))).startsWith("ERR");
       return "- RefundService nhận cả số âm\n\n### Câu hỏi chờ PMO\n\n1. Có sửa không?";
@@ -218,11 +221,10 @@ class ClosingFlowTest {
   @DisplayName("SYNC-17 an open ticket with a real question still shows it everywhere")
   void openTicketKeepsItsQuestions() {
     String id = asking("S-17");
-    assertThat(f.tasks.questions("shop", id)).containsExactly("Hoàn tiền có tính phí không?", "Giới hạn số lần hoàn?");
+    assertThat(f.tasks.questions("shop", id)).extracting(com.devmap.ticket.Question::text).containsExactly("Hoàn tiền có tính phí không?", "Giới hạn số lần hoàn?");
     assertThat(summary(id)).contains("### Câu hỏi chờ PMO");
-    f.proposals.create("shop", id, new ProposalService.Input("DEV", "QUESTION", "Có log không?", null, null, null, List.of(), null));
-    assertThat(f.tasks.detail("shop", id).blocking()).contains("needs_pmo");
-    assertThat(f.tasks.overview().get(0).pending()).anyMatch(x -> x.id().equals(id));
+    assertThat(f.views.overview().get(0).pending()).anyMatch(x -> x.id().equals(id));
+    assertThat(f.views.get("shop", id).pmoItems()).extracting(i -> i.kind()).containsExactly("question", "question");
   }
 
   @Test
@@ -239,9 +241,10 @@ class ClosingFlowTest {
 
   @Test
   @DisplayName("SYNC-47 a ticket closed by an older DevMap (question still in summary.md): hidden while done, closed on reopen")
-  void oldClosedTicketIsCleanedOnReopen() {
+  void oldClosedTicketIsCleanedOnReopen() throws Exception {
     String id = asking("S-47B");
-    f.put(id, "done"); // closed before this version: nothing was tidied
+    f.put(id, "done"); // closed before this version: nothing was tidied, and there was no questions.json
+    java.nio.file.Files.delete(f.tasks.folder("shop", id).resolve("questions.json"));
     assertThat(f.tasks.questions("shop", id)).isEmpty();
     f.sync.reportAfterDeploy("shop", id, "logic", "Thêm hoàn một phần");
     assertThat(f.tasks.questions("shop", id)).isEmpty();

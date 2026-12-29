@@ -330,8 +330,61 @@ public class TicketGitService {
     return out;
   }
 
+  /** SYNC-33: drops the blocks whose cause is gone; true when one was. What still blocks stays as it is. */
+  public synchronized boolean recheckBlocks(String project, String id) {
+    Task.Flags f = tasks.stored(project, id).task().flags();
+    List<String> gone = new ArrayList<>();
+    List<String> overlap = f.fileOverlap();
+    if (!overlap.isEmpty()) {
+      Set<String> mine = touched(project, id);
+      List<String> open = tasks.list(project).stream().filter(t -> !t.status().isClosed()).map(Task::id).toList();
+      overlap = overlap.stream().filter(o -> open.contains(o) && touched(project, o).stream().anyMatch(mine::contains)).toList();
+      if (overlap.isEmpty()) {
+        gone.add("file_overlap");
+      }
+    }
+    boolean conflict = f.baseConflict() != null;
+    if (conflict && baseMoved(project, id, false).isEmpty()) { // the base is merged into the ticket branch by now
+      conflict = false;
+      gone.add("base_conflict");
+    }
+    if (gone.isEmpty() && overlap.equals(f.fileOverlap())) {
+      return false;
+    }
+    List<String> left = overlap;
+    boolean still = conflict;
+    tasks.flags(project, id, x -> {
+      Task.Flags out = x.withFileOverlap(left);
+      return still ? out : out.withBaseConflict(null);
+    }, Actor.DEVMAP, gone.isEmpty() ? "Còn chạm cùng file với " + left : "Tự gỡ cờ " + String.join(", ", gone) + ": nguyên nhân đã hết");
+    return !gone.isEmpty();
+  }
+
+  /** SYNC-31: the ticket that holds a repo this one needs now, as repo → ticket; its branch is checked out there while Dev or SA works. */
+  public Map<String, String> holders(String project, String id) {
+    Map<String, String> out = new java.util.TreeMap<>();
+    Task t = tasks.stored(project, id).task();
+    Project p = tasks.project(project);
+    List<Task> working = tasks.list(project).stream().filter(x -> !x.id().equals(id) && x.branch() != null
+        && (x.status() == TaskStatus.IMPLEMENT || x.status() == TaskStatus.VERIFY)).toList();
+    for (String name : working.isEmpty() ? List.<String>of() : t.repos()) {
+      try {
+        String at = git.currentBranch(repoConfig(p, name).dir());
+        working.stream().filter(x -> x.repos().contains(name) && x.branch().equals(at) && !x.branch().equals(t.branch())).findFirst()
+            .ifPresent(x -> out.put(name, x.id()));
+      } catch (RuntimeException e) {
+        // a repo that cannot be read says so when Dev starts
+      }
+    }
+    return out;
+  }
+
   /** AC-60: the base branch of some repo has commits the ticket was not verified against (fetch first). */
   public List<String> baseMoved(String project, String id) {
+    return baseMoved(project, id, true);
+  }
+
+  private List<String> baseMoved(String project, String id, boolean fetch) {
     Stored s = tasks.stored(project, id);
     Project p = tasks.project(project);
     List<String> out = new ArrayList<>();
@@ -340,7 +393,9 @@ public class TicketGitService {
         continue;
       }
       Path main = repoConfig(p, w.repo()).dir();
-      git.fetch(main);
+      if (fetch) {
+        git.fetch(main);
+      }
       String base = git.resolveBranch(main, w.baseBranch());
       if (base != null && !base.equals(w.baseCommit()) && !base.equals(git.mergeBase(main, base, git.tip(main, w.branch())))) {
         out.add(w.repo());
@@ -586,40 +641,6 @@ public class TicketGitService {
     return out;
   }
 
-  /**
-   * PMO "Tạm dừng": the code Dev left on the ticket branch becomes a WIP commit carrying the ticket code (same scope and secret checks
-   * as any commit), so nothing is left uncommitted while the ticket waits. A repo whose commit is refused keeps its files on disk and
-   * the reason goes to the history; code on the base branch itself (direct) is never committed here. The tree is unchanged, so a gate
-   * that passed still holds and the PMO's push later pushes these commits too. Closing a ticket never commits (BR-11).
-   */
-  public synchronized List<String> commitWip(String project, String id, Actor actor) {
-    if (actor != Actor.PMO) {
-      throw new PmoOnlyException("Chỉ PMO được tạm dừng ticket");
-    }
-    Stored s = tasks.stored(project, id);
-    String why = "PMO tạm dừng";
-    DevState dev = tasks.devState(project, s);
-    List<String> out = new ArrayList<>();
-    for (RepoWork w : dev.repos()) {
-      Path wt = Path.of(w.worktree());
-      if (!Files.exists(wt) || !checkedOut(w) || git.uncommitted(wt).isEmpty()) {
-        continue;
-      }
-      if (dev.direct()) {
-        tasks.history(s, actor, w.repo(), why, w.repo() + ": code thẳng trên nhánh nền, không commit WIP; code vẫn trên đĩa");
-        continue;
-      }
-      try {
-        commitRepo(project, tasks.stored(project, id), w.repo(), "WIP: paused by PMO", actor);
-        out.add(w.repo());
-      } catch (RuntimeException e) {
-        tasks.history(s, actor, w.repo(), why, w.repo() + ": chưa commit WIP được (" + e.getMessage()
-            + "), code vẫn trên đĩa, chưa commit");
-      }
-    }
-    return out;
-  }
-
   private static final String OUT = "\u0000OUT";
 
   /** Puts each step output back where its marker is: the FR-151 digest (tests.md) or the full log (evidence/). */
@@ -700,6 +721,10 @@ public class TicketGitService {
     boolean passed = dev.repos().stream().filter(w -> names.contains(w.repo())).allMatch(w -> w.gateHead() != null);
     if (passed && !trial && all.stream().allMatch(r -> r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())))) {
       tasks.check(project, id, Task.GATE_UNCHECKED, null, Actor.DEVMAP); // passed for real, not only on errors the PMO waived
+    }
+    if (passed && !trial) { // SYNC-33: the environment works and the self-fix is over
+      tasks.flags(project, id, f -> (f.needsPmo() != null && f.needsPmo().startsWith("Dev tự sửa thất bại") ? f.withNeedsPmo(null) : f)
+          .withEnvUnavailable(null), Actor.DEVMAP, "Quality gate đạt: tự gỡ cờ môi trường và tự sửa thất bại");
     }
     recordClean(s, clean, parts, passed, trial);
     tasks.history(s, actor, null, "quality: tách lớp, phân tích tĩnh, unit test", "Chạy quality gate: " + (passed ? "đạt" : "không đạt"));
@@ -1005,7 +1030,23 @@ public class TicketGitService {
    * ticket's one commit in every changed repo, on the branch it was coded on, and is pushed there (never a protected branch,
    * never forced); then the ticket is Done. A retry after a failed push only pushes: the commit is already there.
    */
-  public synchronized View confirmPush(String project, String id, Actor actor) {
+  public View confirmPush(String project, String id, Actor actor) {
+    pushing.add(project + "/" + id); // before the lock: a close that comes now already waits its turn
+    try {
+      return push(project, id, actor);
+    } finally {
+      pushing.remove(project + "/" + id);
+    }
+  }
+
+  private final Set<String> pushing = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+  /** SYNC-09: commits are leaving the machine right now; nothing may change the ticket's status meanwhile. */
+  public boolean pushing(String project, String id) {
+    return pushing.contains(project + "/" + id);
+  }
+
+  private synchronized View push(String project, String id, Actor actor) {
     if (actor != Actor.PMO) {
       throw new PmoOnlyException("Chỉ PMO được xác nhận push");
     }
@@ -1070,8 +1111,9 @@ public class TicketGitService {
     tasks.pushState(project, id, state);
     writeChanges(project, id);
     if (!errors.isEmpty()) {
-      throw new PushFailed(state.containsValue("REJECTED"), "Chưa push được " + errors.size() + " repo, ticket vẫn chờ duyệt: "
-          + String.join("; ", errors));
+      List<String> sent = state.entrySet().stream().filter(e -> e.getValue().equals("PUSHED")).map(Map.Entry::getKey).toList();
+      throw new PushFailed(state.containsValue("REJECTED"), "Chưa push được " + errors.size() + " repo, ticket chưa xong: "
+          + String.join("; ", errors) + (sent.isEmpty() ? "" : ". Đã push: " + String.join(", ", sent)));
     }
     tasks.transition(project, id, TaskStatus.DONE.code(), actor);
     return view(project, id);

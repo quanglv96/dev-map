@@ -176,7 +176,9 @@ public class TelegramNotifier {
   }
 
   private synchronized void scan(Instant now) {
-    List<Item> items = pending.all();
+    // a ticket standing still is told only past the threshold; /pending shows it at once
+    List<Item> items = pending.all().stream().filter(i -> !i.group().equals("STALL") || stalls.stall(i.project(), i.ticket()).isPresent())
+        .toList();
     Map<String, TaskStatus> current = statuses();
     Set<String> keys = new HashSet<>();
     items.forEach(i -> keys.add(i.ticketKey() + "|" + i.key()));
@@ -196,7 +198,7 @@ public class TelegramNotifier {
         continue;
       }
       String level = s.level(i.group());
-      if (level.equals("NOW") && (i.group().equals("QUESTION") || i.key().startsWith("gate:"))) {
+      if (level.equals("NOW") && (i.group().equals("QUESTION") || i.group().equals("GATE"))) {
         // the ticket waits on them (agent questions, the two PMO gates): out now, full card with buttons, never behind a "Mở:" group
         // (the Jira push prompt appears together with wait_approval and used to hide the gate)
         urgent.add(i);

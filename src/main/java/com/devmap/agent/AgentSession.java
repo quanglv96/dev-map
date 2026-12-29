@@ -39,6 +39,8 @@ final class AgentSession {
   final String trigger;
   /** FR-94: set when DevMap asks the session to stop after its current file edit; every later tool call is refused. */
   volatile String stop;
+  /** INV-3: another session of the ticket held the right to write when this one started: it only reads and answers. */
+  volatile boolean reader;
   /** The agent process is gone: a gate or mutation run it started is killed. */
   volatile boolean ended;
   /** What the activity line shows instead of the usual text, null = the usual one ("Đang rút gọn: −38 dòng"). */

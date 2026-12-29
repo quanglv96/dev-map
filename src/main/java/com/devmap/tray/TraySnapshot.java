@@ -11,7 +11,7 @@ import java.util.Map;
  */
 public record TraySnapshot(Map<String, Item> items) {
 
-  /** waiting: DECISION or PUSH while the ticket sits at that PMO gate, else null; blocks: Task.Flags.blocking(). Key = project/ticket. */
+  /** waiting: DECISION or PUSH while the ticket sits at that PMO gate, else null; blocks: the other kinds of TicketView.pmoItems. Key = project/ticket. */
   public record Item(String project, String ticket, NoticeKind waiting, int questions, List<String> blocks) {
 
     public Item {
@@ -25,7 +25,7 @@ public record TraySnapshot(Map<String, Item> items) {
 
     /** The error mark on the icon (FR-59): the agent or the test environment failed and DevMap stopped retrying. */
     public boolean failed() {
-      return blocks.contains("agent_error") || blocks.contains("env_unavailable");
+      return blocks.contains("agent_error") || blocks.contains("env");
     }
 
     public String reason() {
@@ -55,7 +55,7 @@ public record TraySnapshot(Map<String, Item> items) {
   /** Which mute switch of the settings card covers a blocking flag. */
   static NoticeKind blockKind(String flag) {
     return switch (flag) {
-      case "agent_error", "env_unavailable" -> NoticeKind.FAILURE;
+      case "agent_error", "env" -> NoticeKind.FAILURE;
       case "base_conflict", "sync_conflict" -> NoticeKind.SYNC;
       default -> NoticeKind.DECISION;
     };
@@ -64,10 +64,14 @@ public record TraySnapshot(Map<String, Item> items) {
   static String blockText(String flag) {
     return switch (flag) {
       case "agent_error" -> "Agent lỗi sau khi đã tự thử lại, cần bạn xem";
-      case "env_unavailable" -> "Môi trường test không chạy, cần bạn chọn";
+      case "env" -> "Môi trường test không chạy, cần bạn chọn";
       case "base_conflict" -> "Xung đột khi pull nhánh nền, cần bạn xử lý";
       case "sync_conflict" -> "Xung đột đồng bộ, cần bạn xử lý";
-      case "file_overlap" -> "Chạm cùng file với task khác, cần bạn chọn task làm trước";
+      case "overlap" -> "Chạm cùng file với task khác, cần bạn chọn task làm trước";
+      case "stalled" -> "Ticket đang đứng, cần chạy lại";
+      case "start_dev" -> "Sẵn sàng, chờ bạn bấm Triển khai";
+      case "jira" -> "Đẩy ticket lên Jira?";
+      case "dependency" -> "Ticket phải xong trước đã bị huỷ, cần bạn bỏ phụ thuộc";
       default -> "Cần bạn quyết định";
     };
   }

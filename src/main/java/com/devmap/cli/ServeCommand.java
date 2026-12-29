@@ -104,6 +104,8 @@ class ServeCommand implements Callable<Integer> {
         StandardCharsets.UTF_8);
     Runtime.getRuntime().addShutdownHook(new Thread(() -> urlFile.toFile().delete()));
     ctx.getBean(SyncService.class).start(); // FR-48: pull, lock, auto-commit in the background; the UI is already up
+    ctx.getBean(com.devmap.view.Recovery.class).start(); // BR-06: finishes what the last run left, then watches
+    ctx.getBean(com.devmap.view.ViewFile.class).start(); // what `devmap task list` shows
     ctx.getBean(TelegramService.class).start(); // away mode over Telegram: idle until configured and switched on
     TrayService tray = ctx.getBean(TrayService.class);
     boolean hasTray = !noTray && tray.start(() -> System.exit(0));

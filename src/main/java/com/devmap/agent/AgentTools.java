@@ -27,6 +27,8 @@ import com.devmap.secret.SecretMasker;
 import com.devmap.ticket.CleanReport;
 import com.devmap.ticket.DocFormat;
 import com.devmap.ticket.DocLint;
+import com.devmap.ticket.PmoQuestions;
+import com.devmap.ticket.Question;
 import com.devmap.ticket.RiskLevel;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskDocs;
@@ -93,9 +95,12 @@ class AgentTools {
   private static final Set<String> SIMPLIFY = Set.of("search_graph", "get_signatures", "get_snippet", "find_similar", "git_diff",
       "write_file", "edit_file", "delete_file", "java_definition", "java_references", "java_diagnostics");
   /** INV-2: all a session may use once its ticket is closed: nothing here writes, moves a status or asks the PMO. */
-  private static final Set<String> READ_ONLY = Set.of("get_spec", "doc_index", "doc_get", "get_ticket_docs", "search_graph",
+  static final Set<String> READ_ONLY = Set.of("get_spec", "doc_index", "doc_get", "get_ticket_docs", "search_graph",
       "get_signatures", "get_snippet", "find_similar", "list_reference", "read_reference", "verify_facts", "git_diff",
       "java_definition", "java_references", "java_diagnostics");
+  /** INV-3: what a session may use while another one holds the ticket; a proposal or a question changes neither code nor documents. */
+  private static final Set<String> BESIDE = Stream.concat(READ_ONLY.stream(), Stream.of("write_proposal", "ask_pmo"))
+      .collect(Collectors.toUnmodifiableSet());
   private final SourceIndexer indexer = new SourceIndexer();
 
   private final List<Tool> tools = List.of(
@@ -148,9 +153,13 @@ class AgentTools {
           "text:string:Một câu cụ thể", "tags?:array:Thẻ chủ đề, ví dụ tiền, phân quyền (để chỉ nạp khi ticket liên quan)"),
       tool("set_depends_on", "Ghi các task phải xong trước task này (FR-108). Dev không triển khai cho tới khi chúng Done; DevMap tự gỡ "
           + "khi task kia Done. Mảng rỗng để bỏ phụ thuộc.", Set.of(Role.SA), "tasks:array:Mã task, ví dụ [\"FEAT-012\"]"),
+      tool("ask_pmo", "Hỏi PMO khi yêu cầu mơ hồ hoặc cần PMO quyết: cách duy nhất để câu hỏi tới PMO (viết vào tài liệu hay câu trả lời "
+          + "thì PMO không thấy). Gửi mọi câu trong một lần rồi kết thúc phiên; DevMap mở phiên mới khi PMO đã trả lời. Không hỏi về "
+          + "việc bỏ qua gate.", Set.of(Role.SA, Role.DEV), "questions:array:Mỗi phần tử một câu hỏi trọn nghĩa; có phương án để chọn "
+          + "thì viết ngay trong câu: a) … b) … c) … (DevMap biến thành nút bấm)"),
       tool("write_proposal", "Ghi phát hiện/đề xuất có cấu trúc (FR-75); bên kia tự nhận qua sự kiện, PMO thấy thẻ trong room. Dev dùng "
           + "khi thấy bug, cần đổi giải pháp/phạm vi; trước khi PMO chốt, Dev chỉ được ghi đề xuất.", Set.of(Role.SA, Role.DEV),
-          "type:string:BUG_FOUND | SOLUTION_CHANGE | SCOPE_CHANGE | QUESTION", "summary:string:Tóm tắt một câu",
+          "type:string:BUG_FOUND | SOLUTION_CHANGE | SCOPE_CHANGE", "summary:string:Tóm tắt một câu",
           "proposal:string:Đề xuất cụ thể", "affects:string:TECHNICAL_ONLY | AC | BUSINESS_RULE | SCOPE (tự đánh giá)",
           "repo?:string:Repo", "file?:string:File trong repo", "signature?:string:Chữ ký method",
           "refs?:array:Đoạn tài liệu liên quan, dạng analysis.md#AC-2 hoặc plan.md#Bước 3",
@@ -223,7 +232,7 @@ class AgentTools {
   List<Tool> list(AgentSession s) {
     boolean closed = closed(s);
     return list(s.role).stream().filter(t -> s.mode != Mode.SIMPLIFY || SIMPLIFY.contains(t.name()))
-        .filter(t -> !closed || READ_ONLY.contains(t.name())).toList();
+        .filter(t -> !closed || READ_ONLY.contains(t.name())).filter(t -> !s.reader || BESIDE.contains(t.name())).toList();
   }
 
   private boolean closed(AgentSession s) {
@@ -247,6 +256,10 @@ class AgentTools {
     if (!READ_ONLY.contains(name) && closed(s)) {
       throw new IllegalStateException("Ticket đã đóng: phiên này chỉ đọc, không dùng được " + name
           + ". Nêu phát hiện trong câu trả lời, không hỏi PMO");
+    }
+    if (s.reader && !BESIDE.contains(name)) {
+      throw new IllegalStateException("Phiên khác đang làm việc trên ticket: phiên này chỉ đọc, không dùng được " + name
+          + ". Trả lời PMO; việc cần làm thì ghi write_proposal");
     }
     String out = switch (name) {
       case "get_spec" -> doc(s, "spec.json");
@@ -275,7 +288,9 @@ class AgentTools {
       case "add_lesson" -> "Đã thêm vào lessons.md: " + tasks.addLesson(s.project, s.taskId, text(args, "text"),
           strings(args.path("tags")), s.role.actor);
       case "set_repos" -> setRepos(s, args.path("repos"), args.path("branch").asText(""), args.path("title").asText(""));
-      case "write_proposal" -> writeProposal(s, args);
+      case "ask_pmo" -> askPmo(s, strings(args.path("questions")));
+      case "write_proposal" -> args.path("type").asText("").equalsIgnoreCase("QUESTION") ? askPmo(s, List.of(text(args, "summary")))
+          : writeProposal(s, args);
       case "resolve_proposal" -> {
         Proposal p = proposals.resolve(s.project, s.taskId, text(args, "id"), text(args, "status"), text(args, "affects"),
             text(args, "affects"), args.path("note").asText(null), null, s.role.actor);
@@ -625,7 +640,8 @@ class AgentTools {
     TaskService.Doc d = tasks.writeDoc(s.project, s.taskId, name, content, s.role.actor);
     s.written.add(name);
     return "Đã ghi " + name + (d.versions() > 0 ? " (v" + d.versions() + ")" : "") + (d.maskedCount() > 0 ? ", đã che " + d.maskedCount()
-        + " giá trị giống bí mật" : "") + lintNote(s);
+        + " giá trị giống bí mật" : "") + (PmoQuestions.list(content).isEmpty() ? "" : ". PMO KHÔNG thấy câu hỏi viết trong tài liệu: "
+        + "gọi ask_pmo rồi bỏ mục \"Câu hỏi chờ PMO\"") + lintNote(s);
   }
 
   /** FR-142: the lint runs after every document write; errors must be fixed before the session ends. */
@@ -914,6 +930,13 @@ class AgentTools {
       }
     }
     return out == null ? null : out.toString();
+  }
+
+  /** BR-08: the questions become data the PMO answers one by one; the session has nothing left to do but end. */
+  private String askPmo(AgentSession s, List<String> texts) {
+    List<Question> asked = tasks.ask(s.project, s.taskId, s.role.actor, s.messageId, texts);
+    return "Đã gửi PMO " + String.join(", ", asked.stream().map(Question::id).toList()) + ". Ghi tài liệu rồi kết thúc phiên, không "
+        + "đoán câu trả lời và không gửi chốt; DevMap mở phiên mới khi PMO trả lời.";
   }
 
   /** FR-73 / FR-75: Dev may always write proposals; before approval that is all it may write. */
@@ -1241,6 +1264,7 @@ class AgentTools {
       case "run_quality_gate" -> "quality: tách lớp, phân tích tĩnh, unit test";
       case "set_status", "set_repos", "set_risk", "set_depends_on", "run_mutation",
           "add_lesson" -> "bảng chuyển trạng thái CR-04 §7, cổng duyệt PMO, luật cứng FR-103";
+      case "ask_pmo" -> "câu hỏi chờ PMO (BR-08), che bí mật";
       case "write_proposal", "resolve_proposal" -> "đề xuất có cấu trúc, che bí mật (FR-75)";
       default -> "lọc bí mật, ngữ cảnh 2–3 tầng, không nguyên file (FR-34/35)";
     };

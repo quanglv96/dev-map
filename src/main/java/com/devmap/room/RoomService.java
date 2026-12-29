@@ -82,7 +82,7 @@ public class RoomService {
       }
       return bug(project, id, t, text, g.kase(), false);
     }
-    proposals.pmoAnswered(project, id, text, null);
+    proposals.pmoReplied(project, id, text);
     agents.pmoMessage(project, id, text);
     List<ChatMessage> started = new ArrayList<>();
     for (Assignment a : route.to()) {
@@ -113,7 +113,7 @@ public class RoomService {
     }
     boolean implementing = t.status() == TaskStatus.IMPLEMENT || t.status() == TaskStatus.VERIFY;
     BugCaseGuesser.Guess g = guesser.guess(project, id, text);
-    proposals.pmoAnswered(project, id, text, null);
+    proposals.pmoReplied(project, id, text);
     agents.pmoMessage(project, id, text);
     switch (kase) {
       case "B1" -> {
@@ -196,7 +196,8 @@ public class RoomService {
       if (other.equals(first)) {
         tasks.flags(project, other, f -> f.withFileOverlap(List.of()).withSyncPaused(false), Actor.PMO, "PMO ưu tiên làm task này trước");
         sync.kick(project, other);
-        if (o.status() == TaskStatus.READY && !o.repos().isEmpty()) {
+        // clearing the overlap may have started it already
+        if (tasks.detail(project, other).task().status() == TaskStatus.READY && !o.repos().isEmpty() && !agents.busy(project, other)) {
           agents.implement(project, other);
         }
         continue;

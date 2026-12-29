@@ -8,6 +8,7 @@ import com.devmap.orchestration.Orchestrator;
 import com.devmap.orchestration.SyncEvent;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
+import com.devmap.view.TicketViews;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -18,8 +19,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.stereotype.Service;
 
 /**
- * FR-211: a ticket is stalled when it sits in an AI step, no agent session runs for it, nothing waits in its event queue, nothing
- * waits for the PMO, and nothing happened for longer than the threshold. Runs whatever the away mode: the machine always gets a card in
+ * FR-211: a ticket is stalled when its summary says it stands still in an AI step (INV-6; every screen shows that at once) and
+ * nothing happened for longer than the threshold. Runs whatever the away mode: the machine always gets a card in
  * the room; Telegram only while ON (the notifier picks the stall up through {@link PendingItems}).
  */
 @Service
@@ -35,12 +36,14 @@ public class StallWatchdog {
   private final TaskService tasks;
   private final AgentService agents;
   private final Orchestrator orchestrator;
+  private final TicketViews views;
   private final TelegramRepository settings;
   private final Map<String, Stall> stalled = new ConcurrentHashMap<>();
   private final Map<String, LocalDateTime> snoozed = new ConcurrentHashMap<>();
 
   public StallWatchdog(ProjectService projects, TaskService tasks, AgentService agents, Orchestrator orchestrator,
-      TelegramRepository settings) {
+      TicketViews views, TelegramRepository settings) {
+    this.views = views;
     this.projects = projects;
     this.tasks = tasks;
     this.agents = agents;
@@ -73,9 +76,8 @@ public class StallWatchdog {
         }
         snoozed.remove(key);
         LocalDateTime last = lastActivity(p.name(), t);
-        boolean stuck = t.status().isRunning() && !agents.busy(p.name(), t.id()) && !agents.waitingQuota(p.name(), t.id())
-            && !t.needsYou() && !queued(p.name(), t.id())
-            && tasks.questions(p.name(), t.id()).isEmpty() && last != null && last.plusMinutes(minutes).isBefore(now);
+        boolean stuck = t.status().isRunning() && last != null && last.plusMinutes(minutes).isBefore(now)
+            && views.get(p.name(), t.id()).pmoItems().stream().anyMatch(i -> i.kind().equals("stalled"));
         if (!stuck) {
           stalled.remove(key);
           continue;
@@ -89,10 +91,6 @@ public class StallWatchdog {
         }
       }
     }
-  }
-
-  private boolean queued(String project, String id) {
-    return orchestrator.list(project, id).stream().anyMatch(e -> e.status().equals("PENDING") || e.status().equals("RUNNING"));
   }
 
   private String diagnosis(String project, Task t) {

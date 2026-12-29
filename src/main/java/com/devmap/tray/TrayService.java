@@ -14,7 +14,8 @@ import com.devmap.telegram.AwayModeService.AwayChanged;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskChanged;
 import com.devmap.ticket.TaskService;
-import com.devmap.ticket.TaskStatus;
+import com.devmap.view.TicketView;
+import com.devmap.view.TicketViews;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.time.LocalDateTime;
@@ -57,6 +58,7 @@ public class TrayService implements TrayActions {
   private final ProjectService projects;
   private final TaskService tasks;
   private final AgentService agents;
+  private final TicketViews views;
   private final SyncService sync;
   private final SecretMasker masker;
   private final NotificationRepository settings;
@@ -78,11 +80,12 @@ public class TrayService implements TrayActions {
   private long lastRefresh;
   private AwayModeService away;
 
-  public TrayService(ProjectService projects, TaskService tasks, AgentService agents, SyncService sync, SecretMasker masker,
+  public TrayService(ProjectService projects, TaskService tasks, AgentService agents, TicketViews views, SyncService sync, SecretMasker masker,
       NotificationRepository settings, TrayNotifier notifier, LoginLinks links, StartupShortcut shortcut, Environment env) {
     this.projects = projects;
     this.tasks = tasks;
     this.agents = agents;
+    this.views = views;
     this.sync = sync;
     this.masker = masker;
     this.settings = settings;
@@ -170,15 +173,12 @@ public class TrayService implements TrayActions {
       if (p.error() != null) {
         continue;
       }
-      AgentService.Activity activity = agents.activity(p.name());
-      for (Task t : tasks.list(p.name())) {
-        if (!t.status().isClosed()) {
-          // CR-04 FR-128: a gate is a decision card; needs_pmo, agent_error after retries, conflicts... are blocking cards
-          NoticeKind waiting = t.status() == TaskStatus.WAIT_APPROVAL ? NoticeKind.DECISION
-              : t.status() == TaskStatus.WAIT_CONFIRM ? NoticeKind.PUSH : null;
-          items.put(p.name() + "/" + t.id(), new TraySnapshot.Item(p.name(), t.id(), waiting,
-              activity.questions().getOrDefault(t.id(), 0), t.flags().blocking()));
-        }
+      for (TicketView v : views.list(p.name())) { // INV-8: what the other channels show, sorted into the kinds of pop-ups
+        List<String> kinds = v.pmoItems().stream().map(TicketView.PmoItem::kind).toList();
+        NoticeKind waiting = kinds.contains("approve") ? NoticeKind.DECISION : kinds.contains("confirm") ? NoticeKind.PUSH : null;
+        items.put(p.name() + "/" + v.ticketId(), new TraySnapshot.Item(p.name(), v.ticketId(), waiting,
+            (int) kinds.stream().filter("question"::equals).count(),
+            kinds.stream().filter(k -> !List.of("approve", "confirm", "question", "start").contains(k)).toList()));
       }
     }
     return new TraySnapshot(items);

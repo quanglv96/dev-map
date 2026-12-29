@@ -3,7 +3,7 @@ package com.devmap.proposal;
 import com.devmap.config.ProjectService;
 import com.devmap.secret.SecretMasker;
 import com.devmap.secret.SecretsConfig;
-import com.devmap.ticket.PmoQuestions;
+import com.devmap.ticket.Question;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
 import java.nio.file.Path;
@@ -11,6 +11,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
@@ -69,6 +70,9 @@ public class ProposalService {
     String affects = in.affects() == null || in.affects().isBlank() ? "TECHNICAL_ONLY" : upper(in.affects());
     require(Proposal.AUTHORS, author, "author");
     require(Proposal.TYPES, type, "type");
+    if (type.equals("QUESTION")) { // still read in older tickets
+      throw new IllegalArgumentException("Câu hỏi cho PMO không phải đề xuất: dùng ask_pmo");
+    }
     require(Proposal.AFFECTS, affects, "affects");
     if (in.summary() == null || in.summary().isBlank()) {
       throw new IllegalArgumentException("Đề xuất cần summary");
@@ -89,16 +93,12 @@ public class ProposalService {
     SecretsConfig secrets = projects.get(project).config().secrets();
     Proposal.Location loc = in.location() == null ? null : new Proposal.Location(mask(in.location().repo(), secrets),
         mask(in.location().file(), secrets), mask(in.location().signature(), secrets));
-    String status = type.equals("QUESTION") ? "NEEDS_PMO" : "OPEN";
     String now = now();
     Proposal p = new Proposal(pid, root, round, author, type, mask(in.summary().strip(), secrets), loc, mask(in.proposal(), secrets),
-        affects, affects, in.refs() == null ? List.of() : in.refs().stream().map(r -> mask(r, secrets)).toList(), status, null,
+        affects, affects, in.refs() == null ? List.of() : in.refs().stream().map(r -> mask(r, secrets)).toList(), "OPEN", null,
         List.of(), now, now);
     repo.write(folder, p);
     tasks.note(project, id, actor(author), "Đề xuất " + type + " (" + affects + ") " + pid + ": " + clip(p.summary(), 160));
-    if (status.equals("NEEDS_PMO")) {
-      tasks.flags(project, id, f -> f.withNeedsPmo("Câu hỏi chờ PMO: " + clip(p.summary(), 120)), Actor.DEVMAP, null);
-    }
     recount(project, id);
     events.publishEvent(new Created(project, id, p));
     return p;
@@ -137,49 +137,36 @@ public class ProposalService {
   }
 
   /**
-   * The PMO wrote on the ticket (room or Questions tab) while the agent's questions waited: QUESTION proposals count as answered and
-   * their flag clears once nothing else waits for the PMO; the answered items of summary.md "Câu hỏi chờ PMO" move under "PMO đã trả
-   * lời" (answered: the questions filled in on the Questions tab, null = all). Called before the agent session starts.
+   * The PMO wrote freely on the ticket (room, chat) while the agent's questions waited: the message answers all of them and goes to the
+   * agent as it is. A message that asks something back answers nothing, so the questions stay open.
    */
-  public synchronized void pmoAnswered(String project, String id, String text, List<String> answered) {
-    if (text == null || text.isBlank()) {
+  public void pmoReplied(String project, String id, String text) {
+    if (text == null || text.isBlank() || text.strip().endsWith("?")) {
       return;
     }
-    settle(project, id, text, answered, p -> true);
+    answer(project, id, text, q -> true);
+  }
+
+  private void answer(String project, String id, String text, Predicate<Question> which) {
+    Map<String, String> answers = new java.util.LinkedHashMap<>();
+    tasks.questions(project, id).stream().filter(which).forEach(q -> answers.put(q.id(), text));
+    if (!answers.isEmpty()) {
+      tasks.answer(project, id, answers, true, Actor.PMO);
+    }
   }
 
   /**
-   * D-106: the PMO waived the quality gate, so whatever waited on that decision is settled too: the gate questions (summary.md and
-   * QUESTION proposals), the "Dev tự sửa thất bại" flag and env_unavailable. Other questions of the agent stay open.
+   * D-106: the PMO waived the quality gate, so whatever waited on that decision is settled too: the gate questions, the "Dev tự sửa
+   * thất bại" flag and env_unavailable. Other questions of the agent stay open.
    */
   public synchronized void gateWaived(String project, String id, String reason) {
-    List<String> asked = tasks.questions(project, id).stream().filter(ProposalService::gateQuestion).toList();
-    settle(project, id, "PMO đã bỏ qua quality gate: " + reason.strip(), asked, p -> gateQuestion(p.summary()));
+    answer(project, id, "PMO đã bỏ qua quality gate: " + reason.strip(), q -> gateQuestion(q.text()));
     tasks.flags(project, id, f -> (f.needsPmo() != null && f.needsPmo().startsWith("Dev tự sửa thất bại") ? f.withNeedsPmo(null) : f)
         .withEnvUnavailable(null), Actor.PMO, null);
   }
 
   private static boolean gateQuestion(String text) {
     return GATE_QUESTION.matcher(text).find();
-  }
-
-  private void settle(String project, String id, String text, List<String> answered, Predicate<Proposal> which) {
-    try {
-      String old = tasks.readDoc(project, id, "summary.md").content();
-      String next = PmoQuestions.answer(old, answered, text, now());
-      if (!next.equals(old)) {
-        tasks.writeDoc(project, id, "summary.md", next, Actor.DEVMAP); // writeDoc masks
-      }
-    } catch (NoSuchElementException e) {
-      // no summary.md yet: no questions there
-    }
-    List<Proposal> asked = list(project, id).stream().filter(p -> p.type().equals("QUESTION") && p.status().equals("NEEDS_PMO")
-        && which.test(p)).toList();
-    asked.forEach(p -> resolve(project, id, p.id(), "APPLIED", null, null, "PMO trả lời: " + clip(text, 300), null, Actor.PMO));
-    String flag = tasks.detail(project, id).task().flags().needsPmo();
-    if (flag != null && flag.startsWith("Câu hỏi chờ PMO") && list(project, id).stream().noneMatch(x -> x.status().equals("NEEDS_PMO"))) {
-      tasks.flags(project, id, f -> f.withNeedsPmo(null), Actor.PMO, null);
-    }
   }
 
   private void recount(String project, String id) {

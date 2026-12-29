@@ -120,6 +120,29 @@ class RoomFlowTest {
   GraphService graphs;
   SecretMasker masker;
   org.springframework.context.ApplicationEventPublisher publish;
+  com.devmap.view.TicketViews views;
+  com.devmap.view.TicketGuard guard;
+  final List<com.devmap.view.ViewChanged> shown = java.util.Collections.synchronizedList(new ArrayList<>());
+  /** Not null = that machine holds the lock and this one only shows. */
+  String lockedBy;
+  final com.devmap.sync.SyncService otherMachine = new com.devmap.sync.SyncService(null, null, null, null, e -> { }) {
+    @Override
+    public boolean readOnly(String project) {
+      return lockedBy != null;
+    }
+
+    @Override
+    public boolean opened(String project) {
+      return true;
+    }
+
+    @Override
+    public Status status(String project) {
+      return new Status(project, State.LOCKED, "may-b", null, null, true, true, false,
+          new com.devmap.sync.DataRepo.Lock(lockedBy, "2026-12-01 08:00", "2026-12-01 09:00"), 0, 0, false, "2026-12-01 09:05", null,
+          List.of(), List.of(), null);
+    }
+  };
 
   /** One queued script per session, in the order DevMap starts them. */
   static final class FakeAgent implements AgentProvider {
@@ -182,6 +205,21 @@ class RoomFlowTest {
       if (sync != null && e instanceof ProposalService.Created pc) {
         sync.onProposal(pc);
       }
+      if (sync != null && e instanceof TaskService.Asked a) {
+        sync.onAsked(a);
+      }
+      if (views != null && e instanceof TaskChanged tc) {
+        views.onTaskChanged(tc);
+      }
+      if (views != null && e instanceof AgentService.AgentProgress ap) {
+        views.onAgent(ap);
+      }
+      if (views != null && e instanceof AgentService.QueueChanged q) {
+        views.onQueue(q);
+      }
+      if (e instanceof com.devmap.view.ViewChanged v) {
+        shown.add(v);
+      }
     };
     tasks = new TaskService(projects, taskRepo, masker, new RequestCleaner(), publish, git);
     RuleService rules = new RuleService(projects, new RuleRepository(), new QualityGate());
@@ -203,6 +241,13 @@ class RoomFlowTest {
     sync = new Orchestrator(tasks, proposals, agents, dev, projects, eventRepo, Runnable::run);
     guesser = new BugCaseGuesser(tasks, dev);
     room = new RoomService(tasks, agents, sync, proposals, new RoomRouter(), guesser, projects, dev);
+    connect();
+  }
+
+  /** The summaries and the guard over the services as they are now; again after a test replaced one of them. */
+  void connect() {
+    views = new com.devmap.view.TicketViews(tasks, agents, sync, dev, proposals, projects, otherMachine, publish);
+    guard = new com.devmap.view.TicketGuard(views, dev);
   }
 
   String tool(Call c, String name, Map<String, ?> args) {
@@ -292,45 +337,36 @@ class RoomFlowTest {
 
   /** FR-100: the agent's question puts the ticket in "Cần bạn"; the PMO's answer in the room takes it out again. */
   @Test
-  void pmoAnswerClearsTheQuestionFlag() {
+  void pmoAnswerInTheRoomClosesTheQuestion() {
     String id = implementing("R-Q1");
-    proposals.create("shop", id, new ProposalService.Input("DEV", "QUESTION", "Hoàn tiền có tính phí không?", null, null, null,
-        List.of(), null));
-    assertThat(flags(id).needsPmo()).startsWith("Câu hỏi chờ PMO");
+    tasks.ask("shop", id, Actor.DEV, 1, List.of("Hoàn tiền có tính phí không?"));
+    assertThat(tasks.detail("shop", id).questions()).hasSize(1);
     fake.scripts.add(c -> "Đã rõ");
     room.send("shop", id, "@Dev không tính phí", "", null);
-    assertThat(flags(id).needsPmo()).isNull();
-    assertThat(proposals.list("shop", id)).noneMatch(p -> p.status().equals("NEEDS_PMO"));
+    assertThat(tasks.questions("shop", id)).isEmpty();
+    assertThat(tasks.allQuestions("shop", id)).singleElement().satisfies(q -> {
+      assertThat(q.id()).isEqualTo("PQ-1");
+      assertThat(q.answer()).contains("không tính phí");
+    });
+    assertThat(fake.calls).hasSize(1);
   }
 
-  /** The questions SA wrote in summary.md leave "Cần bạn" as the PMO answers them: tab answers only theirs, the room answers all. */
+  /** A question back from the PMO is no answer: the agent's question stays open. */
   @Test
-  void pmoAnswerMovesSummaryQuestionsOut() {
+  void aQuestionFromThePmoAnswersNothing() {
     String id = implementing("R-Q2");
-    tasks.writeDoc("shop", id, "summary.md", "# Tóm tắt\n\n## Câu hỏi chờ PMO\n\n1. Hoàn tiền có tính phí\n   không?\n"
-        + "2. Giới hạn số lần hoàn?\n\n## Việc đã làm\n\n- phân tích\n", Actor.SA);
-    assertThat(agents.activity("shop").questions()).containsEntry(id, 2);
-
-    proposals.pmoAnswered("shop", id, "1. Hoàn tiền có tính phí không?\n   → không", List.of("Hoàn tiền có tính phí không?"));
-    String summary = tasks.readDoc("shop", id, "summary.md").content();
-    assertThat(summary).contains("## Câu hỏi chờ PMO\n\n2. Giới hạn số lần hoàn?\n\n## Việc đã làm", "## PMO đã trả lời", "→ không");
-    assertThat(summary.substring(0, summary.indexOf("## PMO đã trả lời"))).doesNotContain("Hoàn tiền có tính phí");
-    assertThat(agents.activity("shop").questions()).containsEntry(id, 1);
-
-    fake.scripts.add(c -> "Đã rõ");
-    room.send("shop", id, "@Dev tối đa 3 lần", "", null);
-    summary = tasks.readDoc("shop", id, "summary.md").content();
-    assertThat(summary).doesNotContain("Câu hỏi chờ PMO").contains("- Giới hạn số lần hoàn?\n\n@Dev tối đa 3 lần");
-    assertThat(agents.activity("shop").questions()).doesNotContainKey(id);
+    tasks.ask("shop", id, Actor.SA, null, List.of("Giới hạn số lần hoàn?"));
+    fake.scripts.add(c -> "Vì chưa ghi trong yêu cầu");
+    room.send("shop", id, "@Dev sao phải giới hạn?", "", null);
+    assertThat(tasks.questions("shop", id)).hasSize(1);
   }
 
-  /** D-106: skipping the gate also settles the gate question, its proposal and the gate flags; other questions stay. */
+  /** D-106: skipping the gate also settles the gate question and the gate flags; other questions stay. */
   @Test
   void waivingTheGateSettlesItsQuestionsAndFlags() {
     String id = implementing("R-Q3");
     String gate = "Gate order-service: bấm \"Bỏ qua gate\" (lý do: 7 test lỗi có sẵn), hay làm ticket riêng?";
-    tasks.writeDoc("shop", id, "summary.md", "# Tóm tắt\n\n### Câu hỏi chờ PMO\n\n1. " + gate + "\n2. Giới hạn số lần hoàn?\n", Actor.DEV);
-    proposals.create("shop", id, new ProposalService.Input("DEV", "QUESTION", gate, null, null, null, List.of(), null));
+    tasks.ask("shop", id, Actor.DEV, null, List.of(gate, "Giới hạn số lần hoàn?"));
     tasks.block("shop", id, "env_unavailable", "Môi trường test không chạy được");
 
     dev.waiveGate("shop", id, "known_failures", "7 test lỗi có sẵn", Actor.PMO);
@@ -339,9 +375,8 @@ class RoomFlowTest {
     assertThat(status(id)).isEqualTo(TaskStatus.VERIFY);
     assertThat(flags(id).needsPmo()).isNull();
     assertThat(flags(id).envUnavailable()).isNull();
-    assertThat(proposals.list("shop", id)).noneMatch(p -> p.status().equals("NEEDS_PMO"));
-    assertThat(agents.activity("shop").questions()).containsEntry(id, 1);
-    assertThat(tasks.readDoc("shop", id, "summary.md").content()).contains("2. Giới hạn số lần hoàn?", "PMO đã bỏ qua quality gate");
+    assertThat(tasks.questions("shop", id)).singleElement().satisfies(q -> assertThat(q.text()).isEqualTo("Giới hạn số lần hoàn?"));
+    assertThat(tasks.allQuestions("shop", id).get(0).answer()).contains("bỏ qua quality gate");
   }
 
   /** AC-33 + AC-35: Dev's technical finding → SA updates plan.md v2 by itself → Dev gets only the changed step. */
@@ -499,7 +534,7 @@ class RoomFlowTest {
 
     Orchestrator restarted = new Orchestrator(tasks, proposals, agents, dev, projects, new EventRepository(), Runnable::run);
     sync = restarted;
-    assertThat(restarted.recover()).isEqualTo(1);
+    assertThat(restarted.recover("shop")).isEqualTo(1);
     fake.scripts.add(c -> {
       assertThat(c.prompt()).contains("commit A");
       tool(c, "write_ticket_doc", Map.of("name", "summary.md", "content", "# Tóm tắt\n\nA đã ghi nhận\n"));
@@ -915,9 +950,9 @@ class RoomFlowTest {
     git.run(repo, "worktree", "remove", side.toString());
   }
 
-  /** AC-62: pause while implementing commits the code as WIP on the ticket branch (not pushed); resume pulls the base branch. */
+  /** AC-62 / BR-11: pause while implementing leaves the code uncommitted as it is; resume pulls the base branch under it. */
   @Test
-  void pauseWhileImplementingKeepsWipAndResumePullsBase() throws Exception {
+  void pauseWhileImplementingKeepsCodeAndResumePullsBase() throws Exception {
     String id = implementing("R-62");
     devWrote(id, Map.of(CODE + "Half.java", "package com.shop.order.service;\n\nclass Half {\n}\n"), false);
     Task p = agents.pause("shop", id);
@@ -925,9 +960,8 @@ class RoomFlowTest {
     assertThat(p.previousStatus()).isEqualTo(TaskStatus.IMPLEMENT);
     Path repo = repos.resolve("order-service");
     String branch = tasks.detail("shop", id).task().branch();
-    assertThat(git.uncommitted(repo)).isEmpty(); // committed as WIP, never pushed
-    assertThat(git.run(repo, "log", "-1", "--format=%s", branch).output()).contains("WIP", id);
-    assertThat(git.run(repo, "show", "--name-only", "--format=", branch).output()).contains(CODE + "Half.java");
+    assertThat(git.uncommitted(repo)).containsExactly(CODE + "Half.java");
+    assertThat(git.run(repo, "log", "-1", "--format=%s", branch).output()).doesNotContain("WIP");
     assertThat(dev.view("shop", id).repos().get(0).pushedHead()).isNull();
     String head = git.head(repo);
 
@@ -935,7 +969,7 @@ class RoomFlowTest {
     fake.scripts.add(c -> {
       assertThat(c.prompt()).contains("PMO cho tiếp tục sau khi tạm dừng", "Pull nhánh nền");
       String log = git.run(repo, "log", "--format=%s").output();
-      assertThat(log).contains("base moved BASE62.md", "WIP"); // the new base came in, the WIP commit stays on the branch
+      assertThat(log).contains("base moved BASE62.md").doesNotContain("WIP"); // the new base came in under the open work
       assertThat(git.run(repo, "merge-base", "--is-ancestor", head, "HEAD").code()).isZero();
       assertThat(Files.exists(repo.resolve(CODE + "Half.java"))).isTrue();
       return "Đã làm tiếp";
@@ -1248,6 +1282,7 @@ class RoomFlowTest {
 
   /** AC-61: push works for 1 of 2 repos → still WAIT_CONFIRM with push_state; the retry pushes only the other repo. */
   @Test
+  @org.junit.jupiter.api.DisplayName("AC-61, SYNC-25 two repos, one push refused: not done, retry pushes only the other")
   void partialPushKeepsWaitingAndRetriesOnlyTheRest() throws Exception {
     String id = tasks.create("shop", "FEAT", "R-61", "Hoàn tiền hai service", "Hoàn tiền ở order-service và payment-service",
         false, AgentServiceTest.MANUAL)

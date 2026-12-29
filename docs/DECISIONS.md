@@ -1022,3 +1022,29 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
 ## D-116 Sửa prompt lệch với code (BR-26, BR-27)
 - Tiêu đề thống nhất "Chỗ gọi đã kiểm"; code vẫn nhận tiêu đề cũ. `PromptHeadingsTest` kiểm mọi tiêu đề code đòi đều có trong prompt.
 - `execution.md`, `workflow.md` bỏ SonarQube và `git pull` nên **khác nguyên văn trong SRS**; `docs/SRS.md` giữ nguyên.
+
+## D-117 Một nguồn trạng thái: TicketView (BRD tối ưu, GĐ2: BR-01 → BR-03)
+- `TicketViews` tính bản tóm tắt duy nhất của ticket; web, Telegram, khay và CLI chỉ vẽ lại, không tự suy ra. `revision` riêng của bản tóm
+  tắt, không dùng `version` của `task.md`: `version` chỉ tăng khi mở lại hoặc đổi trạng thái, trong khi bản tóm tắt còn đổi theo phiên agent,
+  hàng đợi, code trên đĩa.
+- Câu mô tả việc agent đang làm đổi liên tục nên không tăng `revision` (nếu tăng, nút của PMO sẽ bị từ chối vô cớ giữa lúc agent chạy).
+- Mọi lệnh đổi ticket gửi `X-DevMap-Revision` và `X-DevMap-Op`; bản cũ nhận 409 kèm bản mới. Nhắn trong phòng, ghi tài liệu, chạy gate, Jira
+  không kiểm `revision` vì không quyết định trạng thái. Lệnh không gửi header (script cũ) vẫn chạy.
+- CLI là tiến trình riêng, không biết phiên nào đang chạy: `devmap serve` ghi bản tóm tắt ra `<home>/runtime/views/<dự án>.json`, CLI in từ đó.
+- Hàm `TicketViews.violations` kiểm INV-1 → INV-8, dùng chung cho test và bước khởi động.
+
+## D-118 Câu hỏi chờ PMO nằm ở `questions.json` (BR-07 → BR-10)
+- Agent hỏi bằng công cụ `ask_pmo`; tiêu đề "Câu hỏi chờ PMO" trong `summary.md` không còn ý nghĩa. Câu trả lời tính ngay từng câu; agent chạy
+  tiếp khi hết câu mở hoặc PMO bấm "Tiếp tục với phần đã trả lời".
+- Dữ liệu cũ nhập một lần khi mở dự án, tài liệu giữ nguyên. **Quay về bản cũ:** file `questions.json` bị bỏ qua, câu hỏi mới hỏi sau khi nâng
+  cấp sẽ không hiện ở bản cũ; các đề xuất loại QUESTION đã chuyển thì ở trạng thái `CLOSED` (cần bản từ GĐ1 trở lên để đọc).
+
+## D-119 Phiên agent, hàng đợi và khởi động lại (BR-04 → BR-06, BR-11, INV-3)
+- Mỗi ticket tối đa một phiên được ghi. Phiên hỏi đáp mở khi đang có phiên ghi chỉ được đọc, `write_proposal`, `ask_pmo`. PMO đổi yêu cầu khi
+  Dev đang chạy: Dev **dừng an toàn** rồi SA mới xử lý, sau đó Dev làm tiếp (trước đây hai bên chạy song song).
+- Phiên đã dừng gọi công cụ thì bị từ chối và ghi vào audit.
+- Hàng đợi, lịch thử lại, lịch chờ hạn mức và việc đóng ticket dở dang lưu ở `<home>/runtime/<dự án>.json`. Chỉ `devmap serve` khôi phục;
+  lệnh CLI không còn chạy lại sự kiện dở (trước đây một lệnh CLI bất kỳ cũng kích hoạt).
+- **Tạm dừng không tạo commit WIP**: code giữ nguyên trên đĩa. Bàn giao sang máy khác vẫn commit WIP vì phải push.
+- Ticket đứng (không phiên, không lịch, không hàng đợi, không việc chờ) hiện ngay trên màn hình; Telegram và khay chỉ nhắc sau ngưỡng
+  `stallMinutes` để không báo nhầm lúc chuyển bước.

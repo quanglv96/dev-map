@@ -14,6 +14,7 @@ import com.devmap.secret.SecretMasker;
 import com.devmap.ticket.CleanReport;
 import com.devmap.ticket.DocFormat;
 import com.devmap.ticket.RequestCleaner;
+import com.devmap.ticket.Question;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskStatus;
@@ -186,6 +187,19 @@ class ContextBuilder {
     return "- " + u.symbol() + " | " + u + "\n";
   }
 
+  private static final int MAX_QUESTIONS = 20;
+
+  /** What the PMO already answered or need not answer, and what still waits; text: what the prompt tells anyway (by question id). */
+  private String questions(String project, String id, String text, Mode mode) {
+    StringBuilder sb = new StringBuilder();
+    List<Question> all = tasks.allQuestions(project, id).stream().filter(q -> text == null || !text.contains(q.id() + "."))
+        .filter(q -> mode != Mode.VERIFY || q.status().equals(Question.ANSWERED)).toList();
+    all.stream().skip(Math.max(0, all.size() - MAX_QUESTIONS)).forEach(q -> sb.append("- ").append(q.id()).append(". ").append(q.text())
+        .append(q.open() ? " → đang chờ PMO trả lời" : q.status().equals(Question.ANSWERED) ? " → PMO: " + q.answer()
+            : " → đã đóng (" + q.reason() + ")").append('\n'));
+    return sb.isEmpty() ? "" : "\n## Câu hỏi đã gửi PMO (không hỏi lại)\n\n" + sb;
+  }
+
   private static final int MAX_DIFF = 60_000;
 
   /** FR-241: the diff, what the clean gate said, the AC and the PMO's reason; never Dev's own account of the code. */
@@ -259,6 +273,7 @@ class ContextBuilder {
             + "\n");
       }
     }
+    tail.put("questions", questions(project, id, question, mode));
     tail.put("notes", notes(notes));
     String use = plugins.stepLine(role, mode, t.status());
     tail.put("task", "\n## Nhiệm vụ\n\n" + task(role, mode, t) + "\n" + (use.isEmpty() ? "" : use + "\n"));
@@ -471,6 +486,7 @@ class ContextBuilder {
     Map<String, String> tail = new LinkedHashMap<>();
     tail.put("change", "\n## Thay đổi cần xử lý\n\n" + (trigger.change() == null || trigger.change().isBlank() ? "(không có)"
         : trigger.change()) + "\n");
+    tail.put("questions", questions(project, id, trigger.change(), Mode.SYNC));
     tail.put("notes", notes(notes));
     tail.put("task", "\n## Nhiệm vụ\n\n" + trigger.task() + " Luôn ghi summary.md cuối phiên (chỉ sửa mục của mình: "
         + "write_ticket_doc với section).\n" + plugins.stepLine(role, Mode.SYNC, t.status()) + "\n");

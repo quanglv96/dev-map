@@ -3,14 +3,15 @@ package com.devmap.telegram;
 import com.devmap.config.Project;
 import com.devmap.config.ProjectService;
 import com.devmap.secret.SecretsConfig;
-import com.devmap.jira.JiraPushService;
-import com.devmap.proposal.Proposal;
 import com.devmap.proposal.ProposalService;
 import com.devmap.secret.SecretMasker;
 import com.devmap.sync.SyncService;
+import com.devmap.ticket.Question;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
-import com.devmap.ticket.TaskStatus;
+import com.devmap.view.TicketView;
+import com.devmap.view.TicketView.PmoItem;
+import com.devmap.view.TicketViews;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -60,19 +61,19 @@ public class PendingItems {
   private final ProjectService projects;
   private final SyncService sync;
   private final ProposalService proposals;
-  private final JiraPushService jira;
+  private final TicketViews views;
   private final SecretMasker masker;
   private final StallWatchdog stalls;
   private final TelegramRepository settings;
 
-  public PendingItems(TaskService tasks, ProjectService projects, SyncService sync, ProposalService proposals, JiraPushService jira,
+  public PendingItems(TaskService tasks, ProjectService projects, SyncService sync, ProposalService proposals, TicketViews views,
       SecretMasker masker, StallWatchdog stalls, TelegramRepository settings) {
     this.settings = settings;
     this.tasks = tasks;
     this.projects = projects;
     this.sync = sync;
     this.proposals = proposals;
-    this.jira = jira;
+    this.views = views;
     this.masker = masker;
     this.stalls = stalls;
   }
@@ -107,110 +108,140 @@ public class PendingItems {
     }
   }
 
+  /** INV-8: exactly the items of the ticket's summary, dressed for Telegram. A ticket that was merely not started is no reminder. */
   private List<Item> of(String project, Task t) {
-    List<Item> out = new ArrayList<>();
+    TicketView view = views.get(project, t.id());
     SecretsConfig secrets = projects.get(project).config().secrets();
-    String title = clean(t.title(), secrets);
-    String since = t.updated() == null ? "" : t.updated();
-    Option summary = new Option("Tóm tắt task", "summary", null);
-    if (t.status() == TaskStatus.WAIT_APPROVAL) {
-      String analysis = doc(project, t.id(), "analysis.md");
-      List<String> lines = new ArrayList<>();
-      section(analysis, "Tóm tắt").stream().limit(3).map(l -> clean(l, secrets)).filter(l -> !l.isBlank()).forEach(lines::add);
-      lines.add("Mức rủi ro: " + t.riskLevel() + " · Repo: " + (t.repos().isEmpty() ? "chưa chọn" : String.join(", ", t.repos())));
-      List<String> acs = acs(analysis);
-      if (!acs.isEmpty()) {
-        lines.add("AC: " + String.join(", ", acs));
+    List<Item> out = new ArrayList<>();
+    int questions = (int) view.pmoItems().stream().filter(i -> i.kind().equals("question")).count();
+    int no = 0;
+    for (PmoItem i : view.pmoItems()) {
+      if (!i.kind().equals("start")) {
+        no += i.kind().equals("question") ? 1 : 0;
+        out.add(item(project, t, i, secrets, no, questions));
       }
-      lines.add(t.approvalRound() == 0 ? "Chốt lần đầu" : "Chốt lại · lần " + (t.approvalRound() + 1));
-      out.add(new Item("gate:approve:" + t.approvalRound() + ":" + t.version(), "GATE", YELLOW, project, t.id(), title,
-          "Chờ bạn chốt giải pháp", lines, null, List.of(new Option("✅ Chốt", "approve", null),
-              new Option("✏️ Không chốt", "reject", null)), List.of(summary), since));
     }
-    if (t.status() == TaskStatus.WAIT_CONFIRM) {
-      String analysis = doc(project, t.id(), "analysis.md");
-      String verify = doc(project, t.id(), "verify.md");
-      List<String> lines = new ArrayList<>();
-      List<String> acs = acs(analysis);
-      long passed = acs.stream().filter(ac -> verify.lines().anyMatch(l -> l.contains(ac) && passes(l))).count();
-      lines.add("AC đạt: " + passed + "/" + acs.size() + (acs.isEmpty() ? "" : " (" + String.join(", ", acs) + ")"));
-      List<String> outside = section(verify, "Thay đổi ngoài AC");
-      lines.add("Thay đổi ngoài AC: " + (outside.isEmpty() ? "không ghi" : clean(outside.get(0), secrets)));
-      lines.add("Repo: " + String.join(", ", t.repos()));
-      String unchecked = t.checks().get(Task.GATE_UNCHECKED);
-      if (unchecked != null) {
-        lines.add("Quality gate: Chưa kiểm (" + clean(unchecked, secrets) + ")");
-      }
-      if (!settings.read().allowPush()) {
-        lines.add("Push từ Telegram đang tắt: bật \"Cho phép push từ Telegram\" ở Cài đặt Telegram trên máy để có nút Chốt push.");
-      }
-      out.add(new Item("gate:confirm:" + t.version() + ":" + t.pushState().hashCode(), "GATE", YELLOW, project, t.id(), title,
-          "SA kiểm chứng xong, chờ bạn duyệt kết quả", lines, null, confirmOptions(), List.of(summary), since));
-    }
-    List<String> questions = tasks.questions(project, t.id());
-    for (int n = 0; n < questions.size(); n++) {
-      String q = questions.get(n);
-      List<Option> choices = choices(q).stream().map(c -> new Option(clip(clean(c, secrets), 60), "answer", c)).toList();
-      out.add(new Item("q:" + Integer.toHexString(q.hashCode()), "QUESTION", YELLOW, project, t.id(), title,
-          "Agent hỏi bạn · câu " + (n + 1) + "/" + questions.size(), List.of(clean(q, secrets)), q, choices,
-          List.of(new Option("Trả lời khác ✏️", "answer_other", null), summary), since));
-    }
-    Task.Flags f = t.flags();
-    if (f.envUnavailable() != null) {
-      Matcher m = Pattern.compile("\\[([^\\]]+)]").matcher(f.envUnavailable().reason());
-      String step = m.find() ? m.group(1) : "bước kiểm thử";
-      out.add(new Item("flag:env:" + f.envUnavailable().since(), "BLOCKED", RED, project, t.id(), title,
-          "Môi trường test không chạy được", List.of("Bước: " + clean(step, secrets)), step,
-          List.of(new Option("🔁 Thử lại", "retry", "env_unavailable"), new Option("⏭ Bỏ qua bước này", "skip", null)),
-          List.of(summary), f.envUnavailable().since()));
-    }
-    if (f.agentError() != null) {
-      out.add(new Item("flag:agent:" + f.agentError().since(), "BLOCKED", RED, project, t.id(), title,
-          "Agent lỗi sau khi đã tự thử lại", List.of(), null, List.of(new Option("🔁 Thử lại", "retry", "agent_error"),
-              new Option("⏸ Tạm dừng task", "pause", null)), List.of(summary), f.agentError().since()));
-    }
-    if (f.baseConflict() != null) {
-      out.add(new Item("flag:base:" + f.baseConflict().since(), "BLOCKED", RED, project, t.id(), title,
-          "Xung đột khi pull nhánh nền: cần xử lý trên máy", List.of(), null, List.of(), List.of(summary), f.baseConflict().since()));
-    }
-    if (!f.fileOverlap().isEmpty()) {
-      List<Option> pick = new ArrayList<>();
-      pick.add(new Option("Làm " + t.id() + " trước", "priority", t.id()));
-      f.fileOverlap().forEach(o -> pick.add(new Option("Làm " + o + " trước", "priority", o)));
-      out.add(new Item("flag:overlap:" + String.join(",", f.fileOverlap()), "BLOCKED", RED, project, t.id(), title,
-          "Chạm cùng file với " + String.join(", ", f.fileOverlap()) + ": chọn task làm trước", List.of(), null, pick, List.of(summary),
-          since));
-    }
-    List<Proposal> disputed = proposals.list(project, t.id()).stream().filter(p -> p.status().equals("NEEDS_PMO")
-        && !p.type().equals("QUESTION")).toList();
-    for (Proposal p : disputed) {
-      List<String> lines = new ArrayList<>(List.of(clean(p.summary(), secrets)));
-      p.views().stream().limit(2).map(v -> "• " + clip(clean(v, secrets), 200)).forEach(lines::add);
-      out.add(new Item("proposal:" + p.id(), "GATE", YELLOW, project, t.id(), title, "SA và Dev cần bạn chọn phương án", lines, p.id(),
-          List.of(new Option("✅ Đồng ý đề xuất", "proposal", "APPLIED"), new Option("❌ Không đồng ý", "proposal", "REJECTED")),
-          List.of(summary), since));
-    }
-    if (f.needsPmo() != null && disputed.isEmpty() && questions.isEmpty()) {
-      out.add(new Item("flag:needs:" + Integer.toHexString(f.needsPmo().hashCode()), "BLOCKED", RED, project, t.id(), title,
-          "Cần bạn quyết định", List.of(clip(clean(f.needsPmo(), secrets), 300)), null,
-          List.of(new Option("✏️ Trả lời vào room", "reply", null), new Option("🔁 Gỡ cờ, cho chạy tiếp", "retry", "needs_pmo")),
-          List.of(summary), since));
-    }
-    try {
-      if (!t.status().isClosed() && "push".equals(jira.card(project, t.id()).state())) {
-        out.add(new Item("jira:" + t.version(), "GATE", YELLOW, project, t.id(), title, "Đẩy task lên Jira?",
-            List.of("Đẩy theo bản đề xuất của DevMap; sửa cây thì làm trên máy."), null,
-            List.of(new Option("⬆️ Đẩy", "jira_push", null), new Option("Bỏ qua", "jira_skip", null)), List.of(summary), since));
-      }
-    } catch (RuntimeException e) {
-      // Jira not configured or unreadable here: nothing to ask
-    }
-    stalls.stall(project, t.id()).ifPresent(s -> out.add(new Item("stall:" + s.since(), "STALL", RED, project, t.id(), title,
-        "Task đứng", List.of("Trạng thái: " + TelegramNotifier.statusName(t.status()), "Hoạt động cuối: " + s.last(),
-            "Chẩn đoán: " + s.diagnosis()), null,
-        List.of(new Option("▶️ Chạy tiếp", "continue", null), new Option("🔍 Giao SA xem lại", "sa_review", null),
-            new Option("⏸ Tạm dừng task", "pause", null), new Option("🔕 Bỏ qua 1 giờ", "snooze", null)), List.of(summary), s.since())));
     return out;
+  }
+
+  private Item item(String project, Task t, PmoItem i, SecretsConfig secrets, int no, int questions) {
+    String detail = i.detail() == null ? "" : clip(clean(i.detail(), secrets), 300);
+    List<String> lines = new ArrayList<>(detail.isEmpty() ? List.of() : List.of(detail));
+    List<Option> options = new ArrayList<>();
+    List<Option> extras = new ArrayList<>(List.of(new Option("Tóm tắt task", "summary", null)));
+    String group = "BLOCKED";
+    String title = i.title();
+    switch (i.kind()) {
+      case "approve" -> {
+        group = "GATE";
+        lines = approveLines(project, t, detail, secrets);
+        options.addAll(List.of(new Option("✅ Chốt", "approve", null), new Option("✏️ Không chốt", "reject", null)));
+      }
+      case "confirm" -> {
+        group = "GATE";
+        title = "SA kiểm chứng xong, chờ bạn duyệt kết quả";
+        lines = confirmLines(project, t, secrets);
+        options.addAll(confirmOptions());
+      }
+      case "question" -> {
+        group = "QUESTION";
+        title = "Agent hỏi bạn · câu " + no + "/" + questions;
+        lines = List.of(clean(i.title(), secrets));
+        choices(i.title()).forEach(c -> options.add(new Option(clip(clean(c, secrets), 60), "answer", c)));
+        extras.add(0, new Option("Trả lời khác ✏️", "answer_other", null));
+        if (tasks.allQuestions(project, t.id()).stream().anyMatch(q -> q.status().equals(Question.ANSWERED) && !q.sent())) {
+          extras.add(1, new Option("▶️ Tiếp tục với phần đã trả lời", "proceed", null));
+        }
+      }
+      case "env" -> {
+        lines = List.of("Bước: " + clean(i.subject(), secrets));
+        options.addAll(List.of(new Option("🔁 Thử lại", "retry", "env_unavailable"), new Option("⏭ Bỏ qua bước này", "skip", null)));
+      }
+      case "agent_error" -> {
+        lines = List.of();
+        options.addAll(List.of(new Option("🔁 Thử lại", "retry", "agent_error"), new Option("⏸ Tạm dừng task", "pause", null)));
+      }
+      case "base_conflict" -> {
+        title += ": cần xử lý trên máy";
+        lines = List.of();
+      }
+      case "sync_conflict" -> title += ": cần xử lý trên máy";
+      case "overlap" -> {
+        title += ": chọn task làm trước";
+        lines = List.of();
+        options.add(new Option("Làm " + t.id() + " trước", "priority", t.id()));
+        List.of(i.subject().split(",")).forEach(o -> options.add(new Option("Làm " + o + " trước", "priority", o)));
+      }
+      case "proposal" -> {
+        group = "GATE";
+        title = "SA và Dev cần bạn chọn phương án";
+        List<String> opinions = new ArrayList<>(lines);
+        proposals.list(project, t.id()).stream().filter(p -> p.id().equals(i.subject())).flatMap(p -> p.views().stream()).limit(2)
+            .forEach(v -> opinions.add("• " + clip(clean(v, secrets), 200)));
+        lines = opinions;
+        options.addAll(List.of(new Option("✅ Đồng ý đề xuất", "proposal", "APPLIED"),
+            new Option("❌ Không đồng ý", "proposal", "REJECTED")));
+      }
+      case "needs_pmo" -> options.addAll(List.of(new Option("✏️ Trả lời vào room", "reply", null),
+          new Option("🔁 Gỡ cờ, cho chạy tiếp", "retry", "needs_pmo")));
+      case "dependency" -> options.add(new Option("Bỏ phụ thuộc", "retry", "depends_on"));
+      case "jira" -> {
+        group = "GATE";
+        title = "Đẩy task lên Jira?";
+        lines = List.of("Đẩy theo bản đề xuất của DevMap; sửa cây thì làm trên máy.");
+        options.addAll(List.of(new Option("⬆️ Đẩy", "jira_push", null), new Option("Bỏ qua", "jira_skip", null)));
+      }
+      case "start_dev" -> {
+        group = "STATUS";
+        options.add(new Option("▶️ Triển khai", "implement", null));
+      }
+      case "stalled" -> {
+        group = "STALL";
+        lines.add(0, "Trạng thái: " + TelegramNotifier.statusName(t.status()));
+        StallWatchdog.Stall s = stalls.stall(project, t.id()).orElse(null);
+        if (s != null) {
+          lines.addAll(List.of("Hoạt động cuối: " + s.last(), "Chẩn đoán: " + s.diagnosis()));
+        }
+        options.addAll(List.of(new Option("▶️ Chạy tiếp", "continue", null), new Option("🔍 Giao SA xem lại", "sa_review", null),
+            new Option("⏸ Tạm dừng task", "pause", null), new Option("🔕 Bỏ qua 1 giờ", "snooze", null)));
+      }
+      default -> { }
+    }
+    return new Item(i.key(), group, List.of("GATE", "QUESTION", "STATUS").contains(group) ? YELLOW : RED, project, t.id(),
+        clean(t.title(), secrets), title, lines, i.subject(), options, extras, i.since());
+  }
+
+  private List<String> approveLines(String project, Task t, String round, SecretsConfig secrets) {
+    String analysis = doc(project, t.id(), "analysis.md");
+    List<String> lines = new ArrayList<>();
+    section(analysis, "Tóm tắt").stream().limit(3).map(l -> clean(l, secrets)).filter(l -> !l.isBlank()).forEach(lines::add);
+    lines.add("Mức rủi ro: " + t.riskLevel() + " · Repo: " + (t.repos().isEmpty() ? "chưa chọn" : String.join(", ", t.repos())));
+    List<String> acs = acs(analysis);
+    if (!acs.isEmpty()) {
+      lines.add("AC: " + String.join(", ", acs));
+    }
+    lines.add(round);
+    return lines;
+  }
+
+  private List<String> confirmLines(String project, Task t, SecretsConfig secrets) {
+    String analysis = doc(project, t.id(), "analysis.md");
+    String verify = doc(project, t.id(), "verify.md");
+    List<String> lines = new ArrayList<>();
+    List<String> acs = acs(analysis);
+    long passed = acs.stream().filter(ac -> verify.lines().anyMatch(l -> l.contains(ac) && passes(l))).count();
+    lines.add("AC đạt: " + passed + "/" + acs.size() + (acs.isEmpty() ? "" : " (" + String.join(", ", acs) + ")"));
+    List<String> outside = section(verify, "Thay đổi ngoài AC");
+    lines.add("Thay đổi ngoài AC: " + (outside.isEmpty() ? "không ghi" : clean(outside.get(0), secrets)));
+    lines.add("Repo: " + String.join(", ", t.repos()));
+    String unchecked = t.checks().get(Task.GATE_UNCHECKED);
+    if (unchecked != null) {
+      lines.add("Quality gate: Chưa kiểm (" + clean(unchecked, secrets) + ")");
+    }
+    if (!settings.read().allowPush()) {
+      lines.add("Push từ Telegram đang tắt: bật \"Cho phép push từ Telegram\" ở Cài đặt Telegram trên máy để có nút Chốt push.");
+    }
+    return lines;
   }
 
   /** §3.9: no push button unless telegram.allow_push is on, and then only behind the PIN (AC-110). */

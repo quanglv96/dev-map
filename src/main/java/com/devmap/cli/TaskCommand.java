@@ -7,11 +7,14 @@ import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
 import com.devmap.ticket.TicketGitService;
+import com.devmap.view.TicketView;
+import com.devmap.view.ViewFile;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Model.CommandSpec;
 import picocli.CommandLine.Option;
@@ -53,8 +56,10 @@ class TaskCommand implements Runnable {
   @Command(name = "list", description = "List tickets of a project.")
   int list(@Parameters(paramLabel = "project") String project) {
     for (Task t : Core.get(TaskService.class).list(project)) {
-      System.out.println(t.id() + "\t" + t.type() + "\t" + t.status().code() + "\t" + t.title());
+      String waits = summary(project, t).map(TaskCommand::waits).orElse("");
+      System.out.println(t.id() + "\t" + t.type() + "\t" + t.status().code() + "\t" + t.title() + (waits.isEmpty() ? "" : "\t" + waits));
     }
+    Core.get(ViewFile.class).read(project).ifPresent(s -> System.out.println("(việc đang chờ: theo devmap serve lúc " + s.at() + ")"));
     return 0;
   }
 
@@ -65,6 +70,10 @@ class TaskCommand implements Runnable {
     System.out.println(t.id() + " – " + t.title());
     System.out.println("  loại: " + t.type() + ", trạng thái: " + t.status().code() + ", version: " + t.version()
         + ", mở lại: " + t.reopened());
+    summary(project, t).ifPresent(v -> {
+      System.out.println("  đang chờ: " + (waits(v).isEmpty() ? "không" : waits(v)) + ", gate: " + v.gateResult());
+      v.pmoItems().forEach(i -> System.out.println("    - " + i.title() + (i.detail() == null ? "" : ": " + i.detail())));
+    });
     System.out.println("  branch: " + t.branch() + ", repo: " + t.repos());
     System.out.println("  tài liệu: " + String.join(", ", d.docs()));
     System.out.println("  mức rủi ro: " + t.riskLevel() + ", chuyển được sang (bảng CR-04 §7): "
@@ -107,6 +116,17 @@ class TaskCommand implements Runnable {
     TicketGitService.View v = Core.get(TicketGitService.class).resume(p, id, Core.get(SyncService.class).machine(), Actor.PMO);
     v.repos().forEach(r -> System.out.println(r.repo() + ": " + r.branch() + " @" + (r.head() == null ? "-" : r.head().substring(0, 8))));
     return 0;
+  }
+
+  /** INV-8: what the running server last said about the ticket; nothing when it has moved on since. */
+  private static Optional<TicketView> summary(String project, Task t) {
+    return Core.get(ViewFile.class).read(project).stream().flatMap(s -> s.views().stream())
+        .filter(v -> v.ticketId().equals(t.id()) && v.status().equals(t.status().code())).findFirst();
+  }
+
+  private static String waits(TicketView v) {
+    return v.needsPmo() ? "cần bạn: " + v.pmoItems().get(0).title() + (v.pmoItems().size() > 1 ? " (+" + (v.pmoItems().size() - 1) + ")" : "")
+        : v.activity() != null ? v.activity().role() + " đang làm" : v.waitingReason() == null ? "" : v.waitingReason();
   }
 
   /** The one project that has a ticket with this code. */

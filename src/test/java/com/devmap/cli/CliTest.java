@@ -56,6 +56,11 @@ class CliTest {
     assertThat(run(0, "task", "new", "shop", "--type", "BUG", "--request", "Đơn hàng lỗi ở order-service, ip 10.1.2.3"))
         .contains("Đã tạo BUG-001", "bugfix/BUG-001-don-hang-loi-o-order-service-ip", "đã che 1");
     assertThat(run(0, "task", "list", "shop")).contains("BUG-001\tBUG\tnew");
+    Core.get(com.devmap.ticket.TaskService.class).ask("shop", "BUG-001", com.devmap.ticket.TaskService.Actor.SA, null,
+        java.util.List.of("Lỗi từ bao giờ?"));
+    Core.get(com.devmap.view.ViewFile.class).write("shop"); // what `devmap serve` does after every change
+    assertThat(run(0, "task", "list", "shop")).contains("cần bạn: Lỗi từ bao giờ?", "theo devmap serve lúc");
+    assertThat(run(0, "task", "show", "shop", "BUG-001")).contains("đang chờ: cần bạn", "gate: not_run");
     assertThat(run(0, "task", "show", "shop", "BUG-001")).contains("repo: [order-service]", "spec.json", "analysis");
 
     assertThat(run(0, "index", "shop")).contains("chưa có chỉ mục", "Graph: 2 node");

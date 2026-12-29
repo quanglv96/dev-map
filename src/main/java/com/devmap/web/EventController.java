@@ -45,6 +45,12 @@ public class EventController {
     send(change.project(), "task", change);
   }
 
+  /** BR-02: the ticket's new summary; a tab that does not hold prev reloads it. */
+  @EventListener
+  public void onView(com.devmap.view.ViewChanged change) {
+    send(change.project(), "view", change);
+  }
+
   @EventListener
   public void onGraphChanged(GraphChanged change) {
     send(change.project(), "graph", change);

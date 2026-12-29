@@ -57,10 +57,10 @@ public class TaskService {
    * reapproval: plan.md version when the ticket waits for "chốt lại · v<n>" (FR-87), null for the first approval.
    * FR-122 progress bar: rounds = times the ticket entered each status since the last reopen ("Triển khai ×2"); since = time of
    * the last status change (how long the PMO has been waited on). blocking: FR-100 flags that need the PMO now;
-   * questions: what the agents wait for the PMO to answer (none once closed).
+   * questions: what the agents wait for the PMO to answer (none once closed); answered: answers no agent has seen yet.
    */
   public record Detail(Task task, List<String> docs, List<Action> actions, Integer queuePosition, Integer reapproval,
-      java.util.Map<String, Integer> rounds, String since, List<String> blocking, List<String> questions) {
+      java.util.Map<String, Integer> rounds, String since, List<String> blocking, List<Question> questions, int answered) {
   }
 
   /** The ticket got its own Jira key after its branch was created in some repo. */
@@ -87,6 +87,7 @@ public class TaskService {
   private final ApplicationEventPublisher events;
   private final GitService git;
   private final ProposalRepository proposals = new ProposalRepository(); // stateless file access; ProposalService needs this class
+  private final QuestionRepository questions = new QuestionRepository();
 
   public TaskService(ProjectService projects, TaskRepository repo, SecretMasker masker, RequestCleaner cleaner,
       ApplicationEventPublisher events, GitService git) {
@@ -128,17 +129,209 @@ public class TaskService {
       }
     }
     return new Detail(s.task(), repo.docs(s.folder()), actions(from, before), pos < 0 ? null : pos + 1, re, rounds, since,
-        s.task().status().isClosed() ? List.of() : s.task().flags().blocking(), questions(s));
+        s.task().status().isClosed() ? List.of() : s.task().flags().blocking(), questions(s),
+        (int) allQuestions(s).stream().filter(Question::unsent).count());
+  }
+
+  // ---------------------------------------------------------------- questions to the PMO (BR-07 → BR-10)
+
+  /** Published when an agent asked: the room shows a card. */
+  public record Asked(String project, String taskId, String role, List<Question> questions) {
   }
 
   /** What the agents still wait for the PMO to answer: nothing once the ticket is closed. Every channel asks here (BR-11). */
-  public List<String> questions(String project, String id) {
+  public List<Question> questions(String project, String id) {
     return questions(stored(project, id));
   }
 
-  private List<String> questions(Stored s) {
-    return s.task().status().isClosed() ? List.of()
-        : repo.readDoc(s.folder(), "summary.md").map(PmoQuestions::list).orElse(List.of());
+  private List<Question> questions(Stored s) {
+    return s.task().status().isClosed() ? List.of() : allQuestions(s).stream().filter(Question::open).toList();
+  }
+
+  /** Open, answered and closed ones, in the order they were asked. */
+  public List<Question> allQuestions(String project, String id) {
+    return allQuestions(stored(project, id));
+  }
+
+  private List<Question> allQuestions(Stored s) {
+    List<Question> all = questions.read(s.folder());
+    return all == null ? imported(s) : all;
+  }
+
+  /**
+   * BR-09: a ticket from before questions.json: the items under "Câu hỏi chờ PMO" of summary.md and its open QUESTION proposals, open
+   * when the ticket is open, closed otherwise. The same every time until the first write puts it in the file; no document changes.
+   */
+  private List<Question> imported(Stored s) {
+    List<String> texts = new ArrayList<>(repo.readDoc(s.folder(), "summary.md").map(PmoQuestions::list).orElse(List.of()));
+    proposals.list(s.folder()).stream().filter(p -> p.open() && p.type().equals("QUESTION")).map(Proposal::summary)
+        .filter(q -> !texts.contains(q)).forEach(texts::add);
+    boolean closed = s.task().status().isClosed();
+    List<Question> out = new ArrayList<>();
+    for (String text : texts) {
+      out.add(new Question("PQ-" + (out.size() + 1), text, "SA", null, s.task().approvalRound(), closed ? Question.CLOSED : Question.OPEN,
+          null, closed ? "ticket đã đóng trước khi nâng cấp" : null, false, s.task().updated(), closed ? s.task().updated() : null));
+    }
+    return out;
+  }
+
+  /** Writes the questions; the first write of an older ticket also retires its QUESTION proposals, which are questions now. */
+  private void writeQuestions(Stored s, List<Question> all) {
+    if (questions.read(s.folder()) == null) {
+      proposals.list(s.folder()).stream().filter(p -> p.open() && p.type().equals("QUESTION"))
+          .forEach(p -> proposals.write(s.folder(), p.closed("chuyển thành câu hỏi trong questions.json", now())));
+    }
+    questions.write(s.folder(), all);
+  }
+
+  /**
+   * BR-09, once per ticket: writes questions.json. Closed tickets only get a file when they had questions. Returns how many tickets
+   * were written; a second run finds nothing to do.
+   */
+  public int migrateQuestions(String project) {
+    int n = 0;
+    for (Stored s : repo.list(dir(project))) {
+      synchronized (this) {
+        List<Question> old = questions.read(s.folder()) == null ? imported(s) : null;
+        if (old == null || old.isEmpty() && s.task().status().isClosed()) {
+          continue;
+        }
+        writeQuestions(s, old);
+        Task t = s.task();
+        int open = (int) proposals.list(s.folder()).stream().filter(Proposal::open).count();
+        Task.Flags f = t.flags().withOpenProposals(t.status().isClosed() ? 0 : open);
+        f = f.needsPmo() != null && f.needsPmo().startsWith("Câu hỏi chờ PMO") ? f.withNeedsPmo(null) : f;
+        if (!f.equals(t.flags())) {
+          repo.writeTask(s.folder(), t.withFlags(f, t.updated()), repo.readTaskBody(s.folder()));
+        }
+        if (!old.isEmpty()) {
+          history(s, Actor.DEVMAP, null, "BR-09", "Nhập " + old.size() + " câu hỏi cũ vào questions.json ("
+              + (t.status().isClosed() ? "đã đóng" : "còn mở") + "); tài liệu giữ nguyên");
+          n++;
+        }
+      }
+    }
+    return n;
+  }
+
+  /** BR-08: an agent asks. A question already open is not asked twice. Returns the open ones this call is about. */
+  public synchronized List<Question> ask(String project, String id, Actor role, Integer session, List<String> texts) {
+    Stored s = stored(project, id);
+    if (s.task().status().isClosed()) {
+      throw new IllegalArgumentException("Ticket đã " + s.task().status().code() + ": không hỏi PMO nữa");
+    }
+    List<Question> all = new ArrayList<>(allQuestions(s));
+    List<Question> asked = new ArrayList<>();
+    int fresh = 0;
+    for (String raw : texts) {
+      String text = masker.mask(raw.strip().replaceAll("\\s+", " "), project(project).config().secrets()).text();
+      if (text.isEmpty()) {
+        continue;
+      }
+      Question same = all.stream().filter(q -> q.open() && q.text().equals(text)).findFirst().orElse(null);
+      if (same == null) {
+        int max = all.stream().mapToInt(q -> Integer.parseInt(q.id().substring(3))).max().orElse(0);
+        same = new Question("PQ-" + (max + 1), text, role.name(), session, s.task().approvalRound(), Question.OPEN, null, null, false,
+            now(), null);
+        all.add(same);
+        fresh++;
+      }
+      asked.add(same);
+    }
+    if (asked.isEmpty()) {
+      throw new IllegalArgumentException("Chưa có câu hỏi nào");
+    }
+    if (fresh > 0) {
+      writeQuestions(s, all);
+      history(s, role, null, "BR-08", "Hỏi PMO: " + String.join(", ", asked.stream().map(q -> q.id() + " " + clip(q.text(), 120)).toList()));
+      events.publishEvent(new Asked(project, id, role.name(), asked));
+      changed(project, id);
+    }
+    return asked;
+  }
+
+  /**
+   * The PMO's answers by question id. Refused as a whole when one is not open any more (answered elsewhere, closed): the late one
+   * must hear about it instead of starting a second session (SYNC-14). delivered: the text already goes to an agent.
+   */
+  public synchronized List<Question> answer(String project, String id, Map<String, String> answers, boolean delivered, Actor actor) {
+    requirePmo(actor, "trả lời câu hỏi của agent");
+    Stored s = stored(project, id);
+    if (s.task().status().isClosed()) {
+      throw new IllegalArgumentException("Ticket đã đóng, câu hỏi không cần trả lời nữa");
+    }
+    List<Question> all = new ArrayList<>(allQuestions(s));
+    for (Map.Entry<String, String> e : answers.entrySet()) {
+      Question q = all.stream().filter(x -> x.id().equals(e.getKey())).findFirst()
+          .orElseThrow(() -> new NoSuchElementException("Không có câu hỏi " + e.getKey()));
+      if (!q.open()) {
+        throw new IllegalArgumentException(q.id() + (q.status().equals(Question.ANSWERED) ? " đã được trả lời lúc " : " đã đóng lúc ")
+            + q.closed());
+      }
+      if (e.getValue() == null || e.getValue().isBlank()) {
+        throw new IllegalArgumentException("Chưa nhập câu trả lời cho " + q.id());
+      }
+    }
+    if (answers.isEmpty()) {
+      return List.of();
+    }
+    List<Question> done = new ArrayList<>();
+    all.replaceAll(q -> {
+      if (!answers.containsKey(q.id())) {
+        return q;
+      }
+      Question a = q.answered(masker.mask(answers.get(q.id()).strip(), project(project).config().secrets()).text(), delivered, now());
+      done.add(a);
+      return a;
+    });
+    writeQuestions(s, all);
+    long left = all.stream().filter(Question::open).count();
+    history(s, actor, null, "BR-07", "Trả lời " + String.join(", ", done.stream().map(Question::id).toList())
+        + (left > 0 ? ", còn " + left + " câu" : ""));
+    changed(project, id);
+    return done;
+  }
+
+  /** Closes every open question of the ticket; returns how many. */
+  public synchronized int closeQuestions(String project, String id, String why, Actor actor) {
+    Stored s = stored(project, id);
+    int n = closeOpen(s, why);
+    if (n > 0) {
+      history(s, actor, null, "BR-10", "Đóng " + n + " câu hỏi: " + why);
+      changed(project, id);
+    }
+    return n;
+  }
+
+  private int closeOpen(Stored s, String why) {
+    List<Question> all = new ArrayList<>(allQuestions(s));
+    int n = (int) all.stream().filter(Question::open).count();
+    if (n > 0 || !all.isEmpty() && questions.read(s.folder()) == null) { // old ones are fixed as closed before the ticket opens again
+      all.replaceAll(q -> q.open() ? q.closed(why, now()) : q);
+      writeQuestions(s, all);
+    }
+    return n;
+  }
+
+  /** The answers no session has seen yet, marked as sent in the same step: two callers never start two sessions with them. */
+  public synchronized List<Question> takeAnswers(String project, String id) {
+    Stored s = stored(project, id);
+    List<Question> all = new ArrayList<>(allQuestions(s));
+    List<Question> out = all.stream().filter(Question::unsent).toList();
+    if (!out.isEmpty()) {
+      all.replaceAll(q -> q.unsent() ? q.withSent(true) : q);
+      writeQuestions(s, all);
+    }
+    return out;
+  }
+
+  /** The session that was to carry these answers did not start: they wait for the next one. */
+  public synchronized void putBack(String project, String id, List<Question> taken) {
+    Stored s = stored(project, id);
+    List<String> ids = taken.stream().map(Question::id).toList();
+    List<Question> all = new ArrayList<>(allQuestions(s));
+    all.replaceAll(q -> ids.contains(q.id()) ? q.withSent(false) : q);
+    writeQuestions(s, all);
   }
 
   // a manual move (forceStatus) also starts the time in the new state
@@ -215,6 +408,7 @@ public class TaskService {
         cleaned.summary().isBlank() ? name : cleaned.summary(), cleaned.constraints(), "task.md"));
     int masked = req.count() + head.count();
     repo.writeDoc(folder, "history.md", "# Nhật ký – " + id + "\n\n");
+    questions.write(folder, List.of());
     if (direct || !options.equals(DevState.Options.NONE)) {
       repo.writeDevState(folder, DevState.EMPTY.withDirect(direct).withOptions(options));
     }
@@ -367,8 +561,8 @@ public class TaskService {
 
   /**
    * BR-11: whatever way a ticket is closed (push, finish, cancel, manual move), and again when it leaves the closed state (it may have
-   * been closed by an older DevMap): open questions and proposals are closed, flags cleared, one line in history.md. The documents are
-   * written before task.md, so a stop in between leaves an open ticket that can be closed again.
+   * been closed by an older DevMap): open questions and proposals are closed, flags cleared, one line in history.md. questions.json and
+   * proposals are written before task.md, so a stop in between leaves an open ticket that can be closed again.
    */
   private Task settle(Stored s, Task next) {
     if (!next.status().isClosed() && !s.task().status().isClosed()) {
@@ -376,10 +570,8 @@ public class TaskService {
     }
     String why = next.status() == TaskStatus.CANCELLED ? "ticket bị huỷ" : "không cần trả lời";
     List<String> did = new ArrayList<>();
-    String old = repo.readDoc(s.folder(), "summary.md").orElse("");
-    int asked = PmoQuestions.list(old).size();
+    int asked = closeOpen(s, why);
     if (asked > 0) {
-      repo.writeDoc(s.folder(), "summary.md", PmoQuestions.close(old, why, now()));
       did.add("đóng " + asked + " câu hỏi");
     }
     List<Proposal> open = proposals.list(s.folder()).stream().filter(Proposal::open).toList();
@@ -537,6 +729,7 @@ public class TaskService {
     }
     String text = masker.mask(feedback.strip(), project(project).config().secrets()).text();
     TaskStatus to = from == TaskStatus.WAIT_APPROVAL ? TaskStatus.ANALYSIS : route != null ? route : route(text);
+    closeQuestions(project, id, "của vòng trước, PMO đã góp ý", Actor.DEVMAP); // BR-11
     Task updated = s.task().withStatus(to, now())
         .withFeedback(new Task.Feedback(now(), from, to, text, from == TaskStatus.WAIT_CONFIRM));
     if (from == TaskStatus.WAIT_CONFIRM) {
@@ -934,7 +1127,7 @@ public class TaskService {
 
   // ---------------------------------------------------------------- pause, resume, cancel, restore (group H)
 
-  /** Group H: the caller stopped the agents safely and committed WIP first; previous_status remembers where to resume. */
+  /** Group H: the caller stopped the agents safely; code stays uncommitted. previous_status remembers where to resume. */
   public synchronized Task pause(String project, String id, Actor actor) {
     requirePmo(actor, "tạm dừng ticket");
     Stored s = stored(project, id);
@@ -1183,6 +1376,11 @@ public class TaskService {
    * resume to.
    */
   public synchronized Task forceStatus(String project, String id, String toCode, String reason, Actor actor) {
+    return forceStatus(project, id, toCode, reason, null, actor);
+  }
+
+  /** keepQuestions: what the PMO chose for the open questions (BR-11); null is refused while there are any and the ticket stays open. */
+  public synchronized Task forceStatus(String project, String id, String toCode, String reason, Boolean keepQuestions, Actor actor) {
     if (actor != Actor.PMO) {
       throw new PmoOnlyException("Chỉ PMO được đổi trạng thái bằng tay");
     }
@@ -1194,6 +1392,15 @@ public class TaskService {
     TaskStatus to = TaskStatus.parse(toCode);
     if (from == to) {
       throw new IllegalArgumentException("Ticket đã ở " + to.code());
+    }
+    int asked = questions(s).size();
+    if (asked > 0 && !to.isClosed()) {
+      if (keepQuestions == null) {
+        throw new IllegalArgumentException("Còn " + asked + " câu hỏi chờ bạn: chọn giữ hay đóng trước khi đổi trạng thái");
+      }
+      if (!keepQuestions) {
+        closeQuestions(project, id, "PMO đổi trạng thái bằng tay", actor);
+      }
     }
     SecretMasker.Result why = masker.mask(reason.strip(), project(project).config().secrets());
     Task updated = settle(s, s.task().withStatus(to, now()).withPrevious(to == TaskStatus.PAUSED ? from : null));
@@ -1345,6 +1552,45 @@ public class TaskService {
     if (!missing.isEmpty()) {
       throw new IllegalArgumentException("Chưa push commit đã kiểm chứng ở " + missing + "; dùng \"Xác nhận push\"");
     }
+  }
+
+  /** queue.yml as it is, tickets that no longer belong there included (INV-1). */
+  public List<String> queueIds(String project) {
+    return repo.readQueue(dir(project));
+  }
+
+  /** Number of stored versions of a document. */
+  public int versions(Stored s, String doc) {
+    return repo.versionCount(s.folder(), doc);
+  }
+
+  /**
+   * BR-06 / INV-1: closed tickets an older DevMap or a crash left with something waiting: closed like any other, one line in history.md
+   * each. Returns how many were tidied; a second run finds none.
+   */
+  public int settleClosed(String project) {
+    int n = 0;
+    for (Stored s : repo.list(dir(project))) {
+      if (!s.task().status().isClosed() || s.task().dormant() && s.task().flags().blocking().isEmpty()) {
+        continue;
+      }
+      synchronized (this) {
+        Task t = s.task();
+        boolean waits = allQuestions(s).stream().anyMatch(Question::open) || proposals.list(s.folder()).stream().anyMatch(Proposal::open)
+            || !t.flags().blocking().isEmpty();
+        if (waits) {
+          repo.writeTask(s.folder(), settle(s, t), repo.readTaskBody(s.folder()));
+          changed(project, t.id());
+          n++;
+        }
+        if (repo.readQueue(dir(project)).contains(t.id())) {
+          updateQueue(dir(project), t.id(), t.status());
+          history(s, Actor.DEVMAP, null, "INV-1", "Bỏ ticket đã đóng khỏi hàng đợi");
+          n += waits ? 0 : 1;
+        }
+      }
+    }
+    return n;
   }
 
   /** Ready tickets in the order the PMO set (FR-07); no priorities. */

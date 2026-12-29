@@ -617,3 +617,10 @@ Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotF
 - [x] SYNC-01 → 08, 17, 35, 47, 49: `ClosingFlowTest`, mỗi test mang mã case.
 - [x] BR-26, BR-27: `PromptHeadingsTest`.
 - [ ] Trên trình duyệt với ticket thật: hộp Kết thúc / Huỷ nêu đúng số câu hỏi, số file, gate, "chưa push".
+
+## BRD tối ưu, GĐ2: một nguồn trạng thái
+- [x] SYNC-09 → 16, 18 → 34, 45, 48: `StateFlowTest`; SYNC-25 (push thật hai repo): `RoomFlowTest.partialPushKeepsWaitingAndRetriesOnlyTheRest`.
+- [x] SYNC-42, 43, 44, 46: `RestartTest` (dựng lại toàn bộ dịch vụ trên cùng thư mục, như sau khi bị tắt ngang).
+- [x] SYNC-19, 39, 40, 41, 51: `store.test.js`; BR-17: `flow.test.js`.
+- [x] SYNC-14, 52 trên Telegram: `TelegramFlowTest`. BR-03 qua HTTP: `WebTest`. CLI: `CliTest`.
+- [x] INV-1 → INV-8: `TicketViews.violations` gọi trong các test trên và khi khởi động (`Recovery`).

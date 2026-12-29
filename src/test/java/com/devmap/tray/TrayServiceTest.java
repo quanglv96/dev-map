@@ -36,6 +36,7 @@ class TrayServiceTest {
   @DynamicPropertySource
   static void props(DynamicPropertyRegistry registry) {
     registry.add("devmap.home", () -> tmp.resolve("home").toString());
+    registry.add("devmap.agent.command", () -> "no-agent-in-tests");
   }
 
   @BeforeAll
@@ -86,6 +87,9 @@ class TrayServiceTest {
   AgentService agents;
 
   @Autowired
+  com.devmap.view.TicketViews views;
+
+  @Autowired
   SyncService sync;
 
   @Autowired
@@ -109,7 +113,7 @@ class TrayServiceTest {
     }
     settings.write(NotificationSettings.defaults());
     notifier = new FakeNotifier();
-    tray = new TrayService(projects, tasks, agents, sync, new SecretMasker(), settings, notifier, links, new StartupShortcut((Path) null),
+    tray = new TrayService(projects, tasks, agents, views, sync, new SecretMasker(), settings, notifier, links, new StartupShortcut((Path) null),
         env);
     tray.activate(() -> { });
     now = 1_000_000;
@@ -158,7 +162,7 @@ class TrayServiceTest {
   void whatWaitedBeforeStartIsCountedButNotAnnounced() {
     awaitingApproval();
     FakeNotifier fresh = new FakeNotifier();
-    TrayService restarted = new TrayService(projects, tasks, agents, sync, new SecretMasker(), settings, fresh, links,
+    TrayService restarted = new TrayService(projects, tasks, agents, views, sync, new SecretMasker(), settings, fresh, links,
         new StartupShortcut((Path) null), env);
     restarted.activate(() -> { });
     for (int i = 0; i < 6; i++) {
@@ -214,7 +218,7 @@ class TrayServiceTest {
   @Test
   void beforeStartEventsAreIgnored() {
     FakeNotifier idle = new FakeNotifier();
-    TrayService notStarted = new TrayService(projects, tasks, agents, sync, new SecretMasker(), settings, idle, links,
+    TrayService notStarted = new TrayService(projects, tasks, agents, views, sync, new SecretMasker(), settings, idle, links,
         new StartupShortcut((Path) null), env);
     notStarted.onTaskChanged(null);
     notStarted.stop();

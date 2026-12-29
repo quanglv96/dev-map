@@ -65,13 +65,19 @@ Trình duyệt tự mở và đăng nhập sẵn (token đổi mỗi lần chạ
 
 Sau khi chốt, ticket vào khung "Hàng đợi Dev" ở cột trái: xếp thứ tự (↑↓) rồi bấm **Dev triển khai**; Dev làm lần lượt, ticket sau bắt đầu khi ticket trước đã qua SA kiểm chứng. Bấm **Tạm dừng triển khai** (ở khung này hoặc trên trang ticket) thì phiên đang chạy vẫn làm xong và ticket kế tiếp chưa bắt đầu. Ticket nào lỗi, bị trả về hoặc không bắt đầu được thì được bỏ qua chờ bạn xử lý, ticket kế tiếp vẫn chạy. Muốn làm riêng một ticket: bấm ▶ ở dòng của ticket hoặc **Dev triển khai** trên trang ticket.
 
-**Agent hết token** (tài khoản Claude chạm hạn mức 5 giờ/7 ngày): DevMap không tính là lỗi, không gắn cờ chặn. Room hiện thẻ "hẹn tự tiếp tục lúc HH:mm" (giờ làm mới hạn mức Claude Code báo, cộng 1 phút; không rõ giờ thì thử lại sau 30 phút) và đến giờ đó phiên tự chạy tiếp. Tạm dừng/huỷ ticket, hoặc một phiên khác của cùng vai chạy xong trước giờ hẹn, thì lịch hẹn bỏ. Lịch hẹn nằm trong bộ nhớ: tắt `devmap serve` trước giờ hẹn thì khi mở lại nhắn lại agent trong room.
+**Agent hết token** (tài khoản Claude chạm hạn mức 5 giờ/7 ngày): DevMap không tính là lỗi, không gắn cờ chặn. Room hiện thẻ "hẹn tự tiếp tục lúc HH:mm" (giờ làm mới hạn mức Claude Code báo, cộng 1 phút; không rõ giờ thì thử lại sau 30 phút) và đến giờ đó phiên tự chạy tiếp. Tạm dừng/huỷ ticket, hoặc một phiên khác của cùng vai chạy xong trước giờ hẹn, thì lịch hẹn bỏ. Lịch hẹn, hàng đợi và việc đang làm dở được lưu ra file: tắt rồi mở lại `devmap serve` thì giữ nguyên thứ tự và giờ hẹn; giờ đã qua thì chạy một lần. Phiên bị tắt ngang không còn hiện "đang làm": ticket chạy tiếp theo hàng đợi hoặc báo "Ticket đang đứng, cần chạy lại".
 
 Tick "Quét toàn bộ dự án cho câu này" khi graph thiếu quan hệ: quét đúng một lần cho câu hỏi đó (có hộp báo số file trước khi chạy).
 
 **Kết thúc task / Huỷ**: hộp xác nhận nêu số câu hỏi chưa trả lời, số file chưa commit theo repo, gate đã đạt hay chưa và code chưa được push. Khi bấm xác nhận, DevMap dừng agent đang chạy, đóng câu hỏi và đề xuất đang chờ, gỡ cờ chặn, bỏ lịch chạy lại. Code trên máy giữ nguyên: DevMap không commit, không xoá; đầu trang dự án hiện dải nhắc repo nào còn code của ticket nào. Trong hộp Huỷ có **Thực ra đã xong** để chuyển sang Kết thúc task. Sau khi kết thúc, SA rà code một lượt chỉ đọc và ghi vào **Gợi ý sau khi xong**; bấm **Tạo ticket mới** nếu muốn làm.
 
-**Đổi trạng thái bằng tay** (menu ⋯ trong room): PMO chuyển ticket sang bất kỳ trạng thái nào khác, kể cả Huỷ → Phân tích, Phân tích → Done, Tạm dừng. Bắt buộc ghi lý do; không chạy được khi agent đang chạy; không tự chạy agent.
+**Đổi trạng thái bằng tay** (menu ⋯ trong room): PMO chuyển ticket sang bất kỳ trạng thái nào khác, kể cả Huỷ → Phân tích, Phân tích → Done, Tạm dừng. Bắt buộc ghi lý do; còn câu hỏi mở thì chọn giữ hay đóng; agent đang chạy thì DevMap dừng trước; không tự chạy agent mới.
+
+**Câu hỏi của agent** hiện thành từng câu, trả lời trên web hoặc Telegram đều tính ngay. Agent chạy tiếp khi bạn trả lời hết, hoặc khi bạn bấm **Tiếp tục với phần đã trả lời** (các câu còn lại được đóng).
+
+**Màn hình đã cũ**: nếu ticket vừa đổi ở tab khác, ở Telegram hay do agent, nút bạn bấm sẽ không có tác dụng và màn hình hiện trạng thái mới. Mất kết nối thì các nút đổi trạng thái bị khoá tới khi nối lại.
+
+**Tạm dừng** giữ nguyên code chưa commit trên máy, không tạo commit WIP.
 
 ## 5. Các màn hình khác
 

@@ -160,6 +160,12 @@ public class SyncService {
     return dir != null && data.isRepo(dir);
   }
 
+  /** The first look at the lock is over (always for a project that is not synced): {@link #readOnly} can be trusted. */
+  public synchronized boolean opened(String project) {
+    ProjectSync s = syncs.get(project);
+    return !enabled(project) || s != null && s.lockOpened;
+  }
+
   public boolean readOnly(String project) {
     ProjectSync s = syncs.get(project);
     return s != null && s.readOnly;

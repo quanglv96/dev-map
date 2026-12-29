@@ -15,6 +15,7 @@ import com.devmap.ticket.PmoOnlyException;
 import com.devmap.ticket.CleanReport;
 import com.devmap.ticket.RiskLevel;
 import com.devmap.ticket.PmoQuestions;
+import com.devmap.ticket.Question;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskChanged;
 import com.devmap.ticket.TaskRepository;
@@ -124,8 +125,11 @@ public class AgentService {
   static final String REVISE = "PMO yêu cầu phân tích lại: phương án chưa được chốt. Đọc spec.json, summary.md, analysis.md, plan.md, "
       + "xem lại phương án, sửa analysis.md và plan.md nếu cần, rồi set_status wait_approval.";
   static final String IMPLEMENT = "Triển khai theo plan.md đã chốt";
-  static final String RESUME_DEV = "PMO cho tiếp tục sau khi tạm dừng. DevMap đã pull nhánh nền, code đang làm đã commit WIP trên "
-      + "nhánh ticket (hoặc còn trên đĩa nếu không commit được); làm tiếp plan.md từ đó, không làm lại phần đã có.";
+  static final String RESUME_DEV = "PMO cho tiếp tục sau khi tạm dừng. DevMap đã pull nhánh nền, code đang làm còn nguyên (chưa "
+      + "commit); làm tiếp plan.md từ đó, không làm lại phần đã có.";
+  static final String RESTARTED_DEV = "DevMap khởi động lại khi phiên trước đang chạy. Đọc summary.md, tests.md, làm tiếp plan.md từ "
+      + "code hiện có, không làm lại phần đã có.";
+  static final String ANSWERS = "PMO đã trả lời các câu hỏi của agent. Ghi điều đã chốt vào đúng tài liệu rồi làm tiếp bước đang dở:";
   /** BR-14: section of summary.md the review after "Kết thúc task" lands in. */
   static final String SUGGESTIONS = "Gợi ý sau khi xong";
   static final String FINISH_REVIEW = "PMO đã kết thúc ticket (Done). Rà code của ticket: dùng git_diff xem thay đổi trên các repo, "
@@ -161,12 +165,27 @@ public class AgentService {
   private final TokenLog tokenLog = new TokenLog();
   /** project/ticket → SA, DEV or VERIFY while a session runs or waits for a slot (tab title and progress bar). */
   private final Map<String, String> working = new ConcurrentHashMap<>();
+  private final Map<String, String> since = new ConcurrentHashMap<>();
   /** FR-89 activity line, project/ticket/ROLE → "SA đang cập nhật plan.md theo đề xuất của Dev"; runtime only, never written. */
   private final Map<String, String> doing = new ConcurrentHashMap<>();
   /** FR-94: stop asked for a Dev session that has not reached the provider yet. */
   private final Map<String, String> stopRequests = new ConcurrentHashMap<>();
-  // ponytail: queue runs live in memory; a restart stops them and the PMO presses "Dev triển khai" again
+  /** Queue runs, schedules and closings under way; {@link #save} mirrors them to disk so a restart goes on with them (BR-06). */
   private final Map<String, String> queueRuns = new ConcurrentHashMap<>();
+  private final RuntimeStore runtime;
+  /** INV-3: ticket → the role whose session may write; a second session on the ticket only reads. */
+  private final Map<String, Role> writers = new ConcurrentHashMap<>();
+  /** Tickets between the end of a session and what DevMap does next: neither idle nor stalled. */
+  private final Map<String, Integer> settling = new ConcurrentHashMap<>();
+  /** BR-04: sessions that are over, so a late call is refused by name and leaves a trace. The newest ones only. */
+  private final Map<String, AgentSession> over = java.util.Collections.synchronizedMap(new LinkedHashMap<>() {
+    @Override
+    protected boolean removeEldestEntry(Map.Entry<String, AgentSession> eldest) {
+      return size() > 200;
+    }
+  });
+  /** Closings that began and did not finish, by project/ticket. */
+  private final Map<String, RuntimeStore.Closing> closings = new ConcurrentHashMap<>();
   /** Tickets being closed right now: no session may start between the safe stop and the new status (BR-11). */
   private final Set<String> closing = ConcurrentHashMap.newKeySet();
   /** CR-05: tickets the running queue passed over (could not start, or failed); they wait for the PMO, the line goes on. */
@@ -208,6 +227,7 @@ public class AgentService {
     this.events = events;
     this.env = env;
     this.sessions = home.resolve("sessions");
+    this.runtime = new RuntimeStore(home);
     this.runner = runner;
   }
 
@@ -230,8 +250,54 @@ public class AgentService {
     Task t = tasks.detail(project, id).task();
     Role r = role(role, t.status(), projects.get(project).config().room().devCanProposeBeforeApproval());
     String q = masker.mask(question.strip(), projects.get(project).config().secrets()).text();
-    return submit(project, id, r, t.status() == TaskStatus.VERIFY && r == Role.SA ? Mode.VERIFY : Mode.ASK, q, fullScan, null,
-        withPmo);
+    boolean verify = t.status() == TaskStatus.VERIFY && r == Role.SA && !busy(project, id);
+    return submit(project, id, r, verify ? Mode.VERIFY : Mode.ASK, q, fullScan, null, withPmo, true);
+  }
+
+  /** What an answer did: left = questions still open; message: the session it started, null when none did yet. */
+  public record Answered(int left, ChatMessage message) {
+  }
+
+  /**
+   * BR-10: the PMO answers questions one by one from any channel. The agent goes on once none is open: all answered, or proceed ("Tiếp
+   * tục với phần đã trả lời") closes the rest. An answer to a question that is not open any more is refused (SYNC-14).
+   */
+  public Answered answerQuestions(String project, String id, Map<String, String> answers, boolean proceed) {
+    if (answers.isEmpty() && !proceed) {
+      throw new IllegalArgumentException("Chưa có câu trả lời nào");
+    }
+    if (!answers.isEmpty()) {
+      tasks.answer(project, id, answers, false, Actor.PMO);
+    }
+    if (proceed) {
+      List<Question> all = tasks.allQuestions(project, id);
+      if (all.stream().noneMatch(q -> q.status().equals(Question.ANSWERED) && !q.sent())) {
+        throw new IllegalArgumentException("Chưa trả lời câu nào: trả lời ít nhất một câu, hoặc nhắn trong phòng trao đổi");
+      }
+      tasks.closeQuestions(project, id, "PMO cho làm tiếp với phần đã trả lời", Actor.PMO);
+    }
+    return new Answered(tasks.questions(project, id).size(), afterAnswers(project, id));
+  }
+
+  /** One session carries every answer no session has seen; not while a question is open, the ticket rests or an agent works. */
+  private ChatMessage afterAnswers(String project, String id) {
+    TaskStatus st = tasks.detail(project, id).task().status();
+    if (st.isClosed() || st == TaskStatus.PAUSED || !tasks.questions(project, id).isEmpty() || busy(project, id)) {
+      return null;
+    }
+    List<Question> fresh = tasks.takeAnswers(project, id);
+    if (fresh.isEmpty()) {
+      return null;
+    }
+    StringBuilder text = new StringBuilder(ANSWERS).append('\n');
+    fresh.forEach(q -> text.append('\n').append(q.id()).append(". ").append(q.text()).append("\n   → ").append(q.answer()));
+    try {
+      Role r = st == TaskStatus.READY || st == TaskStatus.IMPLEMENT ? Role.DEV : Role.SA;
+      return submit(project, id, r, st == TaskStatus.VERIFY ? Mode.VERIFY : Mode.ASK, text.toString(), false, null, true);
+    } catch (RuntimeException e) {
+      tasks.putBack(project, id, fresh);
+      throw e;
+    }
   }
 
   /** The PMO's message in the room, shown once before it is routed (FR-71); masked like any question. */
@@ -289,7 +355,94 @@ public class AgentService {
 
   /** Out of tokens, a resume is scheduled: the ticket waits on purpose, the stall check must not call it stalled. */
   public boolean waitingQuota(String project, String id) {
-    return quotaWaits.containsKey(key(project, id, Role.SA)) || quotaWaits.containsKey(key(project, id, Role.DEV));
+    return waits.values().stream().anyMatch(w -> w.kind().equals(RuntimeStore.QUOTA)
+        && (key(project, id, Role.SA).equals(w.key(project)) || key(project, id, Role.DEV).equals(w.key(project))));
+  }
+
+  /** A run DevMap has scheduled by itself: role, "retry" or "quota", and when ("yyyy-MM-dd HH:mm"). */
+  public record Scheduled(String role, String kind, String at) {
+  }
+
+  /** The next scheduled run of the ticket, null when there is none. */
+  public Scheduled scheduled(String project, String id) {
+    return java.util.stream.Stream.of(Role.SA, Role.DEV).map(r -> waits.get(key(project, id, r))).filter(w -> w != null)
+        .min(java.util.Comparator.comparingLong(RuntimeStore.Wait::at))
+        .map(w -> new Scheduled(w.role().name(), w.kind(), LocalDateTime.ofInstant(java.time.Instant.ofEpochSecond(w.at()),
+            java.time.ZoneId.systemDefault()).format(TIME))).orElse(null);
+  }
+
+  /** A session just ended and DevMap still decides what follows. */
+  public boolean settling(String project, String id) {
+    return settling.containsKey(project + "/" + id);
+  }
+
+  /** The ticket is being closed right now. */
+  public boolean closing(String project, String id) {
+    return closing.contains(project + "/" + id);
+  }
+
+  /** The run of the ready queue: on, and the ticket it works on (null when none). */
+  public boolean queueRunning(String project) {
+    return queueRuns.containsKey(project);
+  }
+
+  /** The running queue passed over this ticket: it waits for the PMO. */
+  public boolean queueSkipped(String project, String id) {
+    return queueSkipped.getOrDefault(project, Set.of()).contains(id);
+  }
+
+  public boolean autoQueue(String project) {
+    return autoQueue.contains(project);
+  }
+
+  /** The ticket the queue works on, null when it works on none. */
+  public String queueTicket(String project) {
+    String q = queueRuns.get(project);
+    return q == null || q.isEmpty() ? null : q;
+  }
+
+  /** Published when the queue starts, stops, moves on or a run is scheduled or dropped. */
+  public record QueueChanged(String project) {
+  }
+
+  /** Who works on the ticket now: SA, DEV or VERIFY, the activity line and since when; null when nobody does. */
+  public record Doing(String role, String text, String since) {
+  }
+
+  public Doing doing(String project, String id) {
+    if (!busy(project, id)) {
+      return null;
+    }
+    return new Doing(working.getOrDefault(project + "/" + id, "SA"), activityLine(project, id), since.get(project + "/" + id));
+  }
+
+  private String activityLine(String project, String id) {
+    return String.join(" · ", java.util.stream.Stream.of(Role.SA, Role.DEV)
+        .map(r -> live.values().stream().filter(s -> s.activity != null && s.project.equals(project) && s.taskId.equals(id)
+            && s.role == r).map(s -> s.activity).findFirst().orElse(doing.get(key(project, id, r))))
+        .filter(x -> x != null).toList());
+  }
+
+  /** INV-3: sessions that may write on the ticket right now. */
+  public long writerCount(String project, String id) {
+    return live.values().stream().filter(s -> s.project.equals(project) && s.taskId.equals(id) && !s.reader && s.mode != Mode.REVIEW)
+        .count();
+  }
+
+  /** INV-2: a session on a closed ticket is only a problem when it is neither a review nor held to read-only tools. */
+  public boolean writing(String project, String id) {
+    return live.values().stream().filter(s -> s.project.equals(project) && s.taskId.equals(id))
+        .anyMatch(s -> tools.list(s).stream().anyMatch(t -> !AgentTools.READ_ONLY.contains(t.name())));
+  }
+
+  /** INV-3: SA has a change to write while Dev's session holds the ticket: Dev stops after its current edit, nobody waits here. */
+  public void askDevToStop(String project, String id, String reason) {
+    String key = key(project, id, Role.DEV);
+    if (busy.contains(key) && stopRequests.putIfAbsent(key, reason) == null) {
+      live.values().stream().filter(s -> s.project.equals(project) && s.taskId.equals(id) && s.role == Role.DEV)
+          .forEach(s -> s.stop = reason);
+      tasks.note(project, id, Actor.DEVMAP, "Yêu cầu Dev dừng an toàn sau thao tác hiện tại: " + reason);
+    }
   }
 
   /**
@@ -367,7 +520,7 @@ public class AgentService {
   /** Group H "Huỷ": agents stop safely, uncommitted code, documents and branch stay; FR-45 purge runs on the change event. */
   public Task cancel(String project, String id, String reason) {
     refuseClosed(project, id);
-    return close(project, id, "PMO huỷ task", () -> tasks.cancel(project, id, reason, Actor.PMO));
+    return close(project, id, "PMO huỷ task", TaskStatus.CANCELLED, reason);
   }
 
   private void refuseClosed(String project, String id) {
@@ -382,31 +535,52 @@ public class AgentService {
    * change itself settles questions, proposals and flags ({@link TaskService}); code not committed stays as it is and is recorded so the
    * project page can say who left it (BR-13).
    */
-  private Task close(String project, String id, String reason, java.util.function.Supplier<Task> move) {
+  private Task close(String project, String id, String what, TaskStatus to, String reason) {
     String key = project + "/" + id;
     if (!closing.add(key)) {
       throw new IllegalArgumentException("Ticket " + id + " đang được đóng");
     }
     try {
-      halt(project, id, reason);
-      Task t = move.get();
-      dev.recordLeftCode(project, id);
+      refusePushing(project, id); // after closing.add: a push started meanwhile sees the closing, or this sees the push
+      closings.put(key, new RuntimeStore.Closing(id, to.code(), reason));
+      save(project);
+      halt(project, id, what);
+      Task t = finishClosing(project, id, to, reason);
+      closings.remove(key);
+      save(project);
       return t;
+    } catch (RuntimeException e) {
+      closings.remove(key); // refused, not interrupted: nothing to finish later
+      save(project);
+      throw e;
     } finally {
       closing.remove(key);
     }
   }
 
-  /** Group H "Tạm dừng": agents stop safely, then Dev's code is committed as WIP on the ticket branch; nothing is pushed. */
+  private Task finishClosing(String project, String id, TaskStatus to, String reason) {
+    Task t = to == TaskStatus.CANCELLED ? tasks.cancel(project, id, reason, Actor.PMO)
+        : tasks.forceStatus(project, id, to.code(), reason, Actor.PMO);
+    dev.recordLeftCode(project, id);
+    return t;
+  }
+
+  /** SYNC-09: a push is never cut in half. */
+  private void refusePushing(String project, String id) {
+    if (dev.pushing(project, id)) {
+      throw new IllegalArgumentException("Ticket " + id + " đang push, chờ xong rồi làm lại");
+    }
+  }
+
+  /** Group H "Tạm dừng": agents stop safely, scheduled runs go, Dev's code stays uncommitted as it is (BR-11); nothing is pushed. */
   public Task pause(String project, String id) {
     TaskStatus from = tasks.detail(project, id).task().status();
     if (!from.isPausable()) {
       throw new IllegalArgumentException("Không tạm dừng được ticket đang " + from.code());
     }
-    int seconds = projects.get(project).config().room().safeStopSeconds();
-    stop(project, id, Role.SA, "PMO tạm dừng task", seconds);
-    stop(project, id, Role.DEV, "PMO tạm dừng task", seconds);
-    dev.commitWip(project, id, Actor.PMO);
+    refusePushing(project, id);
+    halt(project, id, "PMO tạm dừng task");
+    dropSchedules(project, id);
     return tasks.pause(project, id, Actor.PMO);
   }
 
@@ -421,7 +595,7 @@ public class AgentService {
     if (tasks.detail(project, id).task().status() == TaskStatus.DONE) {
       throw new IllegalArgumentException("Ticket đã done");
     }
-    Task t = close(project, id, "PMO kết thúc task", () -> tasks.forceStatus(project, id, TaskStatus.DONE.code(), reason, Actor.PMO));
+    Task t = close(project, id, "PMO kết thúc task", TaskStatus.DONE, reason);
     if (!t.repos().isEmpty()) {
       dev.writeChanges(project, id);
       if (env.getProperty("devmap.agent.review-after-finish", Boolean.class, true)) {
@@ -450,9 +624,19 @@ public class AgentService {
    * SA goes on; VERIFY: SA verifies again. Other states wait for the PMO or the queue as before.
    */
   public Task resume(String project, String id) {
-    Task t = tasks.resume(project, id, Actor.PMO);
-    restart(project, id, t, RESUME_DEV, RESUME_SA);
+    tasks.resume(project, id, Actor.PMO);
+    Task t = recheck(project, id);
+    if (tasks.questions(project, id).isEmpty() && afterAnswers(project, id) == null) { // else the PMO answers first (SYNC-48)
+      restart(project, id, t, RESUME_DEV, RESUME_SA);
+    }
     return t;
+  }
+
+  /** BR-11 "Kiểm tra lại": flags whose cause is gone, or that only the next run can tell, clear; that run raises them again if not. */
+  private Task recheck(String project, String id) {
+    dev.recheckBlocks(project, id);
+    return tasks.flags(project, id, f -> f.withAgentError(null).withEnvUnavailable(null), Actor.DEVMAP,
+        "Kiểm tra lại cờ chặn khi ticket chạy tiếp");
   }
 
   /** Group H "Khôi phục": CANCELLED → ANALYSIS and SA picks the ticket up again from its documents. */
@@ -509,7 +693,7 @@ public class AgentService {
 
   /**
    * FR-102 / group H "Đổi mức rủi ro" by the PMO. Raising a LIGHT ticket that skipped the solution gate while READY or IMPLEMENT
-   * sends it to WAIT_APPROVAL; Dev stops safely and its work is committed as WIP first.
+   * sends it to WAIT_APPROVAL; Dev stops safely and its work stays uncommitted.
    */
   public Task setRisk(String project, String id, String level) {
     Task t = tasks.detail(project, id).task();
@@ -523,11 +707,35 @@ public class AgentService {
 
   /** D-72: no agent is started; the PMO resumes with the usual buttons (chat, Dev triển khai) once the status is right. */
   public Task forceStatus(String project, String id, String to, String reason) {
-    if (TaskStatus.parse(to).isClosed() && reason != null && !reason.isBlank()) {
-      return close(project, id, "PMO đổi trạng thái bằng tay", () -> tasks.forceStatus(project, id, to, reason, Actor.PMO));
+    return forceStatus(project, id, to, reason, null);
+  }
+
+  /** keepQuestions: what the PMO chose for the open questions, null = not asked yet (refused while there are any). */
+  public Task forceStatus(String project, String id, String to, String reason, Boolean keepQuestions) {
+    TaskStatus target = TaskStatus.parse(to);
+    if (reason == null || reason.isBlank()) {
+      throw new IllegalArgumentException("Chưa ghi lý do đổi trạng thái");
     }
-    requireIdle(project, id);
-    return tasks.forceStatus(project, id, to, reason, Actor.PMO);
+    if (target.isClosed()) {
+      refuseSame(project, id, target);
+      return close(project, id, "PMO đổi trạng thái bằng tay", target, reason);
+    }
+    refusePushing(project, id);
+    refuseSame(project, id, target);
+    int open = tasks.questions(project, id).size();
+    if (open > 0 && keepQuestions == null) {
+      throw new IllegalArgumentException("Còn " + open + " câu hỏi chờ bạn: chọn giữ hay đóng trước khi đổi trạng thái");
+    }
+    halt(project, id, "PMO đổi trạng thái bằng tay");
+    dropSchedules(project, id);
+    tasks.forceStatus(project, id, to, reason, keepQuestions, Actor.PMO);
+    return recheck(project, id);
+  }
+
+  private void refuseSame(String project, String id, TaskStatus target) {
+    if (tasks.detail(project, id).task().status() == target) {
+      throw new IllegalArgumentException("Ticket đã ở " + target.code());
+    }
   }
 
   /**
@@ -554,6 +762,136 @@ public class AgentService {
   }
 
   private final Map<String, Integer> retries = new java.util.concurrent.ConcurrentHashMap<>();
+
+  // ---------------------------------------------------------------- what survives a restart (BR-06)
+
+  /** Mirrors this project's queue run, schedules, retry counts and closings to disk. */
+  private void save(String project) {
+    String prefix = project + "/";
+    synchronized (runtime) {
+      Map<String, Integer> counts = new java.util.TreeMap<>();
+      retries.forEach((k, n) -> {
+        if (k.startsWith(prefix)) {
+          counts.put(k.substring(prefix.length()), n);
+        }
+      });
+      String current = queueRuns.get(project);
+      runtime.write(project, new RuntimeStore.State(new RuntimeStore.QueueRun(current != null, autoQueue.contains(project),
+          current == null ? "" : current, current == null ? List.of() : queueSkipped.getOrDefault(project, Set.of()).stream().sorted()
+              .toList()),
+          waits.entrySet().stream().filter(e -> e.getKey().startsWith(prefix)).map(Map.Entry::getValue)
+              .sorted(java.util.Comparator.comparingLong(RuntimeStore.Wait::at)).toList(), counts,
+          closings.entrySet().stream().filter(e -> e.getKey().startsWith(prefix)).map(Map.Entry::getValue).toList()));
+    }
+    events.publishEvent(new QueueChanged(project));
+  }
+
+  /**
+   * After a restart, before anything else starts: finishes the closings it cut (SYNC-44), marks the sessions it cut as ended (SYNC-42),
+   * takes the schedules and the queue back. Nothing starts yet: {@link #goOn} does that.
+   */
+  public void restore(String project) {
+    RuntimeStore.State st = runtime.read(project);
+    for (RuntimeStore.Closing c : st.closing()) {
+      try {
+        if (!tasks.detail(project, c.ticket()).task().status().isClosed()) {
+          tasks.note(project, c.ticket(), Actor.DEVMAP, "DevMap tắt giữa lúc đóng ticket: đóng nốt");
+          finishClosing(project, c.ticket(), TaskStatus.parse(c.to()), c.reason());
+        }
+      } catch (RuntimeException e) {
+        // ticket gone
+      }
+    }
+    interrupted(project);
+    st.retries().forEach((k, n) -> retries.put(project + "/" + k, n));
+    List<RuntimeStore.Wait> alive = st.waits().stream().filter(w -> {
+      try {
+        TaskStatus s = tasks.detail(project, w.ticket()).task().status();
+        return !s.isClosed() && s != TaskStatus.PAUSED;
+      } catch (RuntimeException e) {
+        return false;
+      }
+    }).toList();
+    alive.forEach(w -> waits.putIfAbsent(w.key(project), w));
+    if (st.queue().on()) {
+      queueRuns.put(project, st.queue().current());
+      queueSkipped.computeIfAbsent(project, k -> ConcurrentHashMap.newKeySet()).addAll(st.queue().skipped());
+      if (st.queue().auto()) {
+        autoQueue.add(project);
+      }
+    }
+    save(project);
+  }
+
+  /** Second half of {@link #restore}: schedules keep their times, one that has passed runs once (SYNC-43); the queue goes on. */
+  public void goOn(String project) {
+    List.copyOf(waits.entrySet()).stream().filter(e -> e.getKey().startsWith(project + "/")).forEach(e -> arm(project, e.getValue()));
+    if (queueRuns.containsKey(project)) {
+      resumeQueue(project, queueRuns.get(project));
+    }
+  }
+
+  /** The ticket was closed elsewhere: sessions end, schedules go. */
+  public void letGo(String project, String id) {
+    dropSchedules(project, id);
+    if (busy(project, id)) {
+      halt(project, id, "Ticket đã đóng ở máy khác");
+    }
+  }
+
+  /** The ticket the queue was working on goes on where it stopped; without one the queue just takes the next. */
+  private void resumeQueue(String project, String current) {
+    try {
+      boolean cut = !current.isEmpty() && !busy(project, current) && scheduled(project, current) == null
+          && tasks.questions(project, current).isEmpty();
+      Task t = cut ? tasks.detail(project, current).task() : null;
+      if (cut && t.status() == TaskStatus.IMPLEMENT && t.flags().blocking().isEmpty()) {
+        tasks.note(project, current, Actor.DEVMAP, "DevMap khởi động lại: Dev làm tiếp ticket đang dở trong hàng đợi");
+        submit(project, current, Role.DEV, Mode.ASK, RESTARTED_DEV, false, null, false);
+      } else if (cut && t.status() == TaskStatus.VERIFY) {
+        submit(project, current, Role.SA, Mode.VERIFY, "", false, null, false);
+      }
+    } catch (RuntimeException e) {
+      // it shows as standing still (INV-6); the queue goes on
+    }
+    nextInQueue(project);
+  }
+
+  /** Room messages still "running" have no session behind them any more. */
+  private void interrupted(String project) {
+    for (TaskRepository.Stored s : tasks.stored(project)) {
+      if (s.task().dormant() || busy(project, s.task().id())) {
+        continue;
+      }
+      synchronized (this) {
+        List<ChatMessage> all = new ArrayList<>(chats.read(s.folder()));
+        List<Integer> cut = all.stream().filter(m -> "running".equals(m.state())).map(ChatMessage::id).toList();
+        if (cut.isEmpty()) {
+          continue;
+        }
+        all.replaceAll(m -> cut.contains(m.id()) ? cut(m) : m);
+        chats.write(s.folder(), all);
+        tasks.note(project, s.task().id(), Actor.DEVMAP, "DevMap khởi động lại: phiên #" + cut + " đã bị ngắt");
+      }
+    }
+  }
+
+  private static ChatMessage cut(ChatMessage m) {
+    return m.with(m.text().isBlank() ? "Phiên agent bị ngắt (DevMap đã khởi động lại)" : m.text(), m.steps(), m.usage(), "error",
+        m.heads());
+  }
+
+  /** BR-11: nothing of the ticket runs again by itself. */
+  public void dropSchedules(String project, String id) {
+    boolean changed = false;
+    for (Role r : Role.values()) {
+      String key = key(project, id, r);
+      changed |= retries.remove(key) != null | waits.remove(key) != null;
+    }
+    if (changed) {
+      save(project);
+    }
+  }
 
   /**
    * Section 9: a DEEP ticket's verification runs on room.verify_model when the project set one. Otherwise FR-153: docs.models by role
@@ -594,6 +932,12 @@ public class AgentService {
 
   private ChatMessage submit(String project, String id, Role role, Mode mode, String question, boolean fullScan, Trigger trigger,
       boolean withPmo) {
+    return submit(project, id, role, mode, question, fullScan, trigger, withPmo, false);
+  }
+
+  /** mayRead: a question of the PMO that is still worth answering when another session holds the ticket (INV-3: it only reads). */
+  private ChatMessage submit(String project, String id, Role role, Mode mode, String question, boolean fullScan, Trigger trigger,
+      boolean withPmo, boolean mayRead) {
     String key = key(project, id, role);
     if (!busy.add(key)) {
       throw new IllegalArgumentException("Agent " + role + " đang chạy cho " + id + "; chờ phiên này xong");
@@ -602,8 +946,17 @@ public class AgentService {
       busy.remove(key);
       throw new IllegalArgumentException("Ticket " + id + " đang được đóng, không mở phiên mới");
     }
-    quotaWaits.remove(key); // any new session (PMO "Chạy tiếp"/"Thử lại", a sync event) replaces a pending out-of-tokens resume
+    Role holder = writers.putIfAbsent(project + "/" + id, role);
+    boolean reader = holder != null;
+    if (reader && !mayRead) {
+      busy.remove(key);
+      throw new IllegalArgumentException("Agent " + holder + " đang chạy cho " + id + "; chờ phiên này xong");
+    }
+    if (waits.remove(key) != null) { // any new session (PMO "Chạy tiếp"/"Thử lại", a sync event) replaces a scheduled one
+      save(project);
+    }
     working.put(project + "/" + id, mode == Mode.VERIFY ? "VERIFY" : role.name());
+    since.putIfAbsent(project + "/" + id, now());
     doing.put(key, trigger != null ? trigger.label() : mode == Mode.VERIFY ? "SA đang kiểm chứng diff với yêu cầu"
         : mode == Mode.SIMPLIFY ? "Đang rút gọn code"
         : mode == Mode.REVIEW ? "SA đang rà code sau khi xong"
@@ -645,9 +998,7 @@ public class AgentService {
         tasks.note(project, id, Actor.DEVMAP, "Dev đã xong, tự mở phiên SA kiểm chứng (#" + msg.id() + ")");
       }
     } catch (RuntimeException e) {
-      busy.remove(key);
-      doing.remove(key);
-      working.remove(project + "/" + id);
+      release(project, id, role);
       throw e;
     }
     int no = msg.id();
@@ -657,19 +1008,41 @@ public class AgentService {
       boolean crashed = false;
       boolean stopped = false;
       try {
-        ok = run(project, id, role, mode, question, fullScan, no, trigger);
+        ok = run(project, id, role, mode, question, fullScan, no, trigger, reader);
       } catch (RuntimeException e) {
         crashed = true; // DevMap's own preparation refused (repo, overlap, dependency): not an agent error, nothing to retry
         finish(project, id, no, "Lỗi: " + masker.mask(String.valueOf(e.getMessage())).text(), Usage.ZERO, "error", null);
       } finally {
+        settling.merge(project + "/" + id, 1, Integer::sum);
         stopped = stopRequests.containsKey(key);
-        busy.remove(key);
-        doing.remove(key);
-        stopRequests.remove(key);
-        if (!busy(project, id)) {
-          working.remove(project + "/" + id);
-        }
+        release(project, id, role);
       }
+      try {
+        after(project, id, role, mode, question, fullScan, no, trigger, ok, crashed, stopped, startStatus, startVersions, startRepos);
+      } finally {
+        settling.compute(project + "/" + id, (k, n) -> n == null || n <= 1 ? null : n - 1);
+        progress(project, id, no, "settled");
+      }
+    });
+    return msg;
+  }
+
+  private void release(String project, String id, Role role) {
+    String key = key(project, id, role);
+    writers.remove(project + "/" + id, role);
+    busy.remove(key);
+    doing.remove(key);
+    stopRequests.remove(key);
+    if (!busy(project, id)) {
+      working.remove(project + "/" + id);
+      since.remove(project + "/" + id);
+    }
+  }
+
+  /** What follows a session, in this order: the sync lane, the simplify step, verification, answers, the queue, a retry. */
+  private void after(String project, String id, Role role, Mode mode, String question, boolean fullScan, int no, Trigger trigger,
+      boolean ok, boolean crashed, boolean stopped, TaskStatus startStatus, Map<String, Integer> startVersions, List<String> startRepos) {
+    {
       // before SessionEnded: the sync lane must already see the wait, or it starts the next session on the empty account
       boolean waiting = !ok && !crashed && !stopped && waitForQuota(project, id, role, mode, question, fullScan, no, trigger);
       events.publishEvent(new SessionEnded(project, id, role.name(), mode.name(), trigger == null ? null : trigger.eventId(), no, ok,
@@ -681,8 +1054,7 @@ public class AgentService {
       if (mode != Mode.SIMPLIFY && trigger == null && !crashed && !stopped && !waiting) {
         retryOrBlock(project, id, role, mode, question, fullScan, ok, no);
       }
-    });
-    return msg;
+    }
   }
 
   /**
@@ -697,8 +1069,9 @@ public class AgentService {
         return; // BR-11: nothing runs again by itself on a closed ticket, and nothing reminds the PMO of it
       }
       if (ok) {
-        retries.remove(key);
-        quotaWaits.remove(key);
+        if (retries.remove(key) != null | waits.remove(key) != null) {
+          save(project);
+        }
         if (tasks.detail(project, id).task().flags().agentError() != null) {
           tasks.clearFlag(project, id, "agent_error", Actor.DEVMAP);
         }
@@ -711,28 +1084,12 @@ public class AgentService {
         int seconds = delays.get(n - 1);
         tasks.note(project, id, Actor.DEVMAP, (role == Role.DEV ? "Dev" : "SA") + " lỗi (#" + no + "), tự thử lại lần " + n + "/"
             + delays.size() + " sau " + seconds + " giây");
-        String token = UUID.randomUUID().toString();
-        retryWaits.put(key, token);
-        Runnable again = () -> {
-          if (!retryWaits.remove(key, token)) {
-            return; // the ticket was closed meanwhile (also when it is open again by now)
-          }
-          try {
-            if (tasks.detail(project, id).task().status().isRunning() || mode == Mode.ASK) {
-              submit(project, id, role, mode, question, fullScan, null, false);
-            }
-          } catch (RuntimeException e) {
-            tasks.note(project, id, Actor.DEVMAP, "Không tự thử lại được: " + e.getMessage());
-          }
-        };
-        if (seconds <= 0) {
-          again.run();
-        } else {
-          java.util.concurrent.CompletableFuture.delayedExecutor(seconds, java.util.concurrent.TimeUnit.SECONDS).execute(again);
-        }
+        schedule(project, new RuntimeStore.Wait(UUID.randomUUID().toString(), id, role, RuntimeStore.RETRY, inSeconds(seconds), mode,
+            question, fullScan, false));
         return;
       }
       retries.remove(key);
+      save(project);
       String why = (role == Role.DEV ? "Dev" : "SA") + " lỗi sau " + delays.size() + " lần tự thử lại: " + clip(last, 300);
       tasks.block(project, id, "agent_error", why);
       card(project, id, ChatMessage.Card.notice("important", why + "\n\nChọn \"Thử lại\" hoặc \"Tạm dừng task\"."));
@@ -741,10 +1098,54 @@ public class AgentService {
     }
   }
 
-  /** Scheduled retries (key → token); closing the ticket drops them. */
-  private final Map<String, String> retryWaits = new ConcurrentHashMap<>();
-  /** Waits on the account's usage window: a session that fails on it again before the reset just schedules again. */
-  private final Map<String, String> quotaWaits = new ConcurrentHashMap<>();
+  /** Scheduled runs by session key: a retry, or the reset of the account's usage window. One per role; a new session replaces it. */
+  private final Map<String, RuntimeStore.Wait> waits = new ConcurrentHashMap<>();
+
+  private static long inSeconds(long seconds) {
+    return java.time.Instant.now().getEpochSecond() + seconds;
+  }
+
+  private void schedule(String project, RuntimeStore.Wait w) {
+    waits.put(w.key(project), w);
+    save(project);
+    arm(project, w);
+  }
+
+  private void arm(String project, RuntimeStore.Wait w) {
+    long seconds = w.at() - java.time.Instant.now().getEpochSecond();
+    if (seconds <= 0) {
+      fire(project, w);
+    } else {
+      java.util.concurrent.CompletableFuture.delayedExecutor(seconds, java.util.concurrent.TimeUnit.SECONDS)
+          .execute(() -> fire(project, w));
+    }
+  }
+
+  /** Its time has come. Dropped or replaced meanwhile (closed, paused, a newer session): nothing happens. */
+  private void fire(String project, RuntimeStore.Wait w) {
+    if (!waits.remove(w.key(project), w)) {
+      return;
+    }
+    save(project);
+    boolean quotaWait = w.kind().equals(RuntimeStore.QUOTA);
+    try {
+      TaskStatus st = tasks.detail(project, w.ticket()).task().status();
+      if (!w.sync() && !st.isClosed() && st != TaskStatus.PAUSED && (st.isRunning() || w.mode() == Mode.ASK)) {
+        if (quotaWait) {
+          tasks.note(project, w.ticket(), Actor.DEVMAP, "Hạn mức token đã làm mới, " + (w.role() == Role.DEV ? "Dev" : "SA")
+              + " tự tiếp tục");
+        }
+        submit(project, w.ticket(), w.role(), w.mode(), w.question(), w.fullScan(), null, false);
+      }
+    } catch (RuntimeException e) {
+      tasks.note(project, w.ticket(), Actor.DEVMAP, (quotaWait ? "Không tự tiếp tục được sau khi hết token: "
+          : "Không tự thử lại được: ") + e.getMessage());
+    }
+    if (quotaWait) {
+      events.publishEvent(new QuotaReset(project, w.ticket()));
+    }
+  }
+
   static final long QUOTA_MARGIN_SECONDS = 60;
   static final long QUOTA_FALLBACK_SECONDS = 1800;
   private static final Pattern QUOTA_TEXT = Pattern.compile(
@@ -795,33 +1196,17 @@ public class AgentService {
    * reset (sync: the session of a sync event, its event is pending again and the lane starts it on QuotaReset).
    * A newer wait, a session that works in between (PMO "Thử lại") or a closed/paused ticket cancels this one.
    */
-  // ponytail: the wait lives in memory; after a DevMap restart the PMO presses "Thử lại" (persist it in the ticket if that hurts)
   private void resumeAfterQuota(String project, String id, Role role, Mode mode, String question, boolean fullScan, int no,
       long seconds, boolean sync) {
     String key = key(project, id, role);
-    String token = UUID.randomUUID().toString();
-    quotaWaits.put(key, token);
     retries.remove(key);
     String at = LocalDateTime.now().plusSeconds(seconds).format(TIME);
     String who = role == Role.DEV ? "Dev" : "SA";
     tasks.note(project, id, Actor.DEVMAP, who + " hết token (#" + no + "), hẹn tự tiếp tục lúc " + at);
     card(project, id, ChatMessage.Card.notice("info", who + " hết token của tài khoản agent. DevMap hẹn tự tiếp tục lúc " + at
         + " khi hạn mức được làm mới; không cần làm gì thêm."));
-    java.util.concurrent.CompletableFuture.delayedExecutor(seconds, java.util.concurrent.TimeUnit.SECONDS).execute(() -> {
-      if (!quotaWaits.remove(key, token)) {
-        return;
-      }
-      try {
-        TaskStatus st = tasks.detail(project, id).task().status();
-        if (!sync && !st.isClosed() && st != TaskStatus.PAUSED && (st.isRunning() || mode == Mode.ASK)) {
-          tasks.note(project, id, Actor.DEVMAP, "Hạn mức token đã làm mới, " + who + " tự tiếp tục");
-          submit(project, id, role, mode, question, fullScan, null, false);
-        }
-      } catch (RuntimeException e) {
-        tasks.note(project, id, Actor.DEVMAP, "Không tự tiếp tục được sau khi hết token: " + e.getMessage());
-      }
-      events.publishEvent(new QuotaReset(project, id));
-    });
+    schedule(project, new RuntimeStore.Wait(UUID.randomUUID().toString(), id, role, RuntimeStore.QUOTA, inSeconds(seconds), mode, question,
+        fullScan, sync));
   }
 
   /**
@@ -881,13 +1266,16 @@ public class AgentService {
     return mode.name().toLowerCase(java.util.Locale.ROOT) + "/" + (trigger != null ? trigger.kind() : status.code());
   }
 
-  private boolean run(String project, String id, Role role, Mode mode, String question, boolean fullScan, int no, Trigger trigger) {
+  private boolean run(String project, String id, Role role, Mode mode, String question, boolean fullScan, int no, Trigger trigger,
+      boolean reader) {
     TaskStatus statusAtStart = tasks.detail(project, id).task().status();
     if (role == Role.DEV) {
       step(project, id, no, new Step("note", "Đang chuẩn bị repo (nếu quality gate đang chạy thì chờ gate xong)"));
     }
     // the automatic simplify step works on exactly the code the gate passed; the PMO's own request comes later, on a newer base
-    List<String> notes = mode == Mode.SIMPLIFY && question.isBlank() ? List.of() : prepare(project, id, role, fullScan);
+    List<String> notes = reader ? List.of("Một phiên khác đang làm việc trên ticket này: phiên này chỉ đọc và trả lời, không ghi tài "
+        + "liệu, không sửa code, không đổi trạng thái")
+        : mode == Mode.SIMPLIFY && question.isBlank() ? List.of() : prepare(project, id, role, fullScan);
     if (mode == Mode.SIMPLIFY && !dev.gatePassed(project, id)) {
       dev.gate(project, id, Actor.DEVMAP);
       if (!dev.gatePassed(project, id)) {
@@ -901,6 +1289,7 @@ public class AgentService {
     Path dir = sessions.resolve(project).resolve(id);
     AgentSession s = new AgentSession(UUID.randomUUID().toString(), project, id, role, mode, no, dir.resolve(String.valueOf(no)),
         dir.resolve(no + ".log"), trigger == null ? null : trigger.eventId());
+    s.reader = reader;
     s.stop = stopRequests.get(key(project, id, role));
     s.sent.putAll(ctx.sent());
     staticChanges(project, role, ctx);
@@ -926,6 +1315,7 @@ public class AgentService {
       result = new AgentProvider.Result(false, "Không tạo được thư mục phiên: " + e.getMessage(), Usage.ZERO);
     } finally {
       live.remove(s.token);
+      over.put(s.token, s);
       tools.forget(s);
       if (!chats.deleteTree(s.workDir)) {
         step(project, id, no, new Step("note", "Chưa xoá được thư mục tạm " + s.workDir + " (file đang bị khoá); sẽ dọn khi ticket xong"));
@@ -938,7 +1328,7 @@ public class AgentService {
       if (result.ok()) {
         suggestions(project, id, answer);
       }
-    } else if (!s.written.contains("summary.md")) {
+    } else if (!reader && !s.written.contains("summary.md")) {
       fallbackSummary(project, id, no, question, answer);
     }
     finish(project, id, no, answer, result.usage(), result.ok() ? "done" : "error", role == Role.DEV ? heads(project, id) : null);
@@ -1140,9 +1530,10 @@ public class AgentService {
       }
       // also after an SA session that is not the verification: Dev may have handed over while that session ran, and was skipped
       if ((role == Role.DEV || mode != Mode.VERIFY) && tasks.detail(project, id).task().status() == TaskStatus.VERIFY
-          && !busy(project, id, "SA")) {
+          && !busy(project, id)) {
         submit(project, id, Role.SA, Mode.VERIFY, "", false, null, false);
       }
+      afterAnswers(project, id); // the PMO answered while the session was still running
     } catch (RuntimeException e) {
       // the PMO can start verification by asking SA
     }
@@ -1165,6 +1556,7 @@ public class AgentService {
     if (wasAuto || !queueRuns.containsKey(project)) {
       tasks.note(project, firstQueued(project), Actor.PMO, "Dev triển khai hàng đợi: làm lần lượt theo thứ tự PMO xếp");
       queueRuns.putIfAbsent(project, "");
+      save(project);
       nextInQueue(project);
     }
     return activity(project);
@@ -1194,14 +1586,20 @@ public class AgentService {
         skipped.add(current);
       }
       List<Task> q = tasks.queue(project).stream()
-          .filter(x -> !skipped.contains(x.id())
+          .filter(x -> !skipped.contains(x.id()) && !held(x)
               && !(autoQueue.contains(project) && tasks.options(project, x.id()).manualStart())).toList();
       if (q.isEmpty()) {
         stopQueue(project);
         return;
       }
       String next = q.get(0).id();
+      if (busy(project, next)) { // SA still answers there: its end calls this again (INV-3)
+        queueRuns.put(project, "");
+        save(project);
+        return;
+      }
       queueRuns.put(project, next);
+      save(project);
       try {
         submit(project, next, Role.DEV, Mode.ASK, IMPLEMENT + " (hàng đợi, ticket kế tiếp)", false, null, true);
       } catch (RuntimeException e) {
@@ -1217,6 +1615,7 @@ public class AgentService {
     queueRuns.remove(project);
     queueSkipped.remove(project);
     autoQueue.remove(project);
+    save(project);
   }
 
   /**
@@ -1224,6 +1623,9 @@ public class AgentService {
    * PMO chose to start it by hand. Removes the "PMO presses Triển khai" wait between approval and implementation.
    */
   private void autoStart(String project, Task t, TaskStatus before) {
+    if (held(t)) {
+      return; // starts by itself once nothing holds it (onTaskChanged)
+    }
     // before == null: first sight since start, not a move seen here; a restart does not start every Ready ticket at once
     if (t.status() != TaskStatus.READY || before == null || before == TaskStatus.READY || !t.flags().blocking().isEmpty()
         || tasks.options(project, t.id()).manualStart()) {
@@ -1231,9 +1633,18 @@ public class AgentService {
     }
     if (queueRuns.putIfAbsent(project, "") == null) {
       autoQueue.add(project);
+      save(project);
       nextInQueue(project);
     }
   }
+
+  /** Ready, but another ticket goes first or a block waits for the PMO. */
+  private static boolean held(Task t) {
+    return !t.flags().dependsOn().isEmpty() || !t.flags().blocking().isEmpty();
+  }
+
+  /** Ready tickets last seen held back; when nothing holds them any more they start like ones that just became ready. */
+  private final Set<String> heldBack = ConcurrentHashMap.newKeySet();
 
   private boolean inDevelopment(String project, String id) {
     TaskStatus st = tasks.detail(project, id).task().status();
@@ -1252,10 +1663,7 @@ public class AgentService {
       if (busy(project, t.id())) {
         running.add(t.id());
         what.put(t.id(), working.getOrDefault(key, "SA"));
-        now.put(t.id(), String.join(" · ", java.util.stream.Stream.of(Role.SA, Role.DEV)
-            .map(r -> live.values().stream().filter(s -> s.activity != null && s.project.equals(project) && s.taskId.equals(t.id())
-                && s.role == r).map(s -> s.activity).findFirst().orElse(doing.get(key(project, t.id(), r))))
-            .filter(x -> x != null).toList()));
+        now.put(t.id(), activityLine(project, t.id()));
         continue;
       }
       if (t.status().isClosed()) {
@@ -1263,7 +1671,7 @@ public class AgentService {
       }
       chats.readUsage(stored.folder()).stream().filter(m -> !m.from().equals("PMO")).reduce((a, b) -> b)
           .filter(m -> m.state().equals("error")).ifPresent(m -> failed.add(t.id()));
-      int n = tasks.questions(project, t.id()).size();
+      int n = t.status() == TaskStatus.PAUSED ? 0 : tasks.questions(project, t.id()).size(); // BR-11: a paused ticket does not remind
       if (n > 0) {
         questions.put(t.id(), n);
       }
@@ -1316,6 +1724,11 @@ public class AgentService {
   AgentSession session(String token) {
     AgentSession s = token == null ? null : live.get(token);
     if (s == null) {
+      AgentSession late = token == null ? null : over.get(token);
+      if (late != null) { // BR-04 / SYNC-26
+        events.publishEvent(new AuditLog.Event(Path.of(projects.get(late.project).dataDir()), late.role.name(), late.taskId, null, null,
+            "BR-04", "Từ chối lời gọi đến muộn của phiên #" + late.messageId + " (phiên đã kết thúc)"));
+      }
       throw new NoSuchElementException("Phiên agent không tồn tại hoặc đã kết thúc");
     }
     return s;
@@ -1338,10 +1751,7 @@ public class AgentService {
     // a session cut by a DevMap restart left its message "running" in chat.json: no session behind it, show it as ended
     // ponytail: read-time only, chat.json keeps "running"; a session running on another synced machine also reads as ended here
     List<ChatMessage> messages = chats.read(tasks.folder(project, id)).stream()
-        .map(m -> "running".equals(m.state()) && !roles.contains(m.from())
-            ? m.with(m.text().isBlank() ? "Phiên agent bị ngắt (DevMap đã khởi động lại)" : m.text(), m.steps(), m.usage(), "error",
-                m.heads())
-            : m).toList();
+        .map(m -> "running".equals(m.state()) && !roles.contains(m.from()) ? cut(m) : m).toList();
     return new ChatView(messages, sum(messages), sum(projectMessages(project)), !roles.isEmpty(), roles);
   }
 
@@ -1395,13 +1805,16 @@ public class AgentService {
     try {
       Task t = tasks.detail(e.project(), e.taskId()).task();
       TaskStatus before = lastStatus.put(e.project() + "/" + e.taskId(), t.status());
-      if (t.status().isClosed()) { // BR-11, whatever way it was closed
-        for (Role r : Role.values()) {
-          String key = key(e.project(), e.taskId(), r);
-          retries.remove(key);
-          retryWaits.remove(key);
-          quotaWaits.remove(key);
-        }
+      if (t.status().isClosed() || t.status() == TaskStatus.PAUSED) { // BR-11, whatever way it got there
+        dropSchedules(e.project(), e.taskId());
+      }
+      String key = e.project() + "/" + e.taskId();
+      boolean waits = t.status() == TaskStatus.READY && held(t);
+      if (waits) {
+        heldBack.add(key);
+      } else if (heldBack.remove(key) && t.status() == TaskStatus.READY) { // SYNC-33: the cause is gone, the ticket goes on
+        before = TaskStatus.ANALYSIS;
+        queueSkipped.computeIfAbsent(e.project(), k -> ConcurrentHashMap.newKeySet()).remove(e.taskId());
       }
       if (queueRuns.containsKey(e.project())) {
         nextInQueue(e.project());

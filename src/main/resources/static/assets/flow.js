@@ -1,33 +1,16 @@
 // CR-04 §10: what the PMO sees of a ticket — group in the task list, color, plain-language label, progress steps.
-import { WAITS_FOR_PMO, isClosed } from "./lib.js";
+// Everything about "what is going on" is read from the ticket's summary (TicketView, server side): nothing is derived from flags here.
+import { isClosed } from "./lib.js";
+import { needsPmo } from "./store.js";
 
-/** FR-100 blocking flags (same list as Task.Flags.blocking() on the server). */
-export function blocking(task) {
-  if (isClosed(task)) {
-    return [];
-  }
-  const f = task.flags ?? {};
-  return [f.needsPmo ? "needs_pmo" : null, f.agentError ? "agent_error" : null, f.envUnavailable ? "env_unavailable" : null,
-    f.fileOverlap?.length ? "file_overlap" : null, f.baseConflict ? "base_conflict" : null, f.syncConflict ? "sync_conflict" : null]
-    .filter(Boolean);
-}
+const asks = (view) => view.pmoItems.filter((i) => i.kind === "question").length;
 
-/**
- * "Cần bạn": a gate waits for the PMO, a blocking flag is up (agent_error once the retries are spent) or the agent asked the PMO
- * something. A session that failed and is being retried is not on the PMO yet (10.8).
- */
-export function needsYou(task, activity = {}) {
-  return !isClosed(task) && (WAITS_FOR_PMO.includes(task.status) || blocking(task).length > 0 || Boolean(activity.questions?.[task.id]));
-}
+/** Something other than an AI step or a decision stops the ticket: shown red. */
+const BLOCKS = ["env", "agent_error", "base_conflict", "sync_conflict", "overlap", "needs_pmo", "dependency", "stalled"];
 
-/**
- * Since when the ticket waits for the PMO: the oldest blocking flag, else the last update.
- * ponytail: `updated` also moves on other writes while waiting; the exact time of the move is in GET /tasks/{id} (since).
- */
-export function waitingSince(task) {
-  const f = task.flags ?? {};
-  const times = [f.agentError, f.envUnavailable, f.baseConflict, f.syncConflict].filter(Boolean).map((b) => b.since);
-  return [...times, task.updated].filter(Boolean).sort()[0] ?? "";
+/** Since when the oldest thing waits for the PMO. */
+export function waitingSince(view) {
+  return view.pmoItems.filter((i) => i.kind !== "start").map((i) => i.since).filter(Boolean).sort()[0] ?? view.updatedAt ?? "";
 }
 
 /** "yyyy-MM-dd HH:mm" (local time on the server machine) → hours waited. */
@@ -38,41 +21,63 @@ export function hoursSince(stamp, now = new Date()) {
 
 /** D-112: closed and not reopened for 10 days (same rule as Task.dormant() on the server): the list shows its title only. */
 export function dormant(task, now = new Date()) {
-  return ["done", "cancelled"].includes(task.status) && blocking(task).length === 0 && hoursSince(task.updated ?? "", now) >= 240;
+  return isClosed(task) && hoursSince(task.updated ?? "", now) >= 240;
 }
 
 export const GROUPS = ["needs", "working", "paused", "done", "cancelled"];
 
 /** FR-117 group of the task list. */
-export function groupOf(task, activity) {
-  if (task.status === "done" || task.status === "cancelled" || task.status === "paused") {
-    return task.status;
-  }
-  return needsYou(task, activity) ? "needs" : "working";
-}
+export const groupOf = (view) => (["done", "cancelled", "paused"].includes(view.status) ? view.status : needsPmo(view) ? "needs" : "working");
 
 /** FR-117 order: "Cần bạn" longest wait first (FR-119), other groups newest first as the server sends them. */
-export function grouped(tasks, activity) {
+export function grouped(views) {
   const out = Object.fromEntries(GROUPS.map((g) => [g, []]));
-  tasks.forEach((x) => out[groupOf(x, activity)].push(x));
+  views.forEach((v) => out[groupOf(v)].push(v));
   out.needs.sort((a, b) => waitingSince(a).localeCompare(waitingSince(b)));
   return out;
 }
 
 /** 10.1 (6) fixed colors: wait = yellow (decide), block = red (fix), ai = grey (AI working), ok = green (done). */
-export function tone(task, activity) {
-  if (blocking(task).length) {
-    return "block";
+export function tone(view) {
+  const first = view.pmoItems[0];
+  if (["done", "paused", "cancelled"].includes(view.status)) {
+    return view.status === "done" ? "ok" : "idle";
   }
-  if (WAITS_FOR_PMO.includes(task.status) || activity?.questions?.[task.id]) {
-    return "wait";
-  }
-  return { done: "ok", paused: "idle", cancelled: "idle" }[task.status] ?? "ai";
+  return !first || first.kind === "start" || first.kind === "jira" ? "ai" : BLOCKS.includes(first.kind) ? "block" : "wait";
 }
 
-/** i18n key of the plain-language label (10.1 (4)): never the internal code. */
-export function displayKey(task, activity) {
-  return tone(task, activity) === "block" ? "disp.blocked" : activity?.questions?.[task.id] ? "disp.questions" : `disp.${task.status}`;
+/**
+ * BR-17 / BR-18: the one line that says what goes on or what the ticket waits for: { key, params }. why = the server's plain words
+ * for what cannot be known here (which ticket holds the repo, the reason of a block).
+ */
+export function headline(view) {
+  if (["done", "paused", "cancelled"].includes(view.status)) {
+    return { key: `head.${view.status}`, params: {} };
+  }
+  const n = asks(view);
+  if (n) {
+    return { key: "head.questions", params: { n } };
+  }
+  if (view.waitingOn === "quota") {
+    return { key: "head.quota", params: { at: view.waitingUntil } };
+  }
+  if (view.waitingOn === "queue") {
+    return { key: "head.queue", params: { why: view.waitingReason } };
+  }
+  if (view.waitingOn === "ai") {
+    return view.activity ? { key: `head.work.${view.activity.role}`, params: {} }
+      : view.waitingUntil ? { key: "head.retry", params: { at: view.waitingUntil } } : { key: "head.next", params: {} };
+  }
+  const first = view.pmoItems[0];
+  return first ? { key: `head.${first.kind}`, params: { why: first.detail ?? "", what: first.title } } : { key: `head.${view.status}`, params: {} };
+}
+
+/** What the tab title and icon say about a ticket: its line and a color, null when there is nothing to say. */
+export function workState(view) {
+  if (view.activity) {
+    return { ...headline(view), cls: view.activity.role.toLowerCase() };
+  }
+  return needsPmo(view) ? { ...headline(view), cls: tone(view) === "block" ? "error" : "pmo" } : null;
 }
 
 export const STEPS = ["analysis", "approval", "implement", "verify", "confirm", "done"];

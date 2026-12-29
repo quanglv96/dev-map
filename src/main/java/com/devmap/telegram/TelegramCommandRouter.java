@@ -6,7 +6,6 @@ import com.devmap.config.Project;
 import com.devmap.config.ProjectService;
 import com.devmap.jira.JiraPushService;
 import com.devmap.orchestration.Orchestrator;
-import com.devmap.proposal.ProposalService;
 import com.devmap.room.RoomService;
 import com.devmap.sync.SyncService;
 import com.devmap.telegram.AwayModeService.AwayChanged;
@@ -19,6 +18,9 @@ import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
 import com.devmap.ticket.TaskStatus;
+import com.devmap.view.TicketGuard;
+import com.devmap.view.TicketView;
+import com.devmap.view.TicketViews;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
 import java.time.Clock;
@@ -67,7 +69,6 @@ public class TelegramCommandRouter {
 
   static final long FORM_MINUTES = 30;
   static final long DISCOVER_SECONDS = 120;
-  static final String ANSWERS_INTRO = "PMO trả lời các câu hỏi chờ PMO (cập nhật summary.md, xoá câu đã được trả lời):";
   static final String OFF_LINE = "Chế độ ra ngoài đang tắt. Gửi /&lt;PIN&gt; (vd /123456) để bật.";
   static final Map<String, String> COMMANDS = command();
   private static final Logger LOG = LoggerFactory.getLogger(TelegramCommandRouter.class);
@@ -82,16 +83,15 @@ public class TelegramCommandRouter {
   private final AgentService agents;
   private final Orchestrator orchestrator;
   private final RoomService room;
-  private final ProposalService proposals;
   private final JiraPushService jira;
   private final ProjectService projects;
   private final SyncService sync;
+  private final TicketViews views;
+  private final TicketGuard guard;
   private Clock clock = Clock.systemDefaultZone();
 
   private Form form;
   private Form waitingForm;
-  /** ticket key → question → answer picked on Telegram, not yet sent (see {@link #answered}). */
-  private final Map<String, Map<String, String>> answers = new LinkedHashMap<>();
   private Instant discoverUntil;
   private Discovered discovered;
   private volatile boolean running;
@@ -99,7 +99,10 @@ public class TelegramCommandRouter {
 
   public TelegramCommandRouter(AwayModeService away, TelegramNotifier notifier, TelegramRepository repo, TelegramClient client,
       PendingItems pending, StallWatchdog stalls, TaskService tasks, AgentService agents, Orchestrator orchestrator, RoomService room,
-      ProposalService proposals, JiraPushService jira, ProjectService projects, SyncService sync) {
+      JiraPushService jira, ProjectService projects, SyncService sync, TicketViews views,
+      TicketGuard guard) {
+    this.views = views;
+    this.guard = guard;
     this.away = away;
     this.notifier = notifier;
     this.repo = repo;
@@ -110,7 +113,6 @@ public class TelegramCommandRouter {
     this.agents = agents;
     this.orchestrator = orchestrator;
     this.room = room;
-    this.proposals = proposals;
     this.jira = jira;
     this.projects = projects;
     this.sync = sync;
@@ -458,8 +460,7 @@ public class TelegramCommandRouter {
 
   private void showTickets(String project, Integer edit) {
     List<Task> open = tasks.list(project).stream().filter(t -> !t.status().isClosed())
-        .sorted(Comparator.comparing((Task t) -> !t.needsYou() && tasks.questions(project, t.id()).isEmpty()))
-        .toList();
+        .sorted(Comparator.comparing((Task t) -> !needs(project, t))).toList();
     List<Option> list = open.stream().map(t -> new Option((needs(project, t) ? "❗ " : "") + t.id() + " · "
         + PendingItems.clip(pending.clean(t.title(), projects.get(project).config().secrets()), 30), "tick", t.id())).toList();
     String html = "Chọn ticket của [" + TelegramClient.html(project) + "] (❗ = cần bạn)";
@@ -472,7 +473,7 @@ public class TelegramCommandRouter {
   }
 
   private boolean needs(String project, Task t) {
-    return t.needsYou() || !tasks.questions(project, t.id()).isEmpty();
+    return views.get(project, t.id()).needsPmo();
   }
 
   private void showActions(String project, String id, Integer edit) {
@@ -485,8 +486,10 @@ public class TelegramCommandRouter {
       acts.add(new Option("▶️ Tiếp tục", "resume", null));
     }
     acts.add(new Option("📄 Xem tóm tắt", "summary", null));
+    TicketView v = views.get(project, id);
     String html = TelegramNotifier.header(PendingItems.WHITE, project, id, title(project, id)) + "\n" + TelegramNotifier.statusName(
-        t.status());
+        t.status()) + (v.waitingReason() == null ? "" : "\n" + TelegramClient.html(pending.clean(v.waitingReason(),
+            projects.get(project).config().secrets())));
     replaceOrSend(edit, html, notifier.keyboard(project, id, null, acts, List.of(), 0), project + "/" + id);
   }
 
@@ -518,8 +521,9 @@ public class TelegramCommandRouter {
     }
     if (r.itemKey() != null && !List.of("page", "noop", "summary", "open").contains(r.action())
         && pending.find(r.project(), r.ticket(), r.itemKey()).isEmpty()) {
-      answer(cbId, "Đã được xử lý");
-      notifier.finish(msg, fallback, "<i>Đã được xử lý.</i>");
+      String why = handled(r.project(), r.ticket());
+      answer(cbId, why);
+      notifier.finish(msg, fallback, "<i>" + why + ".</i>");
       return;
     }
     answer(cbId, null);
@@ -527,6 +531,15 @@ public class TelegramCommandRouter {
       dispatch(r, msg, fallback);
     } catch (RuntimeException e) {
       refused(e);
+    }
+  }
+
+  /** SYNC-52: an old button says why it does nothing any more. */
+  private String handled(String project, String id) {
+    try {
+      return tasks.detail(project, id).task().status().isClosed() ? "Ticket đã đóng" : "Đã được xử lý";
+    } catch (java.util.NoSuchElementException e) {
+      return "Ticket không còn";
     }
   }
 
@@ -553,35 +566,37 @@ public class TelegramCommandRouter {
         newTask(r.arg(), r.text());
       }
       case "tick" -> showActions(p, r.arg(), msg);
-      case "approve" -> done(msg, fallback, chosen, p, () -> {
+      case "approve" -> done(r, msg, fallback, chosen, () -> {
         TaskService.Action gate = tasks.detail(p, id).actions().stream().filter(a -> a.pmoGate() && !a.to().equals("done")).findFirst()
             .orElseThrow(() -> new IllegalStateException("Ticket không còn chờ chốt"));
         return orchestrator.transition(p, id, gate.to());
       });
-      case "later" -> done(msg, fallback, "🕓 <b>Đã ghi nhắc:</b> duyệt khi bạn quay lại máy (thẻ duyệt hiện đầu tiên).", p, () -> {
+      case "later" -> done(r, msg, fallback, "🕓 <b>Đã ghi nhắc:</b> duyệt khi bạn quay lại máy (thẻ duyệt hiện đầu tiên).", () -> {
         away.remindLater(p, id);
         tasks.note(p, id, Actor.PMO, "PMO hẹn duyệt kết quả khi quay lại máy");
         return null;
       });
       case "answer" -> answered(msg, fallback, chosen, p, id, item(r).subject(), r.arg());
-      case "retry" -> done(msg, fallback, chosen, p, () -> agents.clearFlag(p, id, r.arg()));
-      case "pause" -> done(msg, fallback, chosen, p, () -> agents.pause(p, id));
-      case "resume" -> done(msg, fallback, chosen, p, () -> agents.resume(p, id));
-      case "proposal" -> done(msg, fallback, chosen, p, () -> room.decide(p, id, item(r).subject(), r.arg(), null));
-      case "priority" -> done(msg, fallback, chosen, p, () -> {
+      case "retry" -> done(r, msg, fallback, chosen, () -> agents.clearFlag(p, id, r.arg()));
+      case "proceed" -> done(r, msg, fallback, chosen, () -> agents.answerQuestions(p, id, Map.of(), true));
+      case "implement" -> done(r, msg, fallback, chosen, () -> agents.implement(p, id));
+      case "pause" -> done(r, msg, fallback, chosen, () -> agents.pause(p, id));
+      case "resume" -> done(r, msg, fallback, chosen, () -> agents.resume(p, id));
+      case "proposal" -> done(r, msg, fallback, chosen, () -> room.decide(p, id, item(r).subject(), r.arg(), null));
+      case "priority" -> done(r, msg, fallback, chosen, () -> {
         room.priority(p, id, r.arg());
         return null;
       });
-      case "jira_push" -> done(msg, fallback, chosen, p, () -> jira.push(p, id, null, Actor.PMO));
-      case "jira_skip" -> done(msg, fallback, chosen, p, () -> {
+      case "jira_push" -> done(r, msg, fallback, chosen, () -> jira.push(p, id, null, Actor.PMO));
+      case "jira_skip" -> done(r, msg, fallback, chosen, () -> {
         jira.skip(p, id, Actor.PMO);
         return null;
       });
-      case "continue" -> done(msg, fallback, chosen, p, () -> agents.continueWork(p, id));
-      case "sa_review" -> done(msg, fallback, chosen, p, () -> agents.ask(p, id, "sa", "Task đứng: không có phiên nào chạy và không có "
+      case "continue" -> done(r, msg, fallback, chosen, () -> agents.continueWork(p, id));
+      case "sa_review" -> done(r, msg, fallback, chosen, () -> agents.ask(p, id, "sa", "Task đứng: không có phiên nào chạy và không có "
           + "hoạt động. Xem lại tình trạng ticket (tài liệu, code đã có), ghi vào summary.md bước tiếp theo, rồi làm tiếp hoặc hỏi PMO.",
           false));
-      case "snooze" -> done(msg, fallback, "🔕 <b>Bỏ qua 1 giờ</b>", p, () -> {
+      case "snooze" -> done(r, msg, fallback, "🔕 <b>Bỏ qua 1 giờ</b>", () -> {
         stalls.snooze(p, id, LocalDateTime.now(clock).plusHours(1));
         return null;
       });
@@ -606,7 +621,7 @@ public class TelegramCommandRouter {
         }
       }
       case "verbose_where" -> open(new Form(FormKind.VERBOSE, p, id, r.itemKey(), r.arg(), null, false, expiry(), msg, null));
-      case "verbose_send" -> done(msg, fallback, "🧹 <b>Code rườm rà:</b> " + TaskService.VERBOSE.get(r.arg()), p,
+      case "verbose_send" -> done(r, msg, fallback, "🧹 <b>Code rườm rà:</b> " + TaskService.VERBOSE.get(r.arg()),
           () -> agents.verbose(p, id, List.of(r.arg()), null, null));
       case "answer_other" -> open(new Form(FormKind.ANSWER, p, id, r.itemKey(), item(r).subject(), null, false, expiry(), msg, null));
       case "skip" -> open(new Form(FormKind.SKIP, p, id, r.itemKey(), item(r).subject(), null, false, expiry(), msg, null));
@@ -639,11 +654,16 @@ public class TelegramCommandRouter {
   }
 
   /** Runs the action as the PMO from Telegram, then shows the choice on the message and drops its buttons. */
-  private void done(int msg, String fallback, String suffix, String project, Supplier<Object> work) {
-    if (!guard(project)) {
+  private void done(Ref r, int msg, String fallback, String suffix, Supplier<Object> work) {
+    if (!guard(r.project())) {
       return;
     }
-    act(work);
+    act(() -> guard.run(r.project(), r.ticket(), null, () -> {
+      if (r.itemKey() != null && pending.find(r.project(), r.ticket(), r.itemKey()).isEmpty()) { // decided while this one waited
+        throw new IllegalStateException(handled(r.project(), r.ticket()));
+      }
+      return work.get();
+    }));
     notifier.finish(msg, fallback, suffix);
   }
 
@@ -665,76 +685,21 @@ public class TelegramCommandRouter {
     away.say("Không thực hiện được: " + TelegramClient.html(pending.clean(why, null)));
   }
 
-  /**
-   * One answer picked on Telegram. Kept here until every open question of the ticket has one, then all go to the agent in one session,
-   * like the Questions tab's single send: answering 3 questions must not start 3 sessions. origin: the question's message.
-   */
+  /** BR-10: an answer counts at once, as on the machine; the agent goes on when no question is left. origin: the question's message. */
   private void answered(Integer origin, String fallback, String chosen, String project, String id, String question, String answer) {
     if (!guard(project)) {
       return;
     }
-    List<String> open = tasks.questions(project, id);
-    String key = project + "/" + id;
-    Map<String, String> all;
-    long left;
-    synchronized (this) {
-      Map<String, String> got = answers.computeIfAbsent(key, k -> new LinkedHashMap<>());
-      got.keySet().retainAll(open); // questions the agent rewrote meanwhile are gone
-      got.put(question, answer);
-      left = open.stream().filter(q -> !got.containsKey(q)).count();
-      all = left == 0 ? answers.remove(key) : null;
-    }
-    if (all == null) {
-      finishQuietly(origin, fallback, chosen + "\n<i>Còn " + left + " câu chưa trả lời: trả lời đủ thì DevMap mới gửi cho agent.</i>");
-      return;
-    }
-    try {
-      act(() -> answerQuestions(project, id, all));
-    } catch (RuntimeException e) {
-      synchronized (this) {
-        answers.putIfAbsent(key, all); // not sent: the PMO can retry by answering again
-      }
-      throw e;
-    }
-    finishQuietly(origin, fallback, chosen + "\n<i>Đã gửi " + all.size() + " câu trả lời cho agent.</i>");
+    AgentService.Answered a = act(() -> guard.run(project, id, null,
+        () -> agents.answerQuestions(project, id, Map.of(question, answer), false)));
+    finishQuietly(origin, fallback, chosen + (a.left() == 0 ? "\n<i>Đã trả lời đủ, agent làm tiếp.</i>"
+        : "\n<i>Còn " + a.left() + " câu chờ bạn; đủ thì agent làm tiếp.</i>"));
   }
 
   private void finishQuietly(Integer msg, String fallback, String suffix) {
     if (msg != null) {
       notifier.finish(msg, fallback, suffix);
     }
-  }
-
-  /** Same text and calls as the ticket page's Questions tab (AgentController.ask). */
-  private Object answerQuestions(String project, String id, Map<String, String> got) {
-    StringBuilder text = new StringBuilder(ANSWERS_INTRO).append('\n');
-    int n = 1;
-    for (Map.Entry<String, String> e : got.entrySet()) {
-      text.append('\n').append(n++).append(". ").append(e.getKey()).append("\n   → ").append(e.getValue());
-    }
-    proposals.pmoAnswered(project, id, text.toString(), List.copyOf(got.keySet()));
-    return agents.ask(project, id, "", text.toString(), false);
-  }
-
-  /** Away mode ended with some questions answered on Telegram: they go to the agent now rather than being lost. */
-  @EventListener
-  public void onAwayChanged(AwayChanged e) {
-    if (e.mode() != Mode.OFF || e.session() == null) {
-      return;
-    }
-    Map<String, Map<String, String>> left;
-    synchronized (this) {
-      left = new LinkedHashMap<>(answers);
-      answers.clear();
-    }
-    left.forEach((key, got) -> {
-      String[] pt = key.split("/", 2);
-      try {
-        act(() -> answerQuestions(pt[0], pt[1], got));
-      } catch (RuntimeException ex) {
-        LOG.warn("Telegram: không gửi được câu trả lời của {}: {}", key, ex.toString());
-      }
-    });
   }
 
   private void summary(String project, String id) {
@@ -771,7 +736,7 @@ public class TelegramCommandRouter {
           case REJECT -> "Nhập góp ý (bắt buộc, ít nhất 5 ký tự). Trả lời tin này.";
           case VERBOSE -> f.subject().equals("other") ? "Code rườm rà ở điểm nào? Nhập lý do (bắt buộc)."
               : "Nhập vị trí (class, hàm hoặc file).";
-          case ANSWER -> "Nhập câu trả lời cho: " + TelegramClient.html(PendingItems.clip(f.subject(), 300));
+          case ANSWER -> "Nhập câu trả lời cho: " + TelegramClient.html(PendingItems.clip(question(f), 300));
           case SKIP -> "Bỏ qua bước " + TelegramClient.html(f.subject()) + ". Nhập lý do (bắt buộc, ghi vào verify.md).";
           case ASK_SA -> "Nhập câu hỏi cho SA.";
           case ASK_DEV -> "Nhập câu hỏi cho Dev.";
@@ -800,7 +765,7 @@ public class TelegramCommandRouter {
       }
       if (stillPending(f) && guard(f.project())) {
         try {
-          act(() -> orchestrator.confirmPush(f.project(), f.ticket()));
+          act(() -> guard.run(f.project(), f.ticket(), null, () -> orchestrator.confirmPush(f.project(), f.ticket())));
           away.forget(f.project(), f.ticket());
           if (f.origin() != null) {
             notifier.finish(f.origin(), "", "✅ <b>Đã đồng ý push</b>");
@@ -850,16 +815,17 @@ public class TelegramCommandRouter {
     }
     try {
       switch (f.kind()) {
-        case REJECT -> act(() -> agents.reject(f.project(), f.ticket(), f.text()));
-        case VERBOSE -> act(() -> agents.verbose(f.project(), f.ticket(), List.of(f.subject()),
-            f.subject().equals("other") ? null : f.text(), f.subject().equals("other") ? f.text() : null));
+        case REJECT -> act(() -> guard.run(f.project(), f.ticket(), null, () -> agents.reject(f.project(), f.ticket(), f.text())));
+        case VERBOSE -> act(() -> guard.run(f.project(), f.ticket(), null, () -> agents.verbose(f.project(), f.ticket(),
+            List.of(f.subject()), f.subject().equals("other") ? null : f.text(), f.subject().equals("other") ? f.text() : null)));
         case ANSWER -> {
           notifier.finish(msg, "", "✅ <b>Đã ghi</b>");
           answered(f.origin(), "", "✅ <b>Trả lời:</b> " + TelegramClient.html(PendingItems.clip(pending.clean(f.text(), null), 200)),
               f.project(), f.ticket(), f.subject(), f.text());
           return;
         }
-        case SKIP -> act(() -> agents.skipStep(f.project(), f.ticket(), f.subject() + ": " + f.text()));
+        case SKIP -> act(() -> guard.run(f.project(), f.ticket(), null, () -> agents.skipStep(f.project(), f.ticket(), f.subject()
+            + ": " + f.text())));
         case ASK_SA, ASK_DEV, REPLY -> {
           notifier.finish(msg, "", "✅ <b>Đã gửi</b>");
           roomSend(f.project(), f.ticket(), f.text(), f.kind() == FormKind.ASK_SA ? "sa" : f.kind() == FormKind.ASK_DEV ? "dev" : null,
@@ -880,6 +846,10 @@ public class TelegramCommandRouter {
     } catch (RuntimeException e) {
       refused(e);
     }
+  }
+
+  private String question(Form f) {
+    return pending.find(f.project(), f.ticket(), f.itemKey()).map(i -> String.join(" ", i.lines())).orElse(f.subject());
   }
 
   private boolean stillPending(Form f) {

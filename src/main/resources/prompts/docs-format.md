@@ -9,7 +9,7 @@ Mỗi file chỉ gồm các mục `## Tên {#mã}` dưới đây, đúng thứ t
 | analysis.md | `## Tóm tắt {#tom-tat}` · `## Phạm vi {#pham-vi}` (trong / ngoài) · `## Business rule {#br}` · `## Tiêu chí nghiệm thu {#ac}` · `## Ca kiểm thử {#case-bien}` · `## Câu hỏi đã chốt {#q}` |
 | plan.md | `## Tóm tắt {#tom-tat}` · `## Ảnh hưởng {#anh-huong}` (bảng service ảnh hưởng, API, chữ ký, bảng DB) · `## Giải pháp {#giai-phap}` · `## Quyết định {#d}` · `## Việc theo repo {#t}` · `## Rủi ro {#r}` · khi chốt lại: `## Ảnh hưởng tới code đang làm {#code-dang-lam}` |
 | verify.md | `## Tóm tắt {#tom-tat}` · `## AC → test → kết quả {#ac-test}` · `## Thay đổi ngoài AC {#ngoai-ac}` · `## Chỗ gọi đã kiểm {#cho-goi}` · `## Tối thiểu {#toi-thieu}` |
-| summary.md | `## Trạng thái {#trang-thai}` · `## Đã chốt {#da-chot}` · `## Đang làm {#dang-lam}` · `## Còn mở {#con-mo}` (câu hỏi cho PMO đặt ở `### Câu hỏi chờ PMO` trong mục này; không hỏi về việc bỏ qua gate, DevMap có nút riêng) |
+| summary.md | `## Trạng thái {#trang-thai}` · `## Đã chốt {#da-chot}` · `## Đang làm {#dang-lam}` · `## Còn mở {#con-mo}` (việc còn dở, rủi ro; câu hỏi cho PMO gửi bằng `ask_pmo`, không viết ở đây) |
 
 Đối tượng có mã, mỗi đối tượng là một dòng bảng bắt đầu bằng mã:
 - `AC-n`, `BR-n`, `Q-n`: chỉ định nghĩa trong analysis.md.

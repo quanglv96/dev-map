@@ -1,8 +1,9 @@
 // Project workspace (localhost:7070/<project>): task list | task content | details and PMO decisions.
 // Routes: #  overview · #config · #rules · #graph · #log · #new · #task=<id>
 import { applyI18n, mountLangSwitch, t } from "./i18n.js";
-import { WAITS_FOR_PMO, api, el, fill, notify, setFavicon, showError, workState } from "./lib.js";
-import { GROUPS, blocking, displayKey, dormant, grouped, hoursSince, needsYou, tone, waitingSince } from "./flow.js";
+import { api, el, fill, guardActions, notify, setFavicon, showError } from "./lib.js";
+import { GROUPS, dormant, grouped, headline, hoursSince, tone, waitingSince, workState } from "./flow.js";
+import { createStore, needsPmo } from "./store.js";
 import { renderConfig } from "./views/config.js";
 import { onAgentEvent, tokens } from "./views/chat.js";
 import { renderGraph } from "./views/graph.js";
@@ -32,6 +33,15 @@ let project;
 let tasks = [];
 let refreshGraph = null;
 let activity = { running: [], working: {}, failed: [], questions: {}, queueRunning: false };
+const store = createStore({
+  fetchOne: (id) => api(`${api$}/tasks/${encodeURIComponent(id)}/view`),
+  fetchAll: () => api(`${api$}/views`),
+  changed: (id) => viewChanged(id)
+});
+guardActions(store);
+state.store = store;
+const taskOf = (id) => tasks.find((x) => x.id === id);
+const line = (h) => t(h.key, h.params);
 let trayNotifies = false;
 
 // FR-63: a tray link says /<project>?ticket=<id>; inside the page a ticket is the #task= route
@@ -92,11 +102,11 @@ const WORK_ORDER = ["dev", "verify", "sa", "pmo", "error"];
  * like the work pills: SA blue, Dev purple, SA verifying teal, PMO needed yellow, error red. (n) = tickets waiting for the PMO.
  */
 function setTabState() {
-  const states = tasks.map((x) => [x, workState(x, activity)]).filter(([, w]) => w)
+  const states = store.all().map((v) => [v, workState(v)]).filter(([, w]) => w)
     .sort((a, b) => WORK_ORDER.indexOf(a[1].cls) - WORK_ORDER.indexOf(b[1].cls));
-  const pending = states.filter(([, w]) => w.cls === "pmo").length;
+  const pending = store.pending();
   const [top, w] = states[0] ?? [];
-  const label = top ? `${t(w.key, { n: w.n })} (${top.id})${states.length > 1 ? ` +${states.length - 1}` : ""}` : "DevMap";
+  const label = top ? `${line(w)} (${top.ticketId})${states.length > 1 ? ` +${states.length - 1}` : ""}` : "DevMap";
   document.title = `${pending ? `(${pending}) ` : ""}${project.name} · ${label}`;
   setFavicon(project.config.color, w?.cls);
 }
@@ -105,46 +115,55 @@ const openTask = (id) => () => {
   location.hash = `task=${encodeURIComponent(id)}`;
 };
 
-/** What notifyChanges compares: the ticket objects of the last list (refreshTasks replaces them, so these stay as they were). */
-const snapshot = () => new Map(tasks.map((x) => [x.id, x]));
+let told = null; // ticket → keys of the items the PMO was already told about; null until the first list
 
 /**
- * CR-04 FR-128: only a new decision card (a gate) or a new blocking card (a question, a blocking flag) reaches the OS, while this tab
- * is in the background. A plain status change, a finished step or an agent retrying shows on the page only.
+ * CR-04 FR-128: only something new for the PMO (a decision, a question, a block) reaches the OS, while this tab is in the background.
+ * A plain status change, a finished step or an agent retrying shows on the page only.
  */
-function notifyChanges(before, after) {
-  if (trayNotifies) {
-    return; // the tray icon already says it, also with the browser closed
-  }
-  for (const x of tasks) {
-    const old = before.get(x.id);
-    if (!old) {
-      continue;
-    }
-    if (old.status !== x.status && WAITS_FOR_PMO.includes(x.status)) {
-      notify(`${project.name} · ${x.id}`, t(`notify.${x.status}`, { title: x.title }), `${name}/${x.id}`, openTask(x.id), true);
-    }
-    const raised = blocking(x).filter((f) => !blocking(old).includes(f));
-    if (raised.length) {
-      notify(`${project.name} · ${x.id}`, t("notify.block", { what: t(`block.${raised[0]}`), title: x.title }), `${name}/${x.id}`,
-        openTask(x.id), true);
+function notifyChanges() {
+  const now = new Map(store.all().map((v) => [v.ticketId, v.pmoItems.filter((i) => i.kind !== "start").map((i) => i.key)]));
+  if (told && !trayNotifies) { // the tray icon already says it, also with the browser closed
+    for (const v of store.all()) {
+      if (told.has(v.ticketId) && now.get(v.ticketId).some((k) => !told.get(v.ticketId).includes(k))) {
+        notify(`${project.name} · ${v.ticketId}`, `${line(headline(v))} · ${v.title}`, `${name}/${v.ticketId}`, openTask(v.ticketId), true);
+      }
     }
   }
-  // SA/Dev asked the PMO something: stays on screen until the PMO clicks through
-  for (const [id, n] of Object.entries(after.questions)) {
-    if (n > (activity.questions[id] ?? 0)) {
-      const x = tasks.find((y) => y.id === id);
-      notify(`${project.name} · ${id}`, t("notify.questions", { n, title: x?.title ?? "" }), `${name}/${id}`, openTask(id), true);
-    }
+  told = now;
+}
+
+let redraw = 0;
+/** The store changed (SSE, reload, a refused action): list, counters and the open ticket follow together (SYNC-51). */
+function viewChanged(id) {
+  if (!project) {
+    return;
+  }
+  notifyChanges();
+  setTabState();
+  renderList();
+  renderLive();
+  const r = route();
+  const v = store.get(id);
+  if (id && (!taskOf(id) || taskOf(id).status !== v?.status || taskOf(id).title !== v?.title)) {
+    refreshTasks().then(renderList, () => {});
+  }
+  if (r.view === "task" && (id === null || id === r.id) && store.get(r.id)?.revision !== state.drawn) {
+    clearTimeout(redraw);
+    redraw = setTimeout(() => refreshTicket(r.id), 60);
   }
 }
 
-async function refreshActivity(before) {
-  const after = await api(`${api$}/agents`);
-  if (before) {
-    notifyChanges(before, after);
+/** Redraws the open ticket, never under an open editor. */
+async function refreshTicket(id) {
+  const r = route();
+  if (r.view === "task" && r.id === id && !document.querySelector(EDITING)) {
+    await renderTask(mid, right, name, id, state);
   }
-  activity = after;
+}
+
+async function refreshActivity() {
+  activity = await api(`${api$}/agents`);
   setTabState();
   renderList();
   renderLive();
@@ -195,61 +214,47 @@ function conflictPill(x) {
     ? el("small", { class: "work error" }, t("sync.conflictPill")) : null;
 }
 
-function workPill(x) {
-  const w = workState(x, activity);
-  return w ? el("small", { class: `work ${w.cls}` }, t(w.key, { n: w.n })) : null;
+function workPill(id) {
+  const w = store.get(id) && workState(store.get(id));
+  return w ? el("small", { class: `work ${w.cls}` }, line(w)) : null;
 }
 
 /** PMO approved and queued: Dev implements from the documents; SA verifies by itself after Dev hands over. */
 async function implement(id) {
   try {
     await api(`${api$}/tasks/${encodeURIComponent(id)}/implement`, { method: "POST" });
-    await refreshActivity(null);
+    await refreshActivity();
   } catch (err) {
     showError(queueBox, err);
   }
 }
 
-/** FR-118 line 2: what is going on now, or why it is blocked. */
-function activityLine(x) {
-  const f = x.flags ?? {};
-  const block = blocking(x)[0];
-  if (block === "needs_pmo") {
-    return t("line.needsPmo", { why: f.needsPmo });
-  }
-  if (block) {
-    const k = { agent_error: "agentError", env_unavailable: "envUnavailable", base_conflict: "baseConflict", sync_conflict: "syncConflict" }[block];
-    return k ? t("line.blocked", { why: f[k].reason }) : t(`flag.${block}`, { ids: f.fileOverlap.join(", ") });
-  }
-  if (activity.questions?.[x.id]) {
-    return t("work.questions", { n: activity.questions[x.id] });
-  }
-  const w = workState(x, activity);
-  return activity.doing?.[x.id] ?? (w ? t(w.key, { n: w.n }) : "");
-}
+/** FR-118 line 2: the headline of the ticket, with the agent's own activity line while one works. */
+const activityLine = (v) => (v.activity?.text ? `${line(headline(v))}: ${v.activity.text}` : line(headline(v)));
 
 const RISK_ICON = { LIGHT: "○", STANDARD: "◐", DEEP: "●" };
 const folded = new Map(); // group → folded, kept across refreshes
 
-function row(x, r) {
+function row(v, r) {
+  const x = taskOf(v.ticketId);
   if (dormant(x)) {
     return el("li", { class: r.id === x.id ? "active" : "" },
       el("a", { href: `#task=${encodeURIComponent(x.id)}`, "data-task": x.id },
         el("div", { class: "row" }, el("strong", {}, x.id), el("span", { class: "grow ellipsis", title: x.title }, x.title), conflictPill(x))));
   }
-  const wait = needsYou(x, activity) ? hoursSince(waitingSince(x)) : 0;
-  const line = activityLine(x);
+  const wait = needsPmo(v) ? hoursSince(waitingSince(v)) : 0;
+  const text = activityLine(v);
   return el("li", { class: r.id === x.id ? "active" : "" },
     el("a", { href: `#task=${encodeURIComponent(x.id)}`, "data-task": x.id },
       el("div", { class: "row" }, el("strong", {}, x.id), jiraChip(project?.config?.jira, x.externalRef),
         el("span", { class: "grow ellipsis", title: x.title }, x.title),
-        el("small", { class: `label ${tone(x, activity)}` }, t(displayKey(x, activity)))),
-      line ? el("div", { class: "task-activity", title: line }, line) : null,
+        el("small", { class: `label ${tone(v)}` }, t(tone(v) === "block" ? "disp.blocked" : `disp.${v.status}`))),
+      el("div", { class: "task-activity", title: text }, text),
       el("div", { class: "row small muted" },
         el("span", { title: t("riskLevel") }, `${RISK_ICON[x.riskLevel] ?? ""} ${t(`risk.${x.riskLevel}`)}`),
         conflictPill(x),
         wait >= 1 ? el("span", { class: "flag" }, t("waitedHours", { n: wait })) : null,
-        flagList(x).filter((f) => !f.classList.contains("needs_pmo")))));
+        flagList(x))));
 }
 
 /** FR-117 → FR-120: fixed groups, "Cần bạn" first and longest wait on top; the first two open, the rest folded. */
@@ -258,14 +263,14 @@ function renderList() {
   const q = search.value.trim().toLowerCase();
   const shown = tasks.filter((x) => (!q || x.id.toLowerCase().includes(q) || x.title.toLowerCase().includes(q))
     && (!filterType.value || x.type === filterType.value) && (!filterRisk.value || x.riskLevel === filterRisk.value));
-  const groups = grouped(shown, activity);
+  const groups = grouped(shown.map((x) => store.get(x.id)).filter(Boolean));
   fill(list, GROUPS.map((g) => {
     if (g !== "needs" && groups[g].length === 0) {
       return null;
     }
     const box = el("details", { class: `task-group ${g}`, open: !(folded.get(g) ?? !["needs", "working"].includes(g)) },
       el("summary", {}, `${t(`group.${g}`)} (${groups[g].length})`),
-      groups[g].length ? el("ul", {}, groups[g].map((x) => row(x, r)))
+      groups[g].length ? el("ul", {}, groups[g].map((v) => row(v, r)))
         : el("p", { class: "muted small" }, q || filterType.value || filterRisk.value ? t("noTasks")
           : t("group.needsEmpty", { n: groups.working.length })));
     box.addEventListener("toggle", () => folded.set(g, !box.open));
@@ -277,18 +282,17 @@ const liveNav = document.getElementById("live-nav");
 
 /** Strip under the top bar: one pill per ticket an agent works on now, click jumps to it; pause button while the queue runs. */
 function renderLive() {
-  const ids = Object.keys(activity.working ?? {});
+  const ids = store.all().filter((v) => v.activity).map((v) => v.ticketId);
   liveNav.hidden = ids.length === 0 && !activity.queueRunning;
   const at = route().id;
   fill(liveNav,
     el("span", { class: "live-title" }, el("span", { class: "pulse" }), t("liveNav")),
     ids.map((id) => {
-      const x = tasks.find((y) => y.id === id);
-      const w = x ? workState(x, activity) : null;
+      const x = taskOf(id);
       return el("a", { class: `live-pill${id === at ? " active" : ""}`, href: `#task=${encodeURIComponent(id)}`, title: x?.title ?? id },
         el("span", { class: "pulse" }), el("strong", {}, id),
         x ? el("span", { class: "ellipsis live-name" }, x.title) : null,
-        w ? el("small", { class: "muted" }, t(w.key, { n: w.n })) : null);
+        el("small", { class: "muted" }, line(headline(store.get(id)))));
     }),
     el("span", { class: "spacer" }),
     activity.queueRunning ? el("button", { type: "button", class: "secondary small", onclick: () => setQueueRun(false) },
@@ -314,9 +318,9 @@ document.addEventListener("keydown", (e) => {
       openTask(next)();
     }
   } else if (key === "n" && lastKey === "g") {
-    const first = grouped(tasks, activity).needs[0];
+    const first = grouped(store.all()).needs[0];
     if (first) {
-      openTask(first.id)();
+      openTask(first.ticketId)();
     }
   } else if ((key === "a" || key === "r") && route().view === "task") {
     decide(key === "a"); // "a" on a push always opens the confirmation (FR-129)
@@ -378,7 +382,7 @@ async function renderQueue() {
     el("div", { class: "row" },
       el("a", { href: `#task=${encodeURIComponent(x.id)}`, title: x.title }, x.id),
       el("span", { class: "queue-tools" },
-        activity.working[x.id] ? workPill(x) : start(x),
+        store.get(x.id)?.activity ? workPill(x.id) : start(x),
         el("button", { type: "button", class: i > 0 ? "link" : "link gone", title: t("up"), onclick: () => move(i, -1) }, "↑"),
         el("button", { type: "button", class: i < queue.length - 1 ? "link" : "link gone", title: t("down"), onclick: () => move(i, 1) }, "↓")))))));
 }
@@ -506,7 +510,7 @@ function renderOverview() {
 }
 
 async function render() {
-  await refreshTasks();
+  await Promise.all([refreshTasks(), store.reloadAll()]);
   const r = route();
   document.querySelectorAll("nav .tab").forEach((b) => b.classList.toggle("active", b.dataset.view === r.view));
   renderList();
@@ -566,6 +570,8 @@ function listen() {
   // 10.10: lost devmap serve: banner on top, decision buttons off until the stream is back (EventSource retries by itself)
   const offline = document.getElementById("offline");
   events.addEventListener("error", () => {
+    store.offline();
+    offline.textContent = t("offline", { at: store.lastAt().toLocaleTimeString() });
     offline.hidden = false;
     document.body.classList.add("offline");
   });
@@ -573,7 +579,9 @@ function listen() {
     if (!offline.hidden) {
       offline.hidden = true;
       document.body.classList.remove("offline");
-      await render(); // what changed while the stream was down
+      await store.back(); // what changed while the stream was down
+      await Promise.all([refreshTasks(), refreshActivity()]);
+      renderList();
     }
   });
   events.addEventListener("sync", (e) => onSyncEvent(JSON.parse(e.data)));
@@ -584,14 +592,13 @@ function listen() {
       await render(); // another machine pushed: show its tickets and documents
     }
   });
+  events.addEventListener("view", (e) => store.event(JSON.parse(e.data)));
   events.addEventListener("task", async (e) => {
-    const before = snapshot();
     await refreshTasks();
-    await refreshActivity(before);
-    const r = route();
+    await refreshActivity();
     const change = JSON.parse(e.data);
-    if (r.view === "task" && r.id === change.taskId && !document.querySelector(EDITING)) {
-      await renderTask(mid, right, name, r.id, state);
+    if (change.taskId) {
+      await refreshTicket(change.taskId); // documents and commits change without a new summary
     }
     renderList();
     await refreshLeftCode();
@@ -601,12 +608,7 @@ function listen() {
     const change = JSON.parse(e.data);
     onAgentEvent(change);
     if (change.state !== "running" || !activity.running.includes(change.taskId)) {
-      await refreshActivity(snapshot());
-    }
-    // the agent ended without a status change (e.g. gate failed): the room menu must drop "running" (waive gate, implement…)
-    const r = route();
-    if (change.state !== "running" && r.view === "task" && r.id === change.taskId && !document.querySelector(EDITING)) {
-      await renderTask(mid, right, name, r.id, state);
+      await refreshActivity();
     }
   });
 }
@@ -621,9 +623,9 @@ try {
   if (project.error) {
     throw new Error(project.error);
   }
-  await refreshTasks();
+  await Promise.all([refreshTasks(), store.reloadAll()]);
   renderList(); // titles at once; what the agents are doing comes next, the content of a ticket on click
-  await refreshActivity(null);
+  await refreshActivity();
   setHeader();
   trayNotifies = await trayActive();
   mountNotifyButton();

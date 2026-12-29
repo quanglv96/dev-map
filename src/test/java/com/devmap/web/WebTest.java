@@ -36,6 +36,7 @@ class WebTest {
   @DynamicPropertySource
   static void props(DynamicPropertyRegistry registry) {
     registry.add("devmap.home", () -> tmp.resolve("home").toString());
+    registry.add("devmap.agent.command", () -> "no-agent-in-tests");
   }
 
   @BeforeAll
@@ -55,6 +56,24 @@ class WebTest {
 
   @Autowired
   TrayService tray;
+
+  /** BR-03 over HTTP: 409 with the current summary for an old revision; the same action code gives the first answer again. */
+  private void outdatedScreensAreRefused(String h) throws Exception {
+    String view = mvc.perform(get("/api/projects/webshop/tasks/FEAT-001/view").header(TokenFilter.HEADER, h)).andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("analysis")).andReturn().getResponse().getContentAsString();
+    long revision = new com.fasterxml.jackson.databind.ObjectMapper().readTree(view).path("revision").asLong();
+    String url = "/api/projects/webshop/tasks/FEAT-001/pause";
+    mvc.perform(post(url).header(TokenFilter.HEADER, h).header(TicketGuardFilter.REVISION, revision - 1))
+        .andExpect(status().isConflict()).andExpect(jsonPath("$.error").exists())
+        .andExpect(jsonPath("$.view.status").value("analysis")).andExpect(jsonPath("$.view.revision").value(revision));
+    for (int i = 0; i < 2; i++) { // a double click
+      mvc.perform(post(url).header(TokenFilter.HEADER, h).header(TicketGuardFilter.REVISION, revision)
+          .header(TicketGuardFilter.OP, "op-1")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("paused"));
+    }
+    mvc.perform(post("/api/projects/webshop/tasks/FEAT-001/status").header(TokenFilter.HEADER, h)
+        .contentType(MediaType.APPLICATION_JSON).content("{\"to\":\"analysis\",\"reason\":\"test\"}")).andExpect(status().isOk());
+    mvc.perform(get("/api/projects/webshop/views").header(TokenFilter.HEADER, h)).andExpect(jsonPath("$[0].ticketId").value("FEAT-001"));
+  }
 
   /** NFR-08: every request needs the run token. */
   @Test
@@ -191,6 +210,7 @@ class WebTest {
         .contentType(MediaType.APPLICATION_JSON).content("{\"to\":\"analysis\"}")).andExpect(status().isOk());
     mvc.perform(post("/api/projects/webshop/tasks/FEAT-001/transition").header(TokenFilter.HEADER, h)
         .contentType(MediaType.APPLICATION_JSON).content("{\"to\":\"ready\"}")).andExpect(status().isBadRequest());
+    outdatedScreensAreRefused(h);
     for (String content : new String[] {"v1", "v2"}) {
       mvc.perform(put("/api/projects/webshop/tasks/FEAT-001/doc").param("name", "plan.md").header(TokenFilter.HEADER, h)
           .contentType(MediaType.APPLICATION_JSON).content("{\"content\":\"" + content + "\"}")).andExpect(status().isOk());

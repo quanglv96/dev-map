@@ -1,8 +1,8 @@
 // A ticket: create form, room tabs (the Documents tab opens the reader page), right column with status and PMO decisions.
 import { t } from "../i18n.js";
-import { STATUSES, WAITS_FOR_PMO, api, diffView, el, fill, isClosed, markdown, showError } from "../lib.js";
-import { acProgress, actionButtons, displayKey, gateBadge, gateQuestion, steps, tone } from "../flow.js";
-import { askAgent, placeChat, renderChat } from "./chat.js";
+import { STATUSES, WAITS_FOR_PMO, api, diffView, el, fill, markdown, showError } from "../lib.js";
+import { acProgress, actionButtons, gateBadge, gateQuestion, headline, steps, tone } from "../flow.js";
+import { placeChat, renderChat } from "./chat.js";
 import { renderConflicts, syncStatus } from "../sync.js";
 import { jiraCard, jiraChip, menuItem as jiraMenuItem, statusHint } from "./jira.js";
 import { remindedLater } from "../away.js";
@@ -170,32 +170,40 @@ function renderHandoff(project, task) {
     error);
 }
 
-/** Questions tab: each open question of the agent with its own answer box; one send starts one new session with all answers.
- * waive: question → "Bỏ qua gate" button, null when the gate cannot be skipped now (D-106). */
+/**
+ * BR-10: each open question of the agent with its own answer box. What is answered counts at once; the agent goes on when no question is
+ * left, or on "Tiếp tục với phần đã trả lời". waive: question → "Bỏ qua gate" button, null when the gate cannot be skipped now (D-106).
+ */
 function renderQuestions(box, project, detail, questions, onSent, waive) {
   const status = el("div");
-  const answers = questions.map(() => el("textarea", { rows: 2, placeholder: t("yourAnswer") }));
-  const extra = el("textarea", { rows: 3, placeholder: t("extraAnswerHint") });
-  fill(box, el("p", { class: "muted small" }, t("questionsHint")),
-    el("ol", { class: "questions" }, questions.map((q, i) => el("li", { class: "card question" }, markdown(q),
-      waive && gateQuestion(q) ? el("div", { class: "row" }, waive(q)) : null, answers[i]))),
-    el("label", {}, t("extraAnswer"), extra),
-    el("div", { class: "row" }, el("button", { type: "button", class: "primary", onclick: async () => {
-      const filled = questions.map((q, i) => [q, answers[i].value.trim()]).filter(([, a]) => a);
-      const more = extra.value.trim();
-      if (!filled.length && !more) {
-        showError(status, new Error(t("noAnswers")));
-        return;
-      }
-      try {
-        const text = [filled.map(([q, a], i) => `${i + 1}. ${q}\n   → ${a}`).join("\n"),
-          more ? `${t("extraAnswerIntro")}\n${more}` : ""].filter(Boolean).join("\n\n");
-        await askAgent(project, detail.task.id, `${t("answersIntro")}\n\n${text}`, "", false, filled.map(([q]) => q));
+  const answers = questions.map((q) => el("textarea", { rows: 2, placeholder: t("yourAnswer"), "aria-label": `${q.id}: ${t("yourAnswer")}` }));
+  const answered = detail.answered ?? 0;
+  const send = async (proceed) => {
+    const filled = Object.fromEntries(questions.map((q, i) => [q.id, answers[i].value.trim()]).filter(([, a]) => a));
+    if (!Object.keys(filled).length && !proceed) {
+      showError(status, new Error(t("noAnswers")));
+      return;
+    }
+    try {
+      const res = await api(`${base(project, detail.task.id)}/questions/answer`, { method: "POST", body: { answers: filled, proceed } });
+      answers.forEach((a) => {
+        a.value = "";
+      });
+      if (res.left === 0) {
         onSent();
-      } catch (err) {
-        showError(status, err);
       }
-    } }, t("sendAnswers"))),
+      rerender();
+    } catch (err) {
+      failed(detail.task.id, err, status);
+    }
+  };
+  fill(box, el("p", { class: "muted small" }, t("questionsHint")),
+    answered ? el("p", { class: "small" }, t("questionsLeft", { done: answered, n: questions.length })) : null,
+    el("ol", { class: "questions" }, questions.map((q, i) => el("li", { class: "card question" },
+      el("small", { class: "muted" }, `${q.id} · ${q.role === "DEV" ? "Dev" : q.role} · ${q.asked ?? ""}`), markdown(q.text),
+      waive && gateQuestion(q.text) ? el("div", { class: "row" }, waive(q.text)) : null, answers[i]))),
+    el("div", { class: "row decide" }, el("button", { type: "button", class: "primary", onclick: () => send(false) }, t("sendAnswers")),
+      questions.length > 1 || answered ? el("button", { type: "button", class: "secondary", onclick: () => send(true) }, t("proceedAnswered")) : null),
     status);
 }
 
@@ -310,13 +318,26 @@ const openTab = (id, name) => () => {
 };
 const link = (label, onclick) => el("button", { type: "button", class: "link small", onclick }, label);
 
+/** A refused action: the reason shows where the PMO clicked; when the ticket had moved on, the page is drawn again with it on top. */
+function failed(id, err, error) {
+  if (err.view) {
+    flash = { id, text: err.message };
+    if (!document.querySelector(".confirm-card, .feedback-box")) {
+      rerender();
+      return;
+    }
+    store?.drawn(id, err.view.revision); // what the PMO is typing stays; the next click is decided on the state named here
+  }
+  showError(error, err);
+}
+
 async function post(project, id, path, body, error) {
   try {
     await api(`${base(project, id)}${path}`, { method: "POST", body });
     rerender();
     return true;
   } catch (err) {
-    showError(error, err);
+    failed(id, err, error);
     return false;
   }
 }
@@ -412,18 +433,19 @@ async function approve(project, detail, dev, error) {
   const task = detail.task;
   const gate = detail.actions.find((a) => a.pmoGate);
   if (task.status === "wait_confirm") {
-    await confirmPush(project, task, dev, error);
+    await confirmPush(project, task, dev);
     return;
   }
   selectedTab.set(task.id, "chat");
   await api(`${base(project, task.id)}/transition`, { method: "POST", body: { to: gate.to } })
-    .then(rerender, (err) => showError(error, err));
+    .then(rerender, (err) => failed(task.id, err, error));
 }
 
+let store = null; // the page's summaries (store.js)
 let flash = null; // one-time notice of the next render of this ticket (base branch moved, FR-125)
 
 /** FR-125: the one confirmation of the normal flow, listing what goes where; FR-126 a retry pushes only the repos not pushed. */
-async function confirmPush(project, task, dev, error) {
+async function confirmPush(project, task, dev) {
   const todo = dev.repos.filter((r) => (r.commits.length || r.uncommitted.length) && task.pushState?.[r.repo] !== "PUSHED");
   const list = todo.map((r) => `• ${r.repo} → origin/${r.branch}`).join("\n");
   if (!confirm(t("pushConfirm", { id: task.id, list: list || t("nothingToPush") }))) {
@@ -436,7 +458,7 @@ async function confirmPush(project, task, dev, error) {
       flash = { id: task.id, text: t("baseMovedReverify") };
     }
   } catch (err) {
-    showError(error, err);
+    flash = { id: task.id, text: err.message }; // which repo failed: must survive the redraw
   }
   rerender();
 }
@@ -590,7 +612,7 @@ function feedbackCard(project, task, error) {
 const RISKS = ["LIGHT", "STANDARD", "DEEP"];
 
 /** FR-121 head of the room: code and title, plain status label, risk level (click to change), menu "⋯". */
-function roomHead(project, detail, dev, activity, boxes, error) {
+function roomHead(project, detail, view, dev, activity, boxes, error) {
   const task = detail.task;
   const closed = task.status === "done" || task.status === "cancelled";
   // 10.1 (3): nothing greyed out; a closed ticket shows its level as text
@@ -601,7 +623,7 @@ function roomHead(project, detail, dev, activity, boxes, error) {
   return el("div", { class: "room-head" },
     el("h2", { class: "grow clamp3", title: task.title }, `${task.id} · ${task.title}`),
     jiraChip(jiraConfig, task.externalRef),
-    el("span", { class: `label ${tone(task, activity)}` }, t(displayKey(task, activity))),
+    el("span", { class: `label ${tone(view)}` }, t(tone(view) === "block" ? "disp.blocked" : `disp.${view.status}`)),
     risk,
     roomMenu(project, detail, dev, activity, boxes, risk, error));
 }
@@ -627,7 +649,7 @@ function roomMenu(project, detail, dev, activity, boxes, risk, error) {
     from === "implement" && dev.repos.length ? [t("runGate"), call("/dev/gate")] : null,
     from === "implement" ? [t("pullBase"), call("/dev/start")] : null,
     from === "implement" && dev.repos.length && !running ? [t("waiveGate"), () => waiveBox(boxes.form, project, task, dev, error)] : null,
-    [t("forceStatus"), () => forceBox(boxes.form, project, task, running, error)],
+    [t("forceStatus"), () => forceBox(boxes.form, project, task, detail.questions.length, error)],
     task.status === "cancelled" ? null : jiraMenuItem(jiraConfig, project, task, error)
   ].filter(Boolean);
   const menu = el("details", { class: "menu" }, el("summary", { "aria-label": t("menu.more"), title: t("menu.more") }, "⋯"),
@@ -684,13 +706,17 @@ function finishBox(box, project, task, error) {
     () => post(project, task.id, "/finish", { reason: area.value }, error), error);
 }
 
-/** D-72 / D-92: way out of a stuck ticket, to any other status; reason required. While an agent runs: only to a closed status. */
-function forceBox(box, project, task, running, error) {
-  const pick = el("select", {}, STATUSES.filter((s) => s !== task.status && (!running || isClosed({ status: s })))
+/** D-72 / D-92: way out of a stuck ticket, to any other status; reason required. A running agent is stopped first (BR-11). */
+function forceBox(box, project, task, questions, error) {
+  const pick = el("select", {}, STATUSES.filter((s) => s !== task.status)
     .map((s) => el("option", { value: s }, t(`status.${s}`))));
   const area = el("textarea", { rows: 3, placeholder: t("forceReason") });
-  formBox(box, t("forceStatus"), t("forceHint"), [pick, area], t("forceStatus"),
-    () => post(project, task.id, "/status", { to: pick.value, reason: area.value }, error), error);
+  // BR-11: the PMO says what happens to the open questions; a closed status always closes them
+  const keep = questions ? el("select", { "aria-label": t("forceQuestions") }, ["keep", "close"].map((v) =>
+    el("option", { value: v }, t(`forceQuestions.${v}`, { n: questions })))) : null;
+  formBox(box, t("forceStatus"), t("forceHint"), [pick, keep, area], t("forceStatus"),
+    () => post(project, task.id, "/status", { to: pick.value, reason: area.value,
+      keepQuestions: keep ? keep.value === "keep" : null }, error), error);
 }
 
 /** BR-14: what SA suggested after the ticket was finished; the PMO turns it into a new ticket. */
@@ -854,8 +880,11 @@ let lastRender = 0;
 /** Loads the ticket and fills the middle and right columns. state.masked: warning to show once after creation. */
 export async function renderTask(mid, right, project, id, state) {
   const thisRender = ++lastRender;
+  store = state.store;
   let detail;
+  let view;
   try {
+    view = await api(`${base(project, id)}/view`); // first: whatever is read after it is at least as new
     detail = await api(base(project, id));
   } catch (err) {
     showError(mid, err);
@@ -940,13 +969,16 @@ export async function renderTask(mid, right, project, id, state) {
   if (thisRender !== lastRender) {
     return;
   }
+  store.put(view);
+  store.drawn(id, view.revision);
+  state.drawn = view.revision;
   const oldBody = mid.dataset.task === id ? mid.querySelector(":scope > .tab-body") : null;
   const bodyTop = oldBody ? oldBody.scrollTop : 0;
   // FR-123: unhandled decision and blocking cards first, then what the agents are doing, then the timeline
   // the cards share one capped, self-scrolling area: however many there are, the chat below keeps its height
-  fill(mid, roomHead(project, detail, dev, activity, boxes, error), stepBar(detail, activity),
+  fill(mid, roomHead(project, detail, view, dev, activity, boxes, error), el("p", { class: "headline" }, t(headline(view).key, headline(view).params)), stepBar(detail, activity),
     el("div", { class: "room-cards" }, shownFlash, blockCard(project, detail, questions, activity, error),
-      gateCard(project, detail.task, dev, gateRepos, questions.find(gateQuestion), boxes, error), decision, scope,
+      gateCard(project, detail.task, dev, gateRepos, questions.find((q) => gateQuestion(q.text))?.text, boxes, error), decision, scope,
       feedbackCard(project, detail.task, error), suggestionCard(detail.task, summary), error, boxes.form, boxes.review, renderHandoff(project, detail.task), conflicts, notice),
     tabs, body, actionSlot);
   body.scrollTop = bodyTop; // the tab scrolls on its own now: a refresh keeps where the PMO was reading

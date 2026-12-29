@@ -51,7 +51,7 @@ class NotificationTest {
     TraySnapshot blocked = snapshot(new TraySnapshot.Item("shop", "NYX-1", null, 0, List.of("needs_pmo", "base_conflict")));
     assertThat(blocked.noticesSince(idle)).extracting(Notice::kind).containsExactly(NoticeKind.DECISION, NoticeKind.SYNC);
     assertThat(blocked.noticesSince(blocked)).isEmpty();
-    for (String flag : List.of("needs_pmo", "agent_error", "env_unavailable", "file_overlap", "base_conflict", "sync_conflict")) {
+    for (String flag : List.of("needs_pmo", "agent_error", "env", "overlap", "base_conflict", "sync_conflict")) {
       assertThat(TraySnapshot.blockText(flag)).isNotBlank().hasSizeLessThan(60);
     }
     assertThat(blocked.items().values().iterator().next().waitsForPmo()).isTrue();
