@@ -515,6 +515,7 @@ class AgentServiceTest {
       tool(c, "write_ticket_doc", Map.of("name", "plan.md", "content", "# Plan\n\n- order-service: sửa OrderService.java, thêm test\n"));
       tool(c, "write_ticket_doc", Map.of("name", "summary.md", "content", "Chờ PMO chốt"));
       assertThat(tool(c, "set_repos", Map.of("repos", List.of("nope-service")))).startsWith("ERR");
+      assertThat(tool(c, "set_repos", Map.of("repos", List.of("order-service")))).contains("CHƯA có tiêu đề");
       assertThat(tool(c, "set_repos", Map.of("repos", List.of("order-service"),
           "title", "Save an optional note when an order is created"))).contains("order-service"); // FR-14
       assertThat(tool(c, "set_status", Map.of("to", "wait_approval"))).contains("wait_approval");

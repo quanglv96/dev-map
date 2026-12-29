@@ -622,7 +622,8 @@ function roomHead(project, detail, dev, activity, boxes, error) {
       el("option", { value: r, selected: r === task.riskLevel }, t(`risk.${r}`))));
   risk.addEventListener("change", () => post(project, task.id, "/risk", { level: risk.value }, error));
   return el("div", { class: "room-head" },
-    el("h2", { class: "grow" }, `${task.id} · ${task.title}`, " ", jiraChip(jiraConfig, task.externalRef)),
+    el("h2", { class: "grow clamp3", title: task.title }, `${task.id} · ${task.title}`),
+    jiraChip(jiraConfig, task.externalRef),
     el("span", { class: `label ${tone(task, activity)}` }, t(displayKey(task, activity))),
     risk,
     roomMenu(project, detail, dev, activity, boxes, risk, error));

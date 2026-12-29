@@ -1247,7 +1247,7 @@ public class TaskService {
   public synchronized Task setTitle(String project, String id, String english, Actor actor) {
     Stored s = stored(project, id);
     String title = masker.mask(english.strip().replaceAll("\\s+", " "), project(project).config().secrets()).text();
-    if (title.isBlank() || !s.task().title().equals(fallbackTitle(originalRequest(repo.readTaskBody(s.folder()))))) {
+    if (title.isBlank() || !untitled(s)) {
       return s.task();
     }
     Task updated = s.task().withTitle(title, now());
@@ -1255,6 +1255,15 @@ public class TaskService {
     history(s, actor, "Tiêu đề ticket: " + title);
     changed(project, id);
     return updated;
+  }
+
+  /** The title is still the first sentence of the request: neither the PMO nor the SA named the ticket. */
+  public boolean untitled(String project, String id) {
+    return untitled(stored(project, id));
+  }
+
+  private boolean untitled(Stored s) {
+    return s.task().title().equals(fallbackTitle(originalRequest(repo.readTaskBody(s.folder()))));
   }
 
   /** AIR-13 / FR-31: SA verifies only code that passed the quality gate as it is now (committed or not: Dev never commits). */

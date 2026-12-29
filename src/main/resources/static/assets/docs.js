@@ -73,7 +73,7 @@ function overview(task, docs, stats, dev) {
     [t("reader.repos"), task.repos?.join(", ") || "–"], [t("reader.branch"), task.branch || "–"],
     [t("reader.created"), task.created], [t("reader.updated"), task.updated]];
   return el("section", { id: "overview", class: "doc reader-section" },
-    el("h2", {}, `${task.id} · ${task.title ?? ""}`),
+    el("h2", { class: "clamp3", title: task.title ?? "" }, `${task.id} · ${task.title ?? ""}`),
     el("dl", { class: "facts" }, facts.map(([k, v]) => [el("dt", {}, k), el("dd", {}, v ?? "–")])),
     el("div", { class: "stats" },
       tile(ac.total ? `${ac.passed}/${ac.total}` : "–", t("reader.ac"), ac.total ? meter(ac.passed, ac.total, "ok") : null),

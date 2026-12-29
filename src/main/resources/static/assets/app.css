@@ -441,6 +441,9 @@ body.offline .decide button, body.offline .action-bar button { pointer-events: n
 .task-group li strong { white-space: nowrap; color: var(--text-strong); }
 .task-group li .row { gap: 6px; flex-wrap: nowrap; }
 .ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* A ticket title takes 3 lines at most; the full text is in its tooltip */
+.clamp3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+ul.plain .clamp3 { display: -webkit-inline-box; vertical-align: top; }
 
 /* Task list label (flow.js tone): wait = review, block = blocked, ai = in progress, ok = done, idle = todo */
 .label { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; white-space: nowrap; }
@@ -452,7 +455,7 @@ body.offline .decide button, body.offline .action-bar button { pointer-events: n
 .label.idle { background: var(--st-todo-bg); color: var(--st-todo); }
 
 .room-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.room-head h2 { margin: 0; }
+.room-head h2 { margin: 0; min-width: 240px; }
 .risk-pick { font: inherit; font-size: 13px; }
 .menu { position: relative; }
 .menu > summary { list-style: none; cursor: pointer; padding: 2px 10px; border: 1px solid var(--line-strong); border-radius: 6px; font-weight: 700;

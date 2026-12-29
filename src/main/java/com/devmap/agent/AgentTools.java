@@ -158,7 +158,8 @@ class AgentTools {
       tool("set_repos", "Ghi danh sách repo/service bị ảnh hưởng vào ticket (hiện cho PMO, Dev mở worktree ở các repo này). "
           + "Chỉ khi đang phân tích, trước khi PMO chốt.", Set.of(Role.SA), "repos:array:Tên repo thuộc dự án",
           "branch?:string:Tên branch tiếng Anh ngắn gọn, 2-4 từ (ví dụ cancel-order-refund); DevMap thêm tiền tố loại và mã ticket",
-          "title?:string:Tiêu đề ticket tiếng Anh, đầy đủ ý, theo tính năng được sửa (ví dụ Refund payment when an order is cancelled)"),
+          "title?:string:Tiêu đề ticket tiếng Anh, một câu 5-12 từ nêu việc cần làm, không chép yêu cầu "
+              + "(ví dụ Refund payment when an order is cancelled)"),
       tool("verify_facts", "Dữ kiện kiểm chứng DevMap tính từ git diff và graph: file lệch phạm vi, chữ ký/API bị đổi và nơi gọi.",
           Set.of(Role.SA)),
       tool("git_diff", "Diff của branch ticket so với nhánh nền ở một repo (cả phần chưa commit); có commit thì là nội dung đúng "
@@ -640,6 +641,8 @@ class AgentTools {
     String out = "Repo của ticket: " + tasks.setRepos(s.project, s.taskId, names, s.role.actor).repos();
     if (!title.isBlank()) {
       out += "; title: " + tasks.setTitle(s.project, s.taskId, title, s.role.actor).title();
+    } else if (tasks.untitled(s.project, s.taskId)) {
+      out += "; CHƯA có tiêu đề (đang là câu đầu của yêu cầu): gọi lại set_repos kèm title";
     }
     return branch.isBlank() ? out : out + "; branch: " + tasks.setBranch(s.project, s.taskId, branch, s.role.actor).branch();
   }

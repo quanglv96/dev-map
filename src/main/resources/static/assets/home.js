@@ -159,7 +159,7 @@ async function loadOverview() {
       const rows = overview.flatMap((p) => p[key].map((x) => el("li", {},
         el("span", { class: "dot", style: `background:${p.color}` }), " ",
         el("a", { href: `/${p.project}#task=${encodeURIComponent(x.id)}` }, `${p.project} · ${x.id}`),
-        ` ${x.title} `, el("small", { class: `badge ${x.status}` }, t(`status.${x.status}`)))));
+        " ", el("span", { class: "clamp3", title: x.title }, x.title), " ", el("small", { class: `badge ${x.status}` }, t(`status.${x.status}`)))));
       return rows.length ? el("ul", { class: "plain" }, rows) : el("p", { class: "muted" }, t("none"));
     };
     const waiting = overview.reduce((n, p) => n + p.pending.length, 0);
