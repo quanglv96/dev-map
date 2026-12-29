@@ -1,5 +1,6 @@
 package com.devmap.rule;
 
+import com.devmap.env.RunEnv;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -65,6 +66,19 @@ public class QualityGate {
       return work.get();
     } finally {
       CANCELLED.remove();
+    }
+  }
+
+  private static final ThreadLocal<RunEnv> ENV = new ThreadLocal<>();
+
+  /** BR-33: commands started by work on this thread get these tools and variables; nothing else on the machine sees them. */
+  public static <T> T within(RunEnv env, Supplier<T> work) {
+    RunEnv outer = ENV.get();
+    ENV.set(env);
+    try {
+      return work.get();
+    } finally {
+      ENV.set(outer);
     }
   }
 
@@ -166,7 +180,7 @@ public class QualityGate {
    * A Node repo without node_modules (fresh clone or worktree): the install that keeps the lockfile as it is, so the gate never
    * leaves an uncommitted change. null = nothing to install, or no lockfile to install from (a monorepo package, the PMO decides).
    */
-  static String installCommand(Path dir) {
+  public static String installCommand(Path dir) {
     if (!depsMissing(dir)) {
       return null;
     }
@@ -297,7 +311,12 @@ public class QualityGate {
     }
   }
 
-  static Step command(String name, String configured, Path dir, int timeoutMinutes) {
+  /** false for a Checkstyle command the gate leaves out because the repo declares no Checkstyle. */
+  public static boolean runs(String command, Path dir) {
+    return checkstyle(command, dir) != null;
+  }
+
+  public static Step command(String name, String configured, Path dir, int timeoutMinutes) {
     return command(name, configured, dir, timeoutMinutes, null);
   }
 
@@ -331,7 +350,15 @@ public class QualityGate {
             why + "đã chạy lại bằng " + exe + ":\n" + again.output());
   }
 
+  /** BR-34: the value of a variable a command prints never gets into a step. */
   private static Step exec(String name, String command, Path dir, int timeoutMinutes, Map<String, Set<Integer>> changed) {
+    RunEnv env = ENV.get() == null ? RunEnv.NONE : ENV.get();
+    Step st = exec(name, command, dir, timeoutMinutes, changed, env);
+    return env.hidden().isEmpty() ? st
+        : new Step(st.name(), st.command(), st.passed(), st.exitCode(), st.millis(), env.hide(st.output()));
+  }
+
+  private static Step exec(String name, String command, Path dir, int timeoutMinutes, Map<String, Set<Integer>> changed, RunEnv env) {
     checkCancelled();
     long t0 = System.currentTimeMillis();
     Path log = null;
@@ -346,6 +373,7 @@ public class QualityGate {
       } else {
         pb.environment().remove("CI");
       }
+      env.apply(pb.environment());
       Process p = pb.start();
       long end = System.nanoTime() + TimeUnit.MINUTES.toNanos(timeoutMinutes);
       while (!p.waitFor(1, TimeUnit.SECONDS)) {

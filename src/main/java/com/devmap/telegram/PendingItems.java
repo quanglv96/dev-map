@@ -3,6 +3,8 @@ package com.devmap.telegram;
 import com.devmap.config.Project;
 import com.devmap.config.ProjectService;
 import com.devmap.secret.SecretsConfig;
+import com.devmap.env.EnvService;
+import com.devmap.env.Need;
 import com.devmap.proposal.ProposalService;
 import com.devmap.secret.SecretMasker;
 import com.devmap.sync.SyncService;
@@ -20,6 +22,7 @@ import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -66,6 +69,12 @@ public class PendingItems {
   private final SecretMasker masker;
   private final StallWatchdog stalls;
   private final TelegramRepository settings;
+  private EnvService environment;
+
+  @Autowired(required = false)
+  public void environment(EnvService env) {
+    this.environment = env;
+  }
 
   public PendingItems(TaskService tasks, ProjectService projects, SyncService sync, ProposalService proposals, TicketViews views,
       SecretMasker masker, StallWatchdog stalls, TelegramRepository settings) {
@@ -159,6 +168,15 @@ public class PendingItems {
         }
       }
       case "env" -> {
+        List<Need> needs = environment == null ? List.of() : environment.card(project, t.id()).needs();
+        if (!needs.isEmpty()) { // BR-31: a version or a value is typed on the machine, never in a chat (BR-34)
+          lines = needs.stream().map(n -> clean(n.text(), secrets)).toList();
+          if (needs.stream().allMatch(Need::ready)) {
+            options.add(new Option("⬇️ Cài", "env_install", String.join("\n", needs.stream().map(Need::key).toList())));
+          }
+          options.addAll(List.of(new Option("🔁 Kiểm tra lại", "env_recheck", null), new Option("⏭ Bỏ qua gate", "env_skip", null)));
+          break;
+        }
         lines = List.of("Bước: " + clean(i.subject(), secrets));
         options.addAll(List.of(new Option("🔁 Thử lại", "retry", "env_unavailable"), new Option("⏭ Bỏ qua bước này", "skip", null)));
       }

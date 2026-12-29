@@ -1073,3 +1073,28 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
 - Trang chia thành vùng, vùng nào đổi dữ liệu mới vẽ lại (`regions.js`). Trước đây trang ngừng cập nhật hoàn toàn khi PMO đang gõ. Tin nhắn và câu
   trả lời gõ dở giữ được cả khi chuyển tab hay sang ticket khác (mất khi tải lại trang).
 - Phiên bản PMO chốt gần nhất lưu ở `checks.approved_brief`, giữ qua lần mở lại.
+
+## D-123 Kiểm tra môi trường trước phiên Dev (BRD tối ưu, GĐ4: BR-29 → BR-31)
+- DevMap suy ra công cụ từ chính lệnh gate của service (mvn, npm, pytest…), kiểm trước khi mở phiên Dev và trước mỗi lần gate. Thiếu thì bật cờ
+  `env_unavailable` như cũ, kèm thẻ duyệt; không mở phiên, không tính là lần tự sửa thất bại. Repo nhiều service: chỉ xét service có tên trong
+  `plan.md`, không nêu tên nào thì xét hết.
+- **Bản mới hơn được chấp nhận** (dự án ghi 17, máy có 21 thì không đòi cài), để không bắt cài thứ không cần. Dự án không ghi phiên bản: có sẵn
+  công cụ thì dùng, chưa có thì hỏi PMO.
+- Thư viện Node không còn tự cài khi gate chạy: thiếu `node_modules` thì vào thẻ duyệt. `devmap rules check` chạy tay vẫn tự cài như trước.
+- Biến môi trường: lấy tên từ `${TEN_BIEN}` không có mặc định trong cấu hình Spring mà test dùng, và từ lỗi "Could not resolve placeholder" khi
+  gate chạy. Không đọc `.env`. Dự án Node, Python chỉ được hỏi khi lỗi gate có dạng đó.
+- Database, Redis: chỉ bật service có image quen thuộc trong file compose của repo, khi rule bật integration test hoặc gate báo không kết nối được.
+- "Bỏ qua gate" lúc này: Dev vẫn chạy, DevMap vẫn kiểm tách lớp và độ gọn, kết quả mang nhãn "Chưa kiểm: thiếu môi trường". Có lại môi trường thì
+  gate chạy đủ.
+- Tắt toàn bộ: `-Ddevmap.env.check=false`.
+
+## D-124 Cài công cụ (BR-32 → BR-35)
+- Nguồn cố định trong code: Temurin (adoptium.net/GitHub), nodejs.org, Maven Central, gói `python` của PSF trên nuget.org (chỉ Windows x64). Bắt
+  buộc https và khớp checksum nhà phát hành. Gradle, Go, pnpm, ruff… chỉ có hướng dẫn.
+- Giải nén vào thư mục tạm cạnh đích rồi mới đổi tên, nên cài lỗi không đụng bản đang dùng. Mỗi lúc một việc cài; ticket thứ hai cần cùng công cụ
+  thì thấy đã có và bỏ qua (SYNC-38).
+- Công cụ và biến chỉ được đưa vào tiến trình của lệnh gate. Máy vẫn dùng kho `~/.m2`, cache npm như lệnh chạy tay.
+- Giá trị biến nằm trong kho khoá hệ điều hành, tên biến ở `<home>/env/<dự án>.json`. Kết quả gate che mọi giá trị; ngoài gate, lớp che bí mật
+  nhớ các giá trị trông như bí mật (không che "localhost", vì sẽ che cả code). Dev cố tình biến đổi giá trị rồi in ra thì không che được: vì vậy
+  form nhắc chỉ dùng giá trị môi trường test.
+- **Quay về bản cũ:** `<home>/env`, `<home>/tools` bị bỏ qua, không đổi định dạng dữ liệu ticket (thêm khoá `env_skip` trong `checks`).

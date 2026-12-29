@@ -5,6 +5,8 @@ import com.devmap.config.ProjectService;
 import com.devmap.config.RepoConfig;
 import com.devmap.config.ServiceInfo;
 import com.devmap.config.Yaml;
+import com.devmap.env.RepoEnvironment;
+import com.devmap.env.RunEnv;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -22,6 +24,7 @@ import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -58,6 +61,14 @@ public class RuleService {
     this.projects = projects;
     this.repo = repo;
     this.gate = gate;
+  }
+
+  private RepoEnvironment env;
+
+  /** BR-33: the tools and variables this machine keeps for the project; absent in tests that need none. */
+  @Autowired(required = false)
+  public void environment(RepoEnvironment environment) {
+    this.env = environment;
   }
 
   public static List<String> presets() {
@@ -151,26 +162,41 @@ public class RuleService {
     return text.contains(code) ? text : code + ": " + text;
   }
 
-  /** Runs the quality gate of every service of a repo, in its folder under root (a ticket worktree or the repo itself). */
   /** One shell command in a repo folder, as a gate step (mutation testing, section 9). */
-  public QualityGate.Step runCommand(String name, String command, Path dir, int timeoutMinutes) {
-    return QualityGate.command(name, command, dir, timeoutMinutes);
+  public QualityGate.Step runCommand(String project, String repoName, String name, String command, Path dir, int timeoutMinutes) {
+    return QualityGate.within(env == null ? RunEnv.NONE : env.runEnv(project, repoName, dir, dir, List.of(command)),
+        () -> QualityGate.command(name, command, dir, timeoutMinutes));
   }
 
+  /** Runs the quality gate of every service of a repo, in its folder under root (a ticket worktree or the repo itself). */
   public List<QualityGate.Result> runGate(String project, String repoName, Path root) {
     return runGate(project, repoName, root, null);
   }
 
   /** changed: repo-relative files of a ticket → lines it changed (gate only blocks on those, see QualityGate); null = whole repo. */
   public List<QualityGate.Result> runGate(String project, String repoName, Path root, Map<String, Set<Integer>> changed) {
+    return runGate(project, repoName, root, changed, true);
+  }
+
+  private static Rules.Quality ownChecksOnly(Rules.Quality q) {
+    return new Rules.Quality(q.layering(), false, List.of(), false, "", false, "", q.timeoutMinutes());
+  }
+
+  /** commands false: only the checks DevMap does itself, the machine cannot run the project's (BR-31 "Bỏ qua gate"). */
+  public List<QualityGate.Result> runGate(String project, String repoName, Path root, Map<String, Set<Integer>> changed,
+      boolean commands) {
     List<Unit> units = units(project).stream().filter(u -> u.repo().equals(repoName)).toList();
     // a ticket gates only the services owning a file it changed: a Python tool folder the ticket never touched no longer fails
     // the gate of a Node app on a machine without ruff/pytest
     Set<Unit> touched = changed == null ? Set.of() : changed.keySet().stream().map(f -> owner(units, f)).filter(Objects::nonNull)
         .collect(Collectors.toSet());
     return units.stream().filter(u -> touched.isEmpty() || touched.contains(u))
-        .map(u -> gate.run(u.service(), u.path().isEmpty() ? root : root.resolve(u.path()), effective(project, u.service()).quality(),
-            changed == null ? null : under(changed, u.path())))
+        .map(u -> {
+          Rules.Quality q = commands ? effective(project, u.service()).quality() : ownChecksOnly(effective(project, u.service()).quality());
+          return QualityGate.within(env == null || !commands ? RunEnv.NONE : env.runEnv(project, repoName, root, u.path(), q),
+              () -> gate.run(u.service(), u.path().isEmpty() ? root : root.resolve(u.path()), q,
+                  changed == null ? null : under(changed, u.path())));
+        })
         .toList();
   }
 

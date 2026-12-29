@@ -7,6 +7,7 @@ import com.devmap.agent.AgentService.QuotaReset;
 import com.devmap.agent.AgentService.Scheduled;
 import com.devmap.config.Project;
 import com.devmap.config.ProjectService;
+import com.devmap.env.EnvService;
 import com.devmap.jira.JiraPushService;
 import com.devmap.orchestration.Orchestrator;
 import com.devmap.proposal.Proposal;
@@ -71,6 +72,12 @@ public class TicketViews {
   private final Set<String> planned = ConcurrentHashMap.newKeySet();
   private volatile ScheduledExecutorService worker;
   private JiraPushService jira;
+  private EnvService environment;
+
+  @Autowired(required = false)
+  public void environment(EnvService env) {
+    this.environment = env;
+  }
 
   public TicketViews(TaskService tasks, AgentService agents, Orchestrator lane, TicketGitService dev, ProposalService proposals,
       ProjectService projects, SyncService sync, ApplicationEventPublisher events) {
@@ -174,6 +181,10 @@ public class TicketViews {
         gate(project, t), next(t), position, docs(s), holder);
   }
 
+  private String installing(String project, String id) {
+    return environment == null ? null : environment.installing(project, id);
+  }
+
   private boolean asksJira(String project, String id) {
     try {
       return jira != null && "push".equals(jira.card(project, id).state());
@@ -202,6 +213,9 @@ public class TicketViews {
       String who = run.role().equals("DEV") ? "Dev" : "SA";
       return run.kind().equals("quota") ? new Wait("quota", "Chờ hạn mức, " + who + " chạy lại lúc " + run.at(), null)
           : new Wait("ai", who + " gặp lỗi, tự thử lại lúc " + run.at(), null);
+    }
+    if (installing(project, t.id()) != null) { // BR-31: approved, nothing to do for the PMO meanwhile
+      return new Wait("env", "Đang cài " + installing(project, t.id()), null);
     }
     if (items.stream().anyMatch(i -> i.kind().equals("env"))) {
       return new Wait("env", "Môi trường trên máy chưa chạy được", null);
@@ -265,9 +279,10 @@ public class TicketViews {
               : " chưa push được")).toList()), null, t.updated()));
     }
     open.forEach(q -> out.add(item("question", q.id(), q.text(), null, q.id(), q.asked())));
-    if (f.envUnavailable() != null) {
+    if (f.envUnavailable() != null && installing(project, t.id()) == null) {
       Matcher m = STEP.matcher(f.envUnavailable().reason());
-      out.add(item("env", f.envUnavailable().since(), "Môi trường trên máy chưa chạy được", f.envUnavailable().reason(), m.find()
+      out.add(item("env", f.envUnavailable().since(), f.envUnavailable().reason().startsWith("Máy này thiếu")
+          ? "Máy này thiếu thứ cần để chạy test" : "Môi trường trên máy chưa chạy được", f.envUnavailable().reason(), m.find()
           ? m.group(1) : "bước kiểm thử", f.envUnavailable().since()));
     }
     if (f.agentError() != null) {
@@ -326,7 +341,7 @@ public class TicketViews {
 
   private static String fix(String kind) {
     return switch (kind) {
-      case "env" -> "Sửa môi trường rồi thử lại, hoặc bỏ qua bước này";
+      case "env" -> "Duyệt cài trên thẻ của ticket, hoặc tự cài rồi thử lại";
       case "agent_error", "stalled" -> "Bấm Chạy tiếp";
       case "base_conflict" -> "Để Dev thử lại, hoặc tự xử lý xung đột trên máy";
       case "sync_conflict" -> "Chọn bản giữ lại ở thanh đồng bộ";

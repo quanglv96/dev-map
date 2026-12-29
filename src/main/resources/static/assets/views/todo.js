@@ -3,6 +3,7 @@
 import { t } from "../i18n.js";
 import { actionButton, el, fill } from "../lib.js";
 import { gateQuestion, todo } from "../flow.js";
+import { envChoices } from "./env.js";
 
 const RED = ["env", "agent_error", "base_conflict", "sync_conflict", "overlap", "needs_pmo", "dependency", "stalled"];
 const GATE = ["env", "agent_error", "needs_pmo", "stalled", "question"];
@@ -30,6 +31,9 @@ export function choices(item, ctx) {
       return { title: t("head.questions", { n }), lines: [item.title], main: button(t("answerNow"), () => ctx.openTab("questions")), more: [] };
     }
     case "env":
+      if (ctx.env?.needs.length) {
+        return envChoices(ctx.env, ctx);
+      }
       return { lines: [item.detail], main: button(t("unblock.env_unavailable"), clear("env_unavailable")),
         more: [button(t("unblock.skip"), () => ctx.skipStep(item.subject))] };
     case "agent_error":
@@ -82,7 +86,7 @@ export function todoCard(box, view, ctx, picked, pick, error) {
     return null;
   }
   const c = choices(item, ctx);
-  if (ctx.waivable && GATE.includes(item.kind) && (item.kind !== "question" || gateQuestion(item.title))) { // D-106
+  if (ctx.waivable && !(item.kind === "env" && ctx.env?.needs.length) && GATE.includes(item.kind) && (item.kind !== "question" || gateQuestion(item.title))) { // D-106
     c.more = [...c.more, { label: t("waiveGate"), run: () => ctx.waive(item.kind === "question" ? item.title : ""), cls: "secondary" },
       { label: t("runGate"), run: ctx.runGate, cls: "secondary" }, { label: t("gateCard.log"), run: ctx.gateLog, cls: "link" }];
   }

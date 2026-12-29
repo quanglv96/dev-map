@@ -61,7 +61,7 @@ export function headline(view) {
   if (view.waitingOn === "quota") {
     return { key: "head.quota", params: { at: view.waitingUntil } };
   }
-  if (view.waitingOn === "queue") {
+  if (view.waitingOn === "queue" || view.waitingOn === "env" && !view.pmoItems.length) {
     return { key: "head.queue", params: { why: view.waitingReason } };
   }
   if (view.waitingOn === "ai") {

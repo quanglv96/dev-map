@@ -5,6 +5,7 @@ import com.devmap.audit.ActionSource;
 import com.devmap.config.Project;
 import com.devmap.config.ProjectService;
 import com.devmap.jira.JiraPushService;
+import com.devmap.env.EnvService;
 import com.devmap.orchestration.Orchestrator;
 import com.devmap.room.RoomService;
 import com.devmap.sync.SyncService;
@@ -35,6 +36,7 @@ import java.util.Optional;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -87,6 +89,12 @@ public class TelegramCommandRouter {
   private final TicketViews views;
   private final TicketGuard guard;
   private Clock clock = Clock.systemDefaultZone();
+  private EnvService environment;
+
+  @Autowired(required = false)
+  public void environment(EnvService env) {
+    this.environment = env;
+  }
 
   private Form form;
   private Form waitingForm;
@@ -576,6 +584,10 @@ public class TelegramCommandRouter {
       });
       case "answer" -> answered(msg, fallback, chosen, p, id, item(r).subject(), r.arg());
       case "retry" -> done(r, msg, fallback, chosen, () -> agents.clearFlag(p, id, r.arg()));
+      case "env_install" -> done(r, msg, fallback, chosen, () -> environment.install(p, id,
+          new EnvService.Approval(List.of(r.arg().split("\n")), null, null)));
+      case "env_recheck" -> done(r, msg, fallback, chosen, () -> environment.recheck(p, id));
+      case "env_skip" -> done(r, msg, fallback, chosen, () -> environment.skip(p, id));
       case "proceed" -> done(r, msg, fallback, chosen, () -> agents.answerQuestions(p, id, Map.of(), true));
       case "scope" -> done(r, msg, fallback, chosen, () -> agents.approveScope(p, id));
       case "implement" -> done(r, msg, fallback, chosen, () -> agents.implement(p, id));

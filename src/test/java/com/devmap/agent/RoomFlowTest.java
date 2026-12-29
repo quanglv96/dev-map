@@ -120,6 +120,7 @@ class RoomFlowTest {
   ProjectService projects;
   TaskService tasks;
   TicketGitService dev;
+  RuleService rules;
   AgentService agents;
   McpServer mcp;
   ProposalService proposals;
@@ -234,7 +235,7 @@ class RoomFlowTest {
       }
     };
     tasks = new TaskService(projects, taskRepo, masker, new RequestCleaner(), publish, git);
-    RuleService rules = new RuleService(projects, new RuleRepository(), new QualityGate());
+    rules = new RuleService(projects, new RuleRepository(), new QualityGate());
     Rules def = rules.projectDefault("shop");
     rules.saveDefault("shop", new Rules("maven", def.git(), new Rules.Quality(false, true, List.of("git status"), true, "java -version",
         false, "", 2), def.scope()));

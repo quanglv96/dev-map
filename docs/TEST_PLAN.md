@@ -632,3 +632,10 @@ Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotF
 - [x] BR-21, BR-23, BR-24: `BriefTest`, `BriefFlowTest`; BR-22, BR-26: `PromptHeadingsTest`; BR-25: `BriefFlowTest`, `ticket.test.js`.
 - [x] Ticket cũ dùng `analysis.md` đi tiếp được: `RoomFlowTest`, `StateFlowTest` chạy hết trên ticket có `analysis.md`; `BriefFlowTest`.
 - [ ] Với agent thật: SA viết `brief.md` khoảng một trang, đúng 5 mục, đủ nhóm case; Dev ghi mã `AC-n` vào test.
+
+## BRD tối ưu, GĐ4: môi trường
+- [x] SYNC-36, 37, 38; BR-28 → BR-35: `EnvFlowTest`; phiên bản, biến, compose: `ProjectToolsTest`; dữ liệu gửi từ thẻ: `ticket.test.js`.
+- [x] Chạy thật trên Windows (server tạm, dữ liệu mẫu, dự án đòi JDK 21, máy có JDK 17, không có Maven): một lần duyệt, tải từ nguồn chính thức,
+      cờ tự gỡ, Dev tự chạy tiếp, `mvn -q test` đạt và class sinh ra là Java 21.
+- [ ] Cài thật Node, Python; bật Docker compose; lưu biến vào kho khoá thật. Mới kiểm bằng giả lập.
+- [ ] macOS, Linux.

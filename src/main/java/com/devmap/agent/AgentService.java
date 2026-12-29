@@ -6,6 +6,7 @@ import com.devmap.agent.AgentSession.Role;
 import com.devmap.agent.ChatMessage.Step;
 import com.devmap.audit.AuditLog;
 import com.devmap.config.ProjectService;
+import com.devmap.env.EnvService;
 import com.devmap.git.GitService;
 import com.devmap.graph.GraphService;
 import com.devmap.secret.SecretMasker;
@@ -938,6 +939,13 @@ public class AgentService {
   /** mayRead: a question of the PMO that is still worth answering when another session holds the ticket (INV-3: it only reads). */
   private ChatMessage submit(String project, String id, Role role, Mode mode, String question, boolean fullScan, Trigger trigger,
       boolean withPmo, boolean mayRead) {
+    if (environment != null && role == Role.DEV && mode == Mode.ASK) { // BR-29: before the session, not at the gate
+      TaskStatus st = tasks.detail(project, id).task().status();
+      String missing = st == TaskStatus.READY || st == TaskStatus.IMPLEMENT ? environment.before(project, id) : null;
+      if (missing != null) {
+        throw new IllegalArgumentException(missing + ". Xem thẻ Việc cần bạn trên ticket");
+      }
+    }
     String key = key(project, id, role);
     if (!busy.add(key)) {
       throw new IllegalArgumentException("Agent " + role + " đang chạy cho " + id + "; chờ phiên này xong");
@@ -1818,6 +1826,32 @@ public class AgentService {
       return Files.readString(f);
     } catch (java.io.IOException e) {
       throw new NoSuchElementException("Không còn nhật ký đầu vào của phiên #" + no + " (ticket đã đóng hoặc phiên chưa chạy)");
+    }
+  }
+
+  private EnvService environment;
+
+  @Autowired(required = false)
+  public void environment(EnvService env) {
+    this.environment = env;
+  }
+
+  /** SYNC-36: the machine has what the ticket waited for (or the PMO goes on without it), so Dev starts with no further click. */
+  @EventListener
+  public void onEnvironmentReady(EnvService.Ready e) {
+    try {
+      Task t = tasks.detail(e.project(), e.taskId()).task();
+      // clearing the flag may have started Dev already (queue, autoStart)
+      if (busy(e.project(), e.taskId()) || t.status() != e.status() || !t.flags().blocking().isEmpty()) {
+        return;
+      }
+      if (t.status() == TaskStatus.IMPLEMENT) {
+        restart(e.project(), e.taskId(), t, "Môi trường trên máy đã được xử lý. Chạy quality gate rồi làm tiếp từ code hiện có.", RETRY_SA);
+      } else if (t.status() == TaskStatus.READY && !queueRuns.containsKey(e.project())) { // else its turn comes in the queue
+        implement(e.project(), e.taskId());
+      }
+    } catch (IllegalArgumentException | NoSuchElementException ex) {
+      // it cannot start for another reason, which the ticket shows
     }
   }
 

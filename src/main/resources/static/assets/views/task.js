@@ -734,12 +734,13 @@ async function readTicket(project, id, turn) {
   const detail = await api(base(project, id));
   const doc = requirementDoc(detail.docs);
   const has = (name) => (detail.docs.includes(name) ? readDoc(project, id, name) : "");
-  const [dev, info, activity, requirement, verify, summary] = await Promise.all([
+  const [dev, info, activity, requirement, verify, summary, env] = await Promise.all([
     api(`${base(project, id)}/dev`).catch(() => ({ repos: [] })),
     api(`/api/projects/${encodeURIComponent(project)}`),
     api(`/api/projects/${encodeURIComponent(project)}/agents`).catch(() => ({ working: {}, questions: {}, failed: [] })),
-    has(doc), has("verify.md"), has("summary.md")]);
-  return turn === lastRender ? { view, detail, doc, dev, info, activity, requirement, verify, summary } : null;
+    has(doc), has("verify.md"), has("summary.md"),
+    view.pmoItems.some((i) => i.kind === "env") ? api(`${base(project, id)}/env`).catch(() => null) : null]);
+  return turn === lastRender ? { view, detail, doc, dev, info, activity, requirement, verify, summary, env } : null;
 }
 
 /** What the card can do with this ticket (views/todo.js). */
@@ -760,7 +761,7 @@ function cardContext(project, d) {
   const approved = Number(task.checks?.approved_brief) || null;
   const confirming = task.status === "wait_confirm";
   return {
-    task, view, post: run, approve, push, reject, openTab: (name) => goTab(id, name),
+    task, view, env: d.env, post: run, approve, push, reject, openTab: (name) => goTab(id, name),
     waivable: waivable.length > 0 && (task.selfFixAttempts > 0 || Boolean(task.flags?.envUnavailable) || detail.questions.some((q) => gateQuestion(q.text))),
     waive: (reason) => waiveBox(boxes.form, project, task, dev, error, /lý do:\s*([^)]+)\)/i.exec(reason)?.[1].trim() ?? reason),
     runGate: () => run("/dev/gate"), gateLog: openDoc(project, id, "tests.md"),
@@ -928,7 +929,7 @@ function drawCards(project, d) {
     drawCards(project, d);
   };
   const ctx = cardContext(project, d);
-  regions.draw("todo", [view.pmoItems, view.readOnly, detail, dev, d.requirement, d.verify, chosen(view, page.picked)?.key, ctx.waivable], () => {
+  regions.draw("todo", [view.pmoItems, view.readOnly, detail, dev, d.requirement, d.verify, d.env, chosen(view, page.picked)?.key, ctx.waivable], () => {
     const box = el("div");
     page.pinned = todoCard(box, view, ctx, page.picked, pick, error);
     return box;

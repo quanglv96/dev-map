@@ -118,6 +118,16 @@ ngoài kế hoạch, hàm quá phức tạp hoặc quá dài, đoạn chép lạ
 Chỉnh ở **Cấu hình → Chất lượng code** hoặc mục `clean_code` trong `config.yml`. Bị chặn oan nhiều thì đổi mức `error` thành `warn`; mục có ngưỡng
 số thì tăng số, hoặc đặt 0 để tắt; tắt hẳn bằng `enabled: false`. `devmap doctor` cho biết repo nào thiếu công cụ định dạng, lint hoặc báo cáo coverage.
 
+### Khi máy thiếu thứ cần để chạy test
+
+Trước khi Dev làm, DevMap kiểm máy này có đủ JDK, Node, Maven, thư viện, biến môi trường, database cho gate không. Thiếu thì ticket hiện thẻ nêu tên, phiên bản, căn cứ, nơi tải, nơi để:
+
+- **Cài**: DevMap tải từ nguồn chính thức, kiểm checksum, để trong `~/.devmap/tools`. Không sửa `PATH`, `JAVA_HOME` của máy. Xong thì ticket tự chạy tiếp.
+- Ô trống: phiên bản (dự án không ghi) hoặc giá trị biến môi trường. Chỉ nhập giá trị của **môi trường test**; giá trị nằm trong kho khoá của máy.
+- **Tôi tự cài**: xem hướng dẫn, làm xong bấm **Kiểm tra lại**.
+- **Bỏ qua gate**: Dev vẫn làm, kết quả mang nhãn "Chưa kiểm".
+- Tắt kiểm tra này: chạy với `-Ddevmap.env.check=false`.
+
 ## 7. Dòng lệnh
 
 | Lệnh | Việc |

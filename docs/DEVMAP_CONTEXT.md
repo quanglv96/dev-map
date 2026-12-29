@@ -477,3 +477,4 @@ Xếp theo mức ảnh hưởng đến hướng phát triển thành trợ lý.
 | | | | |
 | 29/12/2026 | BRD tối ưu, GĐ2: một bản tóm tắt cho mọi kênh, `questions.json` + `ask_pmo`, lưu hàng đợi và lịch, khôi phục khi khởi động | Đã làm, D-117 → D-119 | Mục 10: các kênh hiện khác nhau, câu hỏi dò theo tiêu đề, mất hàng đợi khi khởi động lại |
 | 29/12/2026 | BRD tối ưu, GĐ3: `brief.md` cho ticket mới (ticket cũ giữ `analysis.md`), cột Test do code điền, màn hình ticket một thẻ việc, vẽ lại từng vùng | Đã làm, D-120 → D-122 | Mục 4, 5: chỗ nào ghi analysis.md thì ticket mới là brief.md. Mục 10: trang ngừng cập nhật khi đang gõ, kiểm chứng chỉ dò chữ "biên" |
+| 29/12/2026 | BRD tối ưu, GĐ4: kiểm môi trường trước phiên Dev, cài JDK/Node/Maven/Python vào `~/.devmap/tools` sau khi PMO duyệt, biến môi trường trong kho khoá | Đã làm, D-123, D-124 | Mục 10: thiếu môi trường chỉ lộ ra ở gate |

@@ -3,6 +3,7 @@ package com.devmap.ticket;
 import com.devmap.config.CleanCodeConfig;
 import com.devmap.config.Project;
 import com.devmap.config.RepoConfig;
+import com.devmap.env.EnvService;
 import com.devmap.git.GitService;
 import com.devmap.rule.QualityGate;
 import com.devmap.rule.RuleService;
@@ -26,6 +27,8 @@ import java.util.NoSuchElementException;
 import java.util.Set;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 
 /**
@@ -90,6 +93,14 @@ public class TicketGitService {
     this.git = git;
     this.rules = rules;
     this.events = events;
+  }
+
+  private EnvService environment;
+
+  /** BR-29: what this machine misses for the gate; absent in tests that need none. */
+  @Autowired(required = false)
+  public void environment(@Lazy EnvService env) {
+    this.environment = env;
   }
 
   /**
@@ -660,7 +671,14 @@ public class TicketGitService {
   /** trial: DevMap tries the simplified code (FR-243); a failure is rolled back by the caller, so it is no self-fix attempt of Dev. */
   private List<QualityGate.Result> gate(String project, String id, Actor actor, boolean trial) {
     QualityGate.checkCancelled(); // the session may have ended while this call waited for the lock
+    String missing = environment == null ? null : environment.before(project, id);
+    if (missing != null) { // BR-29: no command could run; the card asks the PMO
+      return List.of(new QualityGate.Result("Môi trường", List.of(new QualityGate.Step("environment", "", false, -1, 0, missing))));
+    }
     Stored s = tasks.stored(project, id);
+    String goWithout = environment == null ? null : s.task().checks().get(EnvService.SKIP);
+    boolean commands = goWithout == null || !environment.without(project, id);
+    boolean unchecked = !commands;
     DevState dev = tasks.devState(project, s);
     // dev.json also keeps repos of earlier rounds (a reopened ticket may touch fewer): only the ticket's repos now need the gate
     List<String> names = s.task().repos();
@@ -680,12 +698,22 @@ public class TicketGitService {
     for (RepoWork w : current) {
       Path wt = Path.of(w.worktree());
       String code = git.workTree(wt, w.branch()); // before the run: an edit made while the gate runs is not what passed
-      List<QualityGate.Result> results = new ArrayList<>(rules.runGate(project, w.repo(), wt, git.changedLines(wt, w.baseCommit())));
+      List<QualityGate.Result> results = new ArrayList<>(rules.runGate(project, w.repo(), wt, git.changedLines(wt, w.baseCommit()),
+          commands));
+      if (goWithout != null) {
+        List<QualityGate.Result> tolerated = results.stream().map(TicketGitService::withoutEnvironment).toList();
+        unchecked |= !tolerated.equals(results);
+        results = new ArrayList<>(tolerated);
+      }
       if (clean.enabled() && passes(results, skipped, w)) { // FR-231: only once the tests pass
         parts.add(cleanGate(project, s, w, code, clean, results));
       }
       List<String> failures = results.stream().flatMap(r -> r.steps().stream())
           .filter(st -> !st.passed() && !skipped.contains(st.name())).flatMap(st -> errors(st).stream()).distinct().toList();
+      if (environment != null) {
+        results.stream().flatMap(r -> r.steps().stream()).filter(st -> !st.passed())
+            .forEach(st -> environment.learn(project, w.repo(), st.output()));
+      }
       boolean passed = passes(results, skipped, w);
       CaseTests.add(proved, tests(wt, w), results);
       dev = dev.with(w.withGate(passed ? code : null, failures));
@@ -724,7 +752,10 @@ public class TicketGitService {
       tasks.caseTests(project, id, cases -> CaseTests.cells(cases, proved, evidence));
     }
     boolean passed = dev.repos().stream().filter(w -> names.contains(w.repo())).allMatch(w -> w.gateHead() != null);
-    if (passed && !trial && all.stream().allMatch(r -> r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())))) {
+    if (passed && !trial && unchecked) { // BR-31: the PMO chose to go on without the environment
+      tasks.check(project, id, Task.GATE_UNCHECKED, WAIVE.get("env") + ": " + goWithout, Actor.DEVMAP);
+    } else if (passed && !trial && all.stream().allMatch(r ->
+         r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())))) {
       tasks.check(project, id, Task.GATE_UNCHECKED, null, Actor.DEVMAP); // passed for real, not only on errors the PMO waived
     }
     if (passed && !trial) { // SYNC-33: the environment works and the self-fix is over
@@ -977,7 +1008,15 @@ public class TicketGitService {
   private static final java.util.regex.Pattern ENV = java.util.regex.Pattern.compile("(?i)(cannot connect to the docker daemon"
       + "|docker: command not found|docker daemon is not running|is the docker daemon running|could not find a valid docker environment"
       + "|connection refused|communications link failure|unknownhostexception|no route to host|could not connect to"
-      + "|connection timed out|testcontainers)");
+      + "|connection timed out|testcontainers|could not resolve placeholder|không tìm thấy lệnh trên máy chạy devmap"
+      + "|java_home (environment variable )?is (not|set to an invalid)|release version \\d+ not supported|invalid target release)");
+
+  /** BR-31 "Bỏ qua gate": a step that only fails for want of the environment does not hold the ticket; it proves nothing either. */
+  private static QualityGate.Result withoutEnvironment(QualityGate.Result r) {
+    return new QualityGate.Result(r.service(), r.steps().stream().map(st -> st.passed() || !ENV.matcher(st.output()).find() ? st
+        : new QualityGate.Step(st.name(), st.command(), true, st.exitCode(), st.millis(),
+            "Bỏ qua vì thiếu môi trường (PMO chọn): " + firstLine(st.output()))).toList());
+  }
 
   /**
    * AC-58 / FR-107: failed steps that only show a missing environment raise env_unavailable (the PMO retries or skips the step);
@@ -988,6 +1027,9 @@ public class TicketGitService {
         .toList();
     List<QualityGate.Step> env = bad.stream().filter(st -> ENV.matcher(st.output()).find()).toList();
     if (!bad.isEmpty() && env.size() == bad.size()) {
+      if (environment != null && environment.before(project, id) != null) {
+        return; // the card names what to install or fill in
+      }
       tasks.block(project, id, "env_unavailable", "Môi trường test không chạy được ở bước " + env.stream().map(QualityGate.Step::name)
           .distinct().toList() + ": " + firstLine(env.get(0).output()));
       return;

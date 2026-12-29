@@ -79,6 +79,22 @@ public class SecretMasker {
     return VALUE.matcher(value).matches();
   }
 
+  /** BR-34: values of project variables this machine holds; no pattern would know them. */
+  private final java.util.Set<String> known = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+  public void remember(String value) {
+    known.add(value);
+  }
+
+  /** A short value ("1", "test") is hidden only where it stands alone, or the text around it becomes unreadable. */
+  public static String hide(String text, String value) {
+    if (text == null || value.isBlank() || !text.contains(value)) {
+      return text;
+    }
+    return value.length() >= 6 ? text.replace(value, "[MASKED_ENV]")
+        : text.replaceAll("(?<![\\w])" + Pattern.quote(value) + "(?![\\w])", "[MASKED_ENV]");
+  }
+
   public Result mask(String text) {
     return mask(text, null);
   }
@@ -95,6 +111,12 @@ public class SecretMasker {
     }
     String out = text;
     int count = 0;
+    for (String value : known) {
+      if (out.contains(value)) {
+        out = hide(out, value);
+        count++;
+      }
+    }
     for (Rule r : rules) {
       Matcher m = r.pattern().matcher(out);
       StringBuilder sb = new StringBuilder();

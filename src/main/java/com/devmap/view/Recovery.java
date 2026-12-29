@@ -3,6 +3,7 @@ package com.devmap.view;
 import com.devmap.agent.AgentService;
 import com.devmap.config.Project;
 import com.devmap.config.ProjectService;
+import com.devmap.env.Toolbox;
 import com.devmap.orchestration.Orchestrator;
 import com.devmap.sync.SyncService;
 import com.devmap.sync.SyncService.SyncChanged;
@@ -15,6 +16,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
@@ -46,7 +48,13 @@ public class Recovery {
     this.sync = sync;
   }
 
+  @Autowired(required = false)
+  private Toolbox toolbox;
+
   public void start() {
+    if (toolbox != null) {
+      toolbox.clean(); // BR-35: an install that was cut off with the last run
+    }
     var timer = Executors.newSingleThreadScheduledExecutor(r -> {
       Thread t = new Thread(r, "devmap-recovery");
       t.setDaemon(true);

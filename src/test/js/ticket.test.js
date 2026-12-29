@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { answers, todo } from "../../main/resources/static/assets/flow.js";
 import { briefCases, changedSections, objects, requirementDoc } from "../../main/resources/static/assets/docview.js";
 import { createRegions } from "../../main/resources/static/assets/regions.js";
+import { approval } from "../../main/resources/static/assets/views/env.js";
 
 const view = (status, items = [], extra = {}) => ({ ticketId: "A", status, activity: null, waitingOn: items.length ? "pmo" : "ai", waitingReason: null,
   waitingUntil: null, nextSteps: [], gateResult: "not_run", readOnly: null, pmoItems: items.map((kind, i) => ({ key: `${kind}:${i}`, kind, title: kind,
@@ -85,4 +86,12 @@ test("BR-23 BR-24: results of the cases, and which document has them", () => {
   assert.equal(requirementDoc(["task.md", "brief.md"]), "brief.md");
   assert.equal(requirementDoc(["analysis.md", "plan.md"]), "analysis.md");
   assert.deepEqual(Object.keys(objects("brief.md", brief("x", "Chờ"))), ["AC-1", "AC-2"]);
+});
+
+test("BR-30 BR-34: the approval carries what the card showed and what the PMO typed, nothing else", () => {
+  const needs = [{ key: "node:?web", kind: "node", name: "Node.js", version: null, items: ["web"] }, { key: "jdk:21", kind: "jdk", name: "JDK", version: "21", items: ["api"] },
+    { key: "var:api:DB_URL", kind: "var", name: "DB_URL", version: null, items: [] }];
+  const typed = { "node:?web": " 20 ", "var:api:DB_URL": "x", "jdk:21": "ignored" };
+  assert.deepEqual(approval(needs, (k) => typed[k]), { keys: needs.map((n) => n.key), versions: { "web:node": "20" }, values: { "var:api:DB_URL": "x" } });
+  assert.equal(answers(view("ready", [], { waitingOn: "env", waitingReason: "Đang cài JDK 21" })).now.params.why, "Đang cài JDK 21");
 });

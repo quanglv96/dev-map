@@ -761,7 +761,7 @@ class AgentTools {
         continue;
       }
       Path wt = Path.of(w.worktree());
-      QualityGate.Step st = rules.runCommand("mutation", room.mutationCommand(), wt, 30);
+      QualityGate.Step st = rules.runCommand(s.project, repoName, "mutation", room.mutationCommand(), wt, 30);
       Matcher m = SCORE.matcher(st.output());
       double v = -1;
       while (m.find()) {
