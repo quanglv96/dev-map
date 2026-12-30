@@ -153,68 +153,24 @@ public class TicketGitService {
             + ", code bổ sung làm trên branch mới " + t.branch());
       }
     }
+    List<String> failed = new ArrayList<>();
     for (String name : t.repos()) {
       RepoConfig rc = repoConfig(p, name);
-      Path main = rc.dir();
-      String fetchError = fetchErrors.containsKey(name) ? fetchErrors.get(name) : git.fetch(main);
-      String base = git.resolveBranch(main, rc.baseBranch());
-      if (base == null) {
-        throw new IllegalStateException(name + ": không có nhánh nền " + rc.baseBranch());
-      }
-      RepoWork w = dev.repo(name);
-      // new branch: from the base where the old one was merged, else from the old one so its unmerged commits stay
-      String from = base;
-      String prev = w == null ? null : w.branch();
-      if (w != null && !dev.direct() && !prev.equals(t.branch())) {
-        from = merged.contains(name) || !git.branchExists(main, prev) ? base : git.tip(main, prev);
-        // nothing pushed from the new branch yet
-        w = new RepoWork(name, w.worktree(), t.branch(), w.baseBranch(), w.baseCommit(), null, null, w.pulledAt());
-      }
-      String current = git.currentBranch(main);
-      // direct: no checkout, code on the branch the repo is on (the one this ticket started on, once started)
-      String target = !dev.direct() ? t.branch() : w != null ? w.branch() : current;
-      if (target == null) {
-        throw new IllegalStateException(name + ": repo đang ở detached HEAD; checkout một nhánh trước");
-      }
-      String moved = dropOldWorktree(id, name, main, w);
-      // code is committed once, when the PMO confirms: this ticket's uncommitted code rides along the pull in a stash
-      boolean ours = target.equals(current) || current != null && current.equals(prev);
-      String kept = w != null && ours && !git.uncommitted(main).isEmpty()
-          ? git.stash(main, "devmap " + id + " " + name + ": code chưa commit") : null;
+      String fetchError = fetchErrors.containsKey(name) ? fetchErrors.get(name) : git.fetch(rc.dir());
       try {
-        if (!dev.direct()) { // from the main branch: check it out and pull it first, then (create and) switch to the ticket branch
-          checkoutInRepo(project, id, name, main, rc.baseBranch(), base);
-          git.fastForward(main, base);
+        dev = pullRepo(project, s, t, dev, rc, fetchError, merged.contains(name), actor);
+      } catch (IllegalStateException e) {
+        if (t.status() == TaskStatus.READY) {
+          throw e; // the ticket does not start: leave the other repos alone
         }
-        checkoutInRepo(project, id, name, main, target, from);
-        if (kept == null && !git.uncommitted(main).isEmpty()) { // code parked while another ticket had the repo, just put back
-          kept = git.stash(main, "devmap " + id + " " + name + ": code chưa commit");
-        }
-        if (target.equals(rc.baseBranch())) {
-          git.fastForward(main, base);
-        } else {
-          git.merge(main, base); // a fast-forward while the branch holds no commit of its own
-        }
-      } catch (RuntimeException e) {
-        throw restoreKept(main, target, base, kept, e);
+        dev = tasks.devState(project, s); // it may have failed after its own state was written
+        failed.add(e.getMessage().startsWith(name + ":") ? e.getMessage() : name + ": " + e.getMessage());
       }
-      if (kept != null) {
-        git.applyStash(main, kept);
-      }
-      String path = main.toString().replace('\\', '/');
-      w = w == null ? new RepoWork(name, path, target, rc.baseBranch(), null, null, null, null) : w.withWorktree(path);
-      dev = dev.with(w.withBase(base, now()));
-      repo.writeDevState(s.folder(), dev); // per repo: a later repo failing must not leave this one pointing at a removed worktree
-      if (moved != null) {
-        git.applyStash(main, moved);
-        tasks.history(s, actor, name, null, name + ": chuyển thay đổi chưa commit từ worktree cũ " + w.worktree()
-            + " vào repo service (stash " + moved.substring(0, 8) + ")");
-      }
-      tasks.history(s, actor, name, "pull nhánh nền trước khi làm (AIR-04)",
-          name + (dev.direct() ? ": pull nhánh nền " + rc.baseBranch() + " @" + base.substring(0, 8) + " vào nhánh hiện tại " + target
-          : ": checkout và pull nhánh nền " + rc.baseBranch() + " @" + base.substring(0, 8) + ", rồi chuyển sang " + target)
-          + (kept == null ? "" : ", giữ nguyên code chưa commit")
-          + (fetchError == null ? "" : " (fetch lỗi, dùng dữ liệu đã có: " + fetchError + ")"));
+    }
+    if (!failed.isEmpty()) { // D-133: the repos after a broken one are open all the same (a repo added when the ticket was reopened)
+      writeChanges(project, id);
+      tasks.changed(project, id);
+      throw new IllegalStateException(String.join("; ", failed));
     }
     repo.writeDevState(s.folder(), dev);
     if (t.status() == TaskStatus.READY) {
@@ -224,6 +180,73 @@ public class TicketGitService {
     events.publishEvent(new BasePulled(project));
     tasks.changed(project, id);
     return view(project, id);
+  }
+
+  /** One repo of {@link #start}: base branch pulled, ticket branch checked out, dev.json written. Returns the new state. */
+  private DevState pullRepo(String project, Stored s, Task t, DevState dev, RepoConfig rc, String fetchError, boolean merged,
+      Actor actor) {
+    String id = t.id();
+    String name = rc.name();
+    Path main = rc.dir();
+    String base = git.resolveBranch(main, rc.baseBranch());
+    if (base == null) {
+      throw new IllegalStateException(name + ": không có nhánh nền " + rc.baseBranch());
+    }
+    RepoWork w = dev.repo(name);
+    // new branch: from the base where the old one was merged, else from the old one so its unmerged commits stay
+    String from = base;
+    String prev = w == null ? null : w.branch();
+    if (w != null && !dev.direct() && !prev.equals(t.branch())) {
+      from = merged || !git.branchExists(main, prev) ? base : git.tip(main, prev);
+      // nothing pushed from the new branch yet
+      w = new RepoWork(name, w.worktree(), t.branch(), w.baseBranch(), w.baseCommit(), null, null, w.pulledAt());
+    }
+    String current = git.currentBranch(main);
+    // direct: no checkout, code on the branch the repo is on (the one this ticket started on, once started)
+    String target = !dev.direct() ? t.branch() : w != null ? w.branch() : current;
+    if (target == null) {
+      throw new IllegalStateException(name + ": repo đang ở detached HEAD; checkout một nhánh trước");
+    }
+    String moved = dropOldWorktree(id, name, main, w);
+    // code is committed once, when the PMO confirms: this ticket's uncommitted code rides along the pull in a stash
+    boolean ours = target.equals(current) || current != null && current.equals(prev);
+    String kept = w != null && ours && !git.uncommitted(main).isEmpty()
+        ? git.stash(main, "devmap " + id + " " + name + ": code chưa commit") : null;
+    try {
+      if (!dev.direct()) { // from the main branch: check it out and pull it first, then (create and) switch to the ticket branch
+        checkoutInRepo(project, id, name, main, rc.baseBranch(), base);
+        git.fastForward(main, base);
+      }
+      checkoutInRepo(project, id, name, main, target, from);
+      if (kept == null && !git.uncommitted(main).isEmpty()) { // code parked while another ticket had the repo, just put back
+        kept = git.stash(main, "devmap " + id + " " + name + ": code chưa commit");
+      }
+      if (target.equals(rc.baseBranch())) {
+        git.fastForward(main, base);
+      } else {
+        git.merge(main, base); // a fast-forward while the branch holds no commit of its own
+      }
+    } catch (RuntimeException e) {
+      throw restoreKept(main, target, base, kept, e);
+    }
+    if (kept != null) {
+      git.applyStash(main, kept);
+    }
+    String path = main.toString().replace('\\', '/');
+    w = w == null ? new RepoWork(name, path, target, rc.baseBranch(), null, null, null, null) : w.withWorktree(path);
+    DevState out = dev.with(w.withBase(base, now()));
+    repo.writeDevState(s.folder(), out); // per repo: a later repo failing must not leave this one pointing at a removed worktree
+    if (moved != null) {
+      git.applyStash(main, moved);
+      tasks.history(s, actor, name, null, name + ": chuyển thay đổi chưa commit từ worktree cũ " + w.worktree()
+          + " vào repo service (stash " + moved.substring(0, 8) + ")");
+    }
+    tasks.history(s, actor, name, "pull nhánh nền trước khi làm (AIR-04)",
+        name + (dev.direct() ? ": pull nhánh nền " + rc.baseBranch() + " @" + base.substring(0, 8) + " vào nhánh hiện tại " + target
+        : ": checkout và pull nhánh nền " + rc.baseBranch() + " @" + base.substring(0, 8) + ", rồi chuyển sang " + target)
+        + (kept == null ? "" : ", giữ nguyên code chưa commit")
+        + (fetchError == null ? "" : " (fetch lỗi, dùng dữ liệu đã có: " + fetchError + ")"));
+    return out;
   }
 
   /** In the background: a gate may hold the git lock for minutes, the Jira push must not wait for it. */
@@ -410,6 +433,47 @@ public class TicketGitService {
       String base = git.resolveBranch(main, w.baseBranch());
       if (base != null && !base.equals(w.baseCommit()) && !base.equals(git.mergeBase(main, base, git.tip(main, w.branch())))) {
         out.add(w.repo());
+      }
+    }
+    return out;
+  }
+
+  /** Commits somebody made by hand in a ticket's repo ("short-sha subject"), the files they changed, and the tip they were read at. */
+  public record HandWork(String repo, String head, List<String> commits, List<String> files) {
+  }
+
+  /**
+   * FR-28 / FR-77: commits on the ticket's branches after the given heads (repo → sha) that are the PMO's: not made by DevMap for this
+   * or another ticket (the commit of "Đồng ý push" is Dev's code), and not pulled with the base branch. Synchronized: never reads
+   * between a commit of DevMap and its record in dev.json.
+   */
+  public synchronized List<HandWork> handWork(String project, String id, Map<String, String> since) {
+    List<HandWork> out = new ArrayList<>();
+    Set<String> ours = null;
+    for (RepoWork w : tasks.devState(project, tasks.stored(project, id)).repos()) {
+      Path wt = Path.of(w.worktree());
+      String before = since.get(w.repo());
+      if (before == null || !Files.exists(wt)) {
+        continue;
+      }
+      String head = git.tip(wt, w.branch());
+      if (before.equals(head) || !git.hasCommit(wt, before)) { // gone after a history rewrite: nothing to compare against
+        continue;
+      }
+      if (ours == null) {
+        ours = new java.util.HashSet<>();
+        for (Stored s : tasks.stored(project)) {
+          DevState d = tasks.devState(project, s);
+          ours.addAll(d.commits());
+          d.repos().stream().map(RepoWork::pushedHead).filter(java.util.Objects::nonNull).forEach(ours::add); // older dev.json
+        }
+      }
+      Set<String> known = ours;
+      List<String> by = git.logExcept(wt, head, w.baseCommit() == null ? List.of(before) : List.of(before, w.baseCommit())).stream()
+          .filter(c -> !known.contains(c.split(" ", 2)[0])).toList();
+      if (!by.isEmpty()) {
+        out.add(new HandWork(w.repo(), head, by.stream().map(c -> c.substring(0, 7) + c.substring(c.indexOf(' '))).toList(),
+            git.filesOf(wt, by.stream().map(c -> c.split(" ", 2)[0]).toList())));
       }
     }
     return out;
@@ -618,7 +682,8 @@ public class TicketGitService {
       git.commitParked(Path.of(w.worktree()), w.branch(), text);
     }
     DevState dev = tasks.devState(project, s);
-    repo.writeDevState(s.folder(), dev.withApproved(dev.approved().stream().filter(a -> !a.startsWith(repoName + ":")).toList()));
+    repo.writeDevState(s.folder(), dev.withApproved(dev.approved().stream().filter(a -> !a.startsWith(repoName + ":")).toList())
+        .withCommit(git.tip(Path.of(w.worktree()), w.branch())));
     tasks.history(s, actor, repoName, "git.commit_template, scope",
         repoName + ": commit \"" + text + "\" (" + check.files().size() + " file)");
     writeChanges(project, id);
@@ -709,7 +774,7 @@ public class TicketGitService {
         parts.add(cleanGate(project, s, w, code, clean, results));
       }
       List<String> failures = results.stream().flatMap(r -> r.steps().stream())
-          .filter(st -> !st.passed() && !skipped.contains(st.name())).flatMap(st -> errors(st).stream()).distinct().toList();
+          .filter(st -> !st.passed() && !Task.Flags.skips(skipped, st.name())).flatMap(st -> errors(st).stream()).distinct().toList();
       if (environment != null) {
         results.stream().flatMap(r -> r.steps().stream()).filter(st -> !st.passed())
             .forEach(st -> environment.learn(project, w.repo(), st.output()));
@@ -752,10 +817,14 @@ public class TicketGitService {
       tasks.caseTests(project, id, cases -> CaseTests.cells(cases, proved, evidence));
     }
     boolean passed = dev.repos().stream().filter(w -> names.contains(w.repo())).allMatch(w -> w.gateHead() != null);
+    List<String> notPassed = all.stream().flatMap(r -> r.steps().stream()).filter(st -> !st.passed()).map(QualityGate.Step::name)
+        .distinct().toList();
+    List<String> without = notPassed.stream().filter(n -> Task.Flags.skips(skipped, n)).toList();
     if (passed && !trial && unchecked) { // BR-31: the PMO chose to go on without the environment
       tasks.check(project, id, Task.GATE_UNCHECKED, WAIVE.get("env") + ": " + goWithout, Actor.DEVMAP);
-    } else if (passed && !trial && all.stream().allMatch(r ->
-         r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())))) {
+    } else if (passed && !trial && !without.isEmpty()) { // SYNC-35: a step the PMO skipped is not a step that passed
+      tasks.check(project, id, Task.GATE_UNCHECKED, WAIVE.get("env") + ": bỏ qua " + String.join(", ", without), Actor.DEVMAP);
+    } else if (passed && !trial && notPassed.isEmpty()) {
       tasks.check(project, id, Task.GATE_UNCHECKED, null, Actor.DEVMAP); // passed for real, not only on errors the PMO waived
     }
     if (passed && !trial) { // SYNC-33: the environment works and the self-fix is over
@@ -788,7 +857,7 @@ public class TicketGitService {
   }
 
   private static boolean passes(List<QualityGate.Result> results, List<String> skipped, RepoWork w) {
-    return results.stream().allMatch(r -> r.steps().stream().allMatch(st -> st.passed() || skipped.contains(st.name())
+    return results.stream().allMatch(r -> r.steps().stream().allMatch(st -> st.passed() || Task.Flags.skips(skipped, st.name())
         || waived(st, w.waived())));
   }
 
@@ -1023,7 +1092,8 @@ public class TicketGitService {
    * any other failure is one more self-fix attempt of Dev.
    */
   private void failed(String project, String id, List<QualityGate.Result> all, List<String> skipped) {
-    List<QualityGate.Step> bad = all.stream().flatMap(r -> r.steps().stream()).filter(st -> !st.passed() && !skipped.contains(st.name()))
+    List<QualityGate.Step> bad = all.stream().flatMap(r -> r.steps().stream())
+        .filter(st -> !st.passed() && !Task.Flags.skips(skipped, st.name()))
         .toList();
     List<QualityGate.Step> env = bad.stream().filter(st -> ENV.matcher(st.output()).find()).toList();
     if (!bad.isEmpty() && env.size() == bad.size()) {

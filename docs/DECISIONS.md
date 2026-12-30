@@ -1143,3 +1143,27 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
 - "Làm" tạo đúng một ticket MAINT kèm `brief.md` nháp rồi cho SA phân tích. Bản nháp thiếu cột "Phải xử lý thế nào" nên không gửi duyệt được khi SA chưa
   viết đủ. Không bước nào tự sửa code.
 - **Quay về bản cũ:** `knowledge/` và `output/` bị bỏ qua, không mất. Ticket `assist` sẽ hiện như ticket code thường ở bản cũ: đừng chạy tiếp chúng ở đó.
+
+## D-131 Bù phần còn thiếu của BRD tối ưu (BR-11, BR-28, INV-8, mục 2, Q1)
+- **Bỏ qua một bước gate** ("Bỏ qua bước này", AC-58) cũng là "Chưa kiểm": bước lỗi được bỏ qua thì gate cho đi tiếp nhưng mang nhãn
+  "thiếu môi trường: bỏ qua <bước>". Nhãn mất khi mọi bước đạt thật. Lý do luôn là thiếu môi trường vì nút này chỉ hiện khi môi trường lỗi.
+- Bước bỏ qua từ Telegram lưu dạng "bước: lý do"; trước đây không khớp tên bước nên bỏ qua không có tác dụng. Nay nhận cả hai dạng.
+- Ticket đã xong bằng cách bỏ qua một bước trước bản này không được gắn nhãn lại.
+- **INV-8** nằm trong `TicketViews.violations`: bản tóm tắt các kênh đang đọc phải khớp bản tính lại từ dữ liệu.
+- **BR-11:** Tạm dừng và Đổi trạng thái bằng tay cũng được ghi ra `<home>/runtime` khi bắt đầu; tắt giữa chừng thì lần khởi động sau làm nốt.
+- **Số liệu theo mức** (Cấu hình → Token, Chất lượng theo tháng): tính trên ticket xong trong tháng, theo mức lúc xong; có bug = PMO báo bug sau
+  đó, tính tới hôm nay; chi phí là trung vị USD quy đổi của cả đời ticket. Ticket Hỏi, Tài liệu, Quét có dòng riêng.
+
+## D-132 Commit do DevMap tạo không phải "PMO tự sửa code" (FR-28, FR-77, AC-65)
+- Lỗi: DevMap commit code của Dev khi PMO bấm "Đồng ý push", bộ quét mỗi phút thấy commit mới và báo nhầm là PMO tự sửa.
+- `dev.json` có thêm `commits`: mọi commit DevMap tạo cho ticket. Khi tìm commit của PMO, bỏ qua `commits` và `pushed_head` của mọi ticket trong dự
+  án, và commit đã nằm trong nhánh nền vừa pull. Không quét ticket đang push. Bộ quét và phiên Dev dùng chung `TicketGitService.handWork`.
+- Commit PMO tự làm ngoài DevMap (kể cả commit nâng phiên bản) vẫn được báo.
+- **Quay về bản cũ:** bản cũ không đọc được `dev.json` có trường `commits`; phải xoá trường này ở các ticket đã chạy bằng bản mới.
+
+## D-133 Một repo pull lỗi không chặn các repo khác của ticket (FR-24)
+- Lỗi: ticket mở lại có thêm repo; repo đầu không pull được (commit đã push bị amend bằng tay) thì DevMap bỏ luôn các repo sau. Dev thấy "ticket chưa
+  mở branch ở repo này" và hỏi PMO mở repo mãi, khởi động lại cũng không hết.
+- Ticket đang triển khai: mở mọi repo mở được rồi mới báo các repo lỗi. Ticket còn Sẵn sàng: vẫn dừng ở repo lỗi đầu tiên.
+- Lỗi pull nói rõ local và origin lệch mấy commit. DevMap không tự sửa nhánh bị lệch: đó là lịch sử git của PMO.
+- Repo mới thêm có file chưa commit vẫn bị từ chối, để thay đổi của PMO không lẫn vào commit của ticket.

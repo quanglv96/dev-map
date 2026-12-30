@@ -152,6 +152,74 @@ class RestartTest {
   }
 
   @Test
+  @DisplayName("BR-11 stopped in the middle of a pause or a manual move: finished on start, schedules gone, once")
+  void aCutPauseOrMoveIsCompleted() throws Exception {
+    String paused = f.implementing("S-P");
+    String moved = f.tasks.create("shop", "FEAT", "S-M", "Đổi tay", "Đổi tay").task().id();
+    ready(moved, "payment-service");
+    f.tasks.ask("shop", moved, Actor.DEV, null, List.of("Câu 1?"));
+    Files.createDirectories(runtime().getParent());
+    Files.writeString(runtime(), "{\"waits\":[{\"token\":\"t\",\"ticket\":\"" + moved + "\",\"role\":\"DEV\",\"kind\":\"quota\",\"at\":"
+        + "9999999999,\"mode\":\"ASK\",\"question\":\"x\"}],\"closing\":[{\"ticket\":\"" + paused + "\",\"to\":\"paused\"},{\"ticket\":\""
+        + moved + "\",\"to\":\"analysis\",\"reason\":\"làm lại\",\"keep_questions\":false}]}");
+    Recovery r = restart();
+    assertThat(r.recover("shop")).isEmpty();
+    assertThat(f.status(paused)).isEqualTo(TaskStatus.PAUSED);
+    assertThat(f.tasks.detail("shop", paused).task().previousStatus()).isEqualTo(TaskStatus.IMPLEMENT);
+    assertThat(f.status(moved)).isEqualTo(TaskStatus.ANALYSIS);
+    assertThat(f.tasks.questions("shop", moved)).isEmpty();
+    assertThat(f.agents.waitingQuota("shop", moved)).isFalse();
+    assertThat(f.history(moved)).contains("làm nốt", "làm lại");
+    assertThat(runtime()).doesNotExist();
+    String history = f.history(moved);
+    assertThat(r.recover("shop")).isEmpty();
+    assertThat(f.history(moved)).isEqualTo(history);
+  }
+
+  @Test
+  @DisplayName("BR-11 while a pause or a manual move runs it is on disk, afterwards not")
+  void aMoveUnderWayIsOnDisk() throws Exception {
+    String id = f.implementing("S-D");
+    List<String> seen = new java.util.ArrayList<>();
+    f.fake.scripts.add(c -> {
+      Thread t = new Thread(() -> f.agents.pause("shop", id));
+      t.start();
+      for (int i = 0; i < 100 && seen.isEmpty(); i++) {
+        try {
+          Thread.sleep(50);
+          String now = Files.exists(runtime()) ? Files.readString(runtime()) : "";
+          if (now.contains("\"paused\"")) {
+            seen.add(now);
+          }
+        } catch (Exception e) {
+          throw new IllegalStateException(e);
+        }
+      }
+      return "xong";
+    });
+    f.agents.ask("shop", id, "dev", "Làm tiếp", false);
+    for (int i = 0; i < 200 && f.status(id) != TaskStatus.PAUSED; i++) {
+      Thread.sleep(50);
+    }
+    assertThat(f.status(id)).isEqualTo(TaskStatus.PAUSED);
+    assertThat(seen).hasSize(1);
+    for (int i = 0; i < 100 && Files.exists(runtime()); i++) {
+      Thread.sleep(50);
+    }
+    assertThat(runtime()).doesNotExist();
+  }
+
+  @Test
+  @DisplayName("INV-8 a channel that still reads an old summary is found")
+  void anOldSummaryIsFound() {
+    String id = f.implementing("S-I8");
+    assertThat(f.views.violations("shop")).isEmpty();
+    f.put(id, "cancelled"); // changed behind DevMap's back: nothing told the summary
+    assertThat(f.views.violations("shop")).anyMatch(v -> v.startsWith("INV-8 " + id));
+    assertThat(f.views.violations("shop")).noneMatch(v -> v.startsWith("INV-8")); // looked at again: right
+  }
+
+  @Test
   @DisplayName("SYNC-46 machine A closed the ticket and B pulled it: B drops its schedule and shows nothing for the PMO")
   void closedOnAnotherMachine() {
     String id = f.implementing("S-46");

@@ -144,9 +144,9 @@ public class TicketViews {
     views.put(key, now);
     if (old != null) {
       events.publishEvent(new ViewChanged(project, before, now.revision(), now));
-      if (!old.status().equals(now.status())) {
-        touchWaiting(project);
-      }
+    }
+    if (old == null || !old.status().equals(now.status())) { // a ticket seen for the first time may hold a repo already
+      touchWaiting(project);
     }
     return now;
   }
@@ -464,12 +464,18 @@ public class TicketViews {
   public List<String> violations(String project) {
     List<String> out = new ArrayList<>();
     List<String> queue = tasks.queueIds(project);
+    list(project); // works off what is marked as changed; that may mark tickets waiting for others
+    Map<String, TicketView> shown = new TreeMap<>(); // what every channel reads: the page, Telegram, the tray, the file of the CLI
+    list(project).forEach(v -> shown.put(v.ticketId(), v));
     for (Stored s : tasks.stored(project)) {
       Task t = s.task();
       TicketView v = get(project, t.id());
       String at = " " + t.id() + ": ";
       boolean asks = tasks.allQuestions(project, t.id()).stream().anyMatch(Question::open);
       List<String> kinds = v.pmoItems().stream().map(PmoItem::kind).toList();
+      TicketView seen = shown.get(t.id());
+      check(out, v.status().equals(t.status().code()) && (seen == null || seen.status().equals(v.status())
+          && seen.pmoItems().equals(v.pmoItems())), "INV-8" + at + "các kênh đang đọc bản tóm tắt cũ");
       if (t.status().isClosed()) {
         check(out, v.pmoItems().isEmpty() && !asks && t.flags().blocking().isEmpty() && t.flags().openProposals() == 0,
             "INV-1" + at + "ticket đã đóng còn việc chờ PMO");

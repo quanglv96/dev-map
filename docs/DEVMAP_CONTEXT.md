@@ -480,3 +480,4 @@ Xếp theo mức ảnh hưởng đến hướng phát triển thành trợ lý.
 | 29/12/2026 | BRD tối ưu, GĐ4: kiểm môi trường trước phiên Dev, cài JDK/Node/Maven/Python vào `~/.devmap/tools` sau khi PMO duyệt, biến môi trường trong kho khoá | Đã làm, D-123, D-124 | Mục 10: thiếu môi trường chỉ lộ ra ở gate |
 | 29/12/2026 | BRD tối ưu, GĐ5: sáu mức xử lý, luồng `assist` không ra code, nâng mức theo diff thật, Sửa nhỏ do DevMap tự kiểm, phân loại tin nhắn | Đã làm, D-125 → D-127 | Mục 3, 5, 10: phần nói về mức rủi ro theo từ khoá không còn đúng |
 | 29/12/2026 | BRD tối ưu, GĐ6: quét dự án ghi rõ phần chưa đọc, tài liệu dự án, đề xuất Làm / Để sau / Bỏ, xuất tài liệu vào repo | Đã làm, D-128 → D-130 | Mục 5, 8: đã có việc không ra code; package mới `knowledge` |
+| 30/12/2026 | BRD tối ưu, bù phần thiếu: bỏ qua một bước gate cũng là "Chưa kiểm", INV-8, làm nốt Tạm dừng / đổi trạng thái bị ngắt, số liệu theo mức xử lý | Đã làm, D-131 | Mục 10: không còn chỗ gate bị bỏ qua mà hiện Đạt |

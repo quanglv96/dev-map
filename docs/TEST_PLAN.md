@@ -650,3 +650,15 @@ Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotF
 - [x] Trên trình duyệt (server tạm, dữ liệu mẫu, không agent): form ẩn lựa chọn code, tab Kết quả, đổi phiên bản, xuất vào repo, duyệt, trang Tài liệu và
       đề xuất, Bỏ, Làm.
 - [ ] Với agent thật: chất lượng tài liệu và đề xuất, số module đọc được trong một phiên, token đã dùng.
+
+## BRD tối ưu, bù phần thiếu (D-131)
+- [x] SYNC-35 khi bỏ qua một bước: `RoomFlowTest.envDownSkipStepIsRecordedInVerify`, `ClosingFlowTest.skippedStepStaysUnchecked`.
+- [x] BR-11 tắt giữa lúc tạm dừng, đổi trạng thái: `RestartTest`. INV-8: `RestartTest.anOldSummaryIsFound`, `TelegramFlowTest.everyChannelSaysTheSame`.
+- [x] Mục 2 và Q1, số liệu theo mức: `ClosingFlowTest.qualityByLevel`.
+- [ ] Trên trình duyệt: bảng theo mức trong Cấu hình → Chất lượng theo tháng.
+
+## Báo nhầm "PMO tự sửa code" (D-132)
+- [x] `RoomFlowTest.commitsDevMapMakesAreNotPmoEdits`; commit PMO thật vẫn báo: `pmoHandEditsAndBugsAfterDeployReachSa`, `pmoEditWhileWaitingForApprovalVerifiesAgain`.
+
+## Một repo pull lỗi không chặn repo khác (D-133)
+- [x] `TicketGitServiceTest.aRepoThatCannotBePulledDoesNotKeepTheOthersClosed`.

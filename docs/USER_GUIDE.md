@@ -113,7 +113,7 @@ Tab **Tài liệu và đề xuất** của dự án:
 
 Gate chạy cho mọi service mà ticket chạm: kiểm tách lớp Controller → Service → Repository (chỉ chặn vi phạm trong file ticket sửa; vi phạm cũ được liệt kê để làm ticket riêng), lệnh phân tích tĩnh, unit test.
 Lệnh lấy từ rule của service (preset theo loại dự án). Lệnh `mvn …`/`gradle …` tự chạy qua wrapper của repo (`mvnw`/`gradlew`) nếu có; wrapper hỏng thì gate tự chạy lại bằng `mvn`/`gradle` cài sẵn. Máy không có cả hai thì gate báo file wrapper cần sửa hoặc công cụ cần cài.
-**Bỏ qua quality gate** phải chọn lý do: thiếu môi trường, repo không có test, test lỗi sẵn, gấp, hoặc khác (ghi rõ). Ticket mang nhãn **Chưa kiểm** tới cả sau khi xong; nhãn chỉ mất khi gate chạy thật và mọi bước đều đạt.
+**Bỏ qua quality gate** phải chọn lý do: thiếu môi trường, repo không có test, test lỗi sẵn, gấp, hoặc khác (ghi rõ). Ticket mang nhãn **Chưa kiểm** tới cả sau khi xong; nhãn chỉ mất khi gate chạy thật và mọi bước đều đạt. Bấm **Bỏ qua bước này** khi môi trường lỗi cũng mang nhãn này.
 Kiểm bằng dòng lệnh: `devmap rules check nyxhub --repo order-service`.
 
 ### Cổng gọn và bước rút gọn
@@ -275,6 +275,7 @@ Ticket cũ được chuyển sang trạng thái mới tự động khi DevMap kh
   - **Đọc cache** lớn là bình thường: mỗi lượt agent đọc lại toàn bộ ngữ cảnh, phần đã cache tính khoảng 1/10 giá.
   - **Quy theo giá** là con số để so sánh chi phí: vào + 0,1 × đọc cache + 1,25 × ghi cache + 5 × ra.
   - **Thành phần** là ước tính, dùng để biết phần nào nặng: system prompt, từng tài liệu, graph, kết quả từng công cụ.
+- **Chất lượng theo tháng** (cùng trang Cấu hình): số lần mở lại vì bug, và với ticket xong trong tháng theo từng mức xử lý: bao nhiêu ticket có bug sau khi xong, chi phí trung vị. Dùng để so "Sửa nhỏ" với các mức khác.
 - Baseline và kết quả tối ưu: `docs/TOKEN_BASELINE.md`.
 
 ## 13. Đọc tài liệu ticket

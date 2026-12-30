@@ -1248,7 +1248,53 @@ public class TaskService {
 
   /** FR-115: quality of a project in a month (yyyy-MM), counted from the history.md lines DevMap writes. */
   public record Quality(String month, int tickets, int verified, int firstPass, int pmoRejected, int reopenedForBug,
-      double avgSelfFix, java.util.Map<String, Long> avgTokensByRisk, CleanStats clean) {
+      double avgSelfFix, java.util.Map<String, Long> avgTokensByRisk, CleanStats clean, List<LevelStats> byLevel) {
+  }
+
+  /**
+   * BRD §2 / Q1, over the tickets that were done in the month, by the level they had then: how many the PMO reported a bug on later (up
+   * to today), and the median cost of one ticket over its whole life.
+   */
+  public record LevelStats(Level level, int done, int bugAfter, double medianUsd) {
+  }
+
+  private static final String LEVEL_NAME = "(" + String.join("|", Arrays.stream(Level.values())
+      .flatMap(l -> java.util.stream.Stream.of(l.label(), l.name())).toList()) + ")";
+  private static final Pattern LEVEL_CHANGE = Pattern.compile(LEVEL_NAME + " → " + LEVEL_NAME);
+  private static final Pattern DONE_LINE = Pattern.compile("(Chuyển trạng thái|Đổi trạng thái bằng tay) \\w+ → done\\b");
+
+  private List<LevelStats> byLevel(String project, String month) {
+    Map<String, Double> usd = new java.util.HashMap<>();
+    new com.devmap.agent.TokenLog().read(dir(project)).forEach(e -> usd.merge(e.ticket(), e.costUsd(), Double::sum));
+    Map<Level, List<Double>> costs = new java.util.EnumMap<>(Level.class);
+    Map<Level, Integer> bugs = new java.util.EnumMap<>(Level.class);
+    for (Stored s : repo.list(dir(project))) {
+      List<String> lines = repo.readDoc(s.folder(), "history.md").orElse("").lines().toList();
+      int at = 0;
+      while (at < lines.size() && !(lines.get(at).startsWith("- " + month) && DONE_LINE.matcher(lines.get(at)).find())) {
+        at++;
+      }
+      if (at == lines.size()) {
+        continue;
+      }
+      List<String> after = lines.subList(at + 1, lines.size());
+      Level level = after.stream().map(LEVEL_CHANGE::matcher).filter(Matcher::find).findFirst().map(m -> levelNamed(m.group(1)))
+          .orElse(Level.of(s.task())); // raised since: the level it had when it was done is the first one changed from
+      costs.computeIfAbsent(level, k -> new ArrayList<>()).add(usd.getOrDefault(s.task().id(), 0.0));
+      bugs.merge(level, after.stream().anyMatch(l -> l.contains("Báo bug bugs/")) ? 1 : 0, Integer::sum);
+    }
+    return costs.entrySet().stream().map(e -> new LevelStats(e.getKey(), e.getValue().size(), bugs.get(e.getKey()), median(e.getValue())))
+        .toList();
+  }
+
+  private static Level levelNamed(String text) {
+    return Arrays.stream(Level.values()).filter(l -> l.label().equals(text) || l.name().equals(text)).findFirst().orElseThrow();
+  }
+
+  private static double median(List<Double> values) {
+    List<Double> v = values.stream().sorted().toList();
+    int mid = v.size() / 2;
+    return v.size() % 2 == 1 ? v.get(mid) : (v.get(mid - 1) + v.get(mid)) / 2;
   }
 
   private static final Pattern TOKENS = Pattern.compile("token vào (\\d+) \\(cache đọc \\d+\\), ra (\\d+)");
@@ -1292,7 +1338,7 @@ public class TaskService {
     java.util.Map<String, Long> avg = new java.util.TreeMap<>();
     tokens.forEach((k, v) -> avg.put(k, v[1] == 0 ? 0 : v[0] / v[1]));
     return new Quality(month, tickets, verified, firstPass, rejected, bugs, tickets == 0 ? 0 : (double) selfFix / tickets, avg,
-        cleanStats(histories));
+        cleanStats(histories), byLevel(project, month));
   }
 
   // ---------------------------------------------------------------- pause, resume, cancel, restore (group H)
@@ -1919,7 +1965,7 @@ public class TaskService {
     return new DevState(dev.repos().stream().map(w -> Files.exists(Path.of(w.worktree())) ? w
         : known.stream().filter(r -> r.name().equals(w.repo()) && r.path() != null && !r.path().isBlank()).findFirst()
             .map(r -> w.withWorktree(r.dir().toString().replace('\\', '/'))).orElse(w)).map(this::healBase).toList(),
-        dev.approved(), dev.direct(), dev.options());
+        dev.approved(), dev.direct(), dev.options(), dev.commits());
   }
 
   /**

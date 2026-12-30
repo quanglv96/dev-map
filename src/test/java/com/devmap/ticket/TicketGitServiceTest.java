@@ -568,4 +568,29 @@ class TicketGitServiceTest {
     assertThat(git.currentBranch(repos.resolve("order-service"))).isEqualTo("feature/NYX-7-hoan-tien");
     assertThat(tasks.detail("shop", id).task().branch()).isEqualTo("feature/NYX-7-hoan-tien");
   }
+
+  /** D-133: a reopened ticket got a new repo while the pushed commit of the first one was amended by hand: the new repo opens anyway. */
+  @Test
+  void aRepoThatCannotBePulledDoesNotKeepTheOthersClosed() throws Exception {
+    String id = readyTicket();
+    dev.setDirect("shop", id, true, Actor.PMO);
+    Path order = repos.resolve("order-service");
+    Path payment = repos.resolve("payment-service");
+    git.run(order, "checkout", "-q", "test");
+    git.run(payment, "checkout", "-q", "main");
+    tasks.setRepos("shop", id, List.of("order-service"), Actor.PMO);
+    dev.start("shop", id, Actor.DEV);
+    SampleRepos.commit(order, "test", Map.of("A.md", "a\n"));
+    git.run(order, "push", "-q", "origin", "test");
+    git.run(order, "checkout", "-q", "test"); // the helper goes back to main
+    git.run(order, "commit", "-q", "--amend", "-m", "amended after the push");
+    Files.writeString(order.resolve("wip.txt"), "wip\n");
+
+    tasks.setRepos("shop", id, List.of("order-service", "payment-service"), Actor.PMO);
+    assertThatThrownBy(() -> dev.start("shop", id, Actor.DEV)).hasMessageContaining("order-service: ")
+        .hasMessageContaining("local có 1 commit chưa push").hasMessageNotContaining("hint:");
+    assertThat(dev.view("shop", id).repos()).extracting(TicketGitService.RepoView::repo)
+        .containsExactlyInAnyOrder("order-service", "payment-service");
+    assertThat(order.resolve("wip.txt")).exists();
+  }
 }

@@ -65,6 +65,11 @@ public record Task(
       skippedSteps = skippedSteps == null ? List.of() : List.copyOf(skippedSteps);
     }
 
+    /** An entry of skippedSteps is the step's name, or "name: reason" when the PMO typed one (Telegram). */
+    public static boolean skips(List<String> skipped, String step) {
+      return skipped.stream().anyMatch(s -> s.equals(step) || s.startsWith(step + ":"));
+    }
+
     /** FR-100: the blocking flags that need the PMO now ("Cần bạn xử lý"); depends_on only informs, it clears by itself. */
     public List<String> blocking() {
       List<String> out = new java.util.ArrayList<>();

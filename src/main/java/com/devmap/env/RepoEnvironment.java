@@ -2,6 +2,7 @@ package com.devmap.env;
 
 import com.devmap.rule.QualityGate;
 import com.devmap.rule.Rules;
+import com.devmap.ticket.Task;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -47,13 +48,13 @@ public class RepoEnvironment {
   /** The commands the gate runs for a service, the install of its libraries included. */
   private static List<String> commands(Rules.Quality q, Path dir, List<String> skipped) {
     List<String> out = new ArrayList<>();
-    if (q.staticAnalysis() && !skipped.contains("static")) {
+    if (q.staticAnalysis() && !Task.Flags.skips(skipped, "static")) {
       q.staticCommands().stream().filter(c -> QualityGate.runs(c, dir)).forEach(out::add);
     }
-    if (q.unitTest() && !skipped.contains("unit_test")) {
+    if (q.unitTest() && !Task.Flags.skips(skipped, "unit_test")) {
       out.add(q.unitTestCommand());
     }
-    if (q.integrationTest() && !skipped.contains("integration_test")) {
+    if (q.integrationTest() && !Task.Flags.skips(skipped, "integration_test")) {
       out.add(q.integrationTestCommand());
     }
     out.removeIf(c -> c == null || c.isBlank());
@@ -119,7 +120,7 @@ public class RepoEnvironment {
     }
     if (!commands.isEmpty()) {
       out.addAll(variables(project, repoName, dir, at));
-      services(project, repoName, root, dir, at, q.integrationTest() && !skipped.contains("integration_test")).ifPresent(out::add);
+      services(project, repoName, root, dir, at, q.integrationTest() && !Task.Flags.skips(skipped, "integration_test")).ifPresent(out::add);
     }
     return out;
   }

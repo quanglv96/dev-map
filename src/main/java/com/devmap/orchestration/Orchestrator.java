@@ -595,7 +595,8 @@ public class Orchestrator {
       }
       for (Task t : tasks.list(p.name())) {
         boolean waiting = t.status() == TaskStatus.WAIT_CONFIRM;
-        if ((t.status() != TaskStatus.IMPLEMENT && t.status() != TaskStatus.VERIFY && !waiting) || agents.busy(p.name(), t.id())) {
+        if ((t.status() != TaskStatus.IMPLEMENT && t.status() != TaskStatus.VERIFY && !waiting) || agents.busy(p.name(), t.id())
+            || dev.pushing(p.name(), t.id())) {
           continue;
         }
         try {

@@ -129,7 +129,7 @@ async function renderTokens(target, name) {
   await load();
 }
 
-/** FR-250: how plain the agents' code got in a month, next to the token report. */
+/** FR-250, BRD §2: how plain the agents' code got in a month, bugs after done and cost by level, next to the token report. */
 async function renderQuality(target, name) {
   const now = new Date();
   const month = el("input", { type: "month", value: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`,
@@ -141,7 +141,12 @@ async function renderQuality(target, name) {
       const row = (key, value) => el("tr", {}, el("td", {}, t(`quality.${key}`)), el("td", {}, String(value)));
       out.replaceChildren(el("table", { class: "small" }, el("tbody", {}, row("tickets", q.tickets),
         row("unused", q.clean.unusedBlocked), row("duplicates", q.clean.duplicatesBlocked), row("complexity", q.clean.avgNewComplexity),
-        row("simplified", `${q.clean.simplifiedPct}%`), row("verbose", q.clean.verbose))));
+        row("simplified", `${q.clean.simplifiedPct}%`), row("verbose", q.clean.verbose), row("bugs", q.reopenedForBug))),
+      el("table", { class: "small" }, el("caption", {}, t("quality.byLevel")),
+        el("thead", {}, el("tr", {}, ["level", "done", "bugAfter", "usd"].map((k) => el("th", {}, t(`quality.${k}`))))),
+        el("tbody", {}, q.byLevel.length ? q.byLevel.map((x) => el("tr", {}, el("td", {}, t(`risk.${x.level}`)), el("td", {}, String(x.done)),
+          el("td", {}, `${x.bugAfter} (${Math.round(100 * x.bugAfter / x.done)}%)`), el("td", {}, x.medianUsd.toFixed(2))))
+          : el("tr", {}, el("td", { colspan: 4 }, t("quality.none"))))));
     } catch (err) {
       showError(out, err);
     }

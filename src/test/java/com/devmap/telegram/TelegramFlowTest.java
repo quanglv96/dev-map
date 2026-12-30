@@ -753,6 +753,28 @@ class TelegramFlowTest {
   }
 
   @Test
+  @org.junit.jupiter.api.DisplayName("INV-8 the page, the overview, Telegram and the file of the CLI say the same about every ticket")
+  void everyChannelSaysTheSame() {
+    ticket("Mới");
+    String asks = ticket("Hỏi");
+    question(asks, "Câu 1?", "Câu 2?");
+    String waits = ticket("Chờ chốt");
+    gate(waits);
+    String closed = ticket("Đã đóng");
+    question(closed, "Câu 3?");
+    status(closed, "done");
+    com.devmap.view.ViewFile file = new com.devmap.view.ViewFile(s.views, s.projects, s.home);
+    file.write("shop");
+    List<com.devmap.view.TicketView> page = s.views.list("shop");
+    assertThat(page).hasSize(4);
+    assertThat(file.read("shop").orElseThrow().views()).isEqualTo(page);
+    page.forEach(v -> assertThat(pending.of("shop", v.ticketId()).stream().map(PendingItems.Item::key).toList()).as(v.ticketId())
+        .isEqualTo(v.pmoItems().stream().filter(i -> !i.kind().equals("start")).map(i -> i.key()).toList()));
+    assertThat(s.views.overview().get(0).pending()).extracting(com.devmap.ticket.Task::id).containsExactlyInAnyOrder(asks, waits);
+    assertThat(s.views.violations("shop")).isEmpty();
+  }
+
+  @Test
   void questionOptionsAreParsed() {
     assertThat(PendingItems.choices("Hoàn tiền thế nào? a) Hoàn toàn bộ b) Hoàn một phần c) Không hoàn"))
         .containsExactly("Hoàn toàn bộ", "Hoàn một phần", "Không hoàn");

@@ -257,7 +257,14 @@ public class GitService {
   public void fastForward(Path dir, String ref) {
     Out o = run(dir, "merge", "--ff-only", "-q", ref);
     if (!o.ok()) {
-      throw new IllegalStateException("Không pull được nhánh nền ở " + dir + " (nhánh local lệch origin?): " + o.output());
+      Out n = run(dir, "rev-list", "--left-right", "--count", "HEAD..." + ref);
+      String[] c = n.output().strip().split("\\s+");
+      if (n.ok() && c.length == 2 && !c[0].equals("0") && !c[1].equals("0")) {
+        throw new IllegalStateException("Không pull được nhánh nền ở " + dir + ": nhánh local lệch " + ref + " (local có " + c[0]
+            + " commit chưa push, " + ref + " có " + c[1] + " commit local không có; thường do amend hoặc rebase commit đã push)."
+            + " PMO xử lý bằng git trong repo này rồi chạy lại");
+      }
+      throw new IllegalStateException("Không pull được nhánh nền ở " + dir + ": " + o.output());
     }
   }
 
@@ -460,6 +467,21 @@ public class GitService {
   public List<String> log(Path dir, String from, String to) {
     String out = must(dir, "log", "--format=%h %s", from + ".." + to);
     return out.isEmpty() ? List.of() : List.of(out.split("\n"));
+  }
+
+  /** "sha subject" (full sha) of the commits in to that none of the known commits contains, newest first. */
+  public List<String> logExcept(Path dir, String to, List<String> known) {
+    List<String> args = new java.util.ArrayList<>(List.of("log", "--format=%H %s", to, "--not"));
+    args.addAll(known);
+    String out = must(dir, args.toArray(String[]::new));
+    return out.isEmpty() ? List.of() : List.of(out.split("\n"));
+  }
+
+  /** Files these commits themselves changed. */
+  public List<String> filesOf(Path dir, List<String> commits) {
+    List<String> args = new java.util.ArrayList<>(List.of("-c", "core.quotepath=off", "show", "--format=", "--name-only"));
+    args.addAll(commits);
+    return must(dir, args.toArray(String[]::new)).lines().filter(l -> !l.isBlank()).distinct().sorted().toList();
   }
 
   public List<String> changedFiles(Path dir, String from, String to) {

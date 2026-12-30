@@ -1083,7 +1083,7 @@ class AgentTools {
 
   private String diff(AgentSession s, String repo) {
     if (worktree(s, repo) == null) {
-      throw new NoSuchElementException(repo + ": ticket chưa mở branch ở repo này");
+      throw notOpen(repo);
     }
     return withoutSecretFiles(dev.diff(s.project, s.taskId, repo));
   }
@@ -1362,7 +1362,7 @@ class AgentTools {
     }
     RepoView w = worktree(s, repo);
     if (w == null) {
-      throw new NoSuchElementException(repo + ": ticket chưa mở branch ở repo này");
+      throw notOpen(repo);
     }
     Path root = Path.of(w.worktree()).toAbsolutePath().normalize();
     Path f = root.resolve(safePath(path)).normalize();
@@ -1429,6 +1429,11 @@ class AgentTools {
       throw new IllegalArgumentException("Chỉ file .java: " + file);
     }
     return file;
+  }
+
+  private static NoSuchElementException notOpen(String repo) {
+    return new NoSuchElementException(repo + ": ticket chưa mở branch ở repo này. DevMap tự mở repo khi bắt đầu phiên; lý do chưa mở "
+        + "được nằm ở ghi chú \"Không pull được nhánh nền\" đầu phiên. Báo PMO đúng lý do đó, không hỏi PMO mở repo");
   }
 
   private RepoView worktree(AgentSession s, String repo) {

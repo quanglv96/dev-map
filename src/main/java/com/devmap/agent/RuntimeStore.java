@@ -34,8 +34,11 @@ final class RuntimeStore {
   record QueueRun(boolean on, boolean auto, String current, List<String> skipped) {
   }
 
-  /** A close that has begun: to and reason finish it after a crash. */
-  record Closing(String ticket, String to, String reason) {
+  /**
+   * A change of status by the PMO that has begun (close, pause, manual move): what finishes it after a crash (BR-11). reason: null for
+   * a pause; keepQuestions: only for a manual move to an open status.
+   */
+  record Closing(String ticket, String to, String reason, Boolean keepQuestions) {
   }
 
   record State(QueueRun queue, List<Wait> waits, Map<String, Integer> retries, List<Closing> closing) {

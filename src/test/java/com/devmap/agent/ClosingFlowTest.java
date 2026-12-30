@@ -313,4 +313,42 @@ class ClosingFlowTest {
     assertThat(f.dev.gate("shop", id, Actor.DEV)).allMatch(com.devmap.rule.QualityGate.Result::passed);
     assertThat(f.dev.view("shop", id).repos()).allSatisfy(r -> assertThat(r.gate()).isEqualTo("pass")); // a real pass clears it
   }
+
+  @Test
+  @DisplayName("SYNC-35 a step skipped from Telegram (\"step: reason\") is skipped, reads unchecked, and passes once the step really does")
+  void skippedStepStaysUnchecked() {
+    String id = f.implementing("S-35B");
+    f.unitTest("echo Cannot connect to the Docker daemon at unix:///var/run/docker.sock && exit 1");
+    f.dev.gate("shop", id, Actor.DEV);
+    f.tasks.skipStep("shop", id, "unit_test: máy không có Docker", Actor.PMO);
+    f.dev.gate("shop", id, Actor.DEV);
+    assertThat(f.dev.gatePassed("shop", id)).isTrue(); // may go on
+    assertThat(f.views.get("shop", id).gateResult()).isEqualTo("unchecked");
+    f.unitTest("java -version");
+    f.dev.gate("shop", id, Actor.DEV);
+    assertThat(f.views.get("shop", id).gateResult()).isEqualTo("pass");
+  }
+
+  @Test
+  @DisplayName("BRD §2, Q1: bugs after done and median cost, by the level a ticket had when it was done")
+  void qualityByLevel() {
+    String month = java.time.YearMonth.now().toString();
+    String small = f.implementing("Q-1");
+    f.tasks.setRisk("shop", small, "LIGHT", null, Actor.PMO);
+    f.agents.finish("shop", small, "xong");
+    f.sync.reportAfterDeploy("shop", small, "bug", "Hoàn tiền sai số lẻ");
+    f.tasks.setRisk("shop", small, "DEEP", null, Actor.PMO); // later: does not move the bug to another level
+    String usual = f.implementing("Q-2");
+    f.tasks.setRisk("shop", usual, "STANDARD", null, Actor.PMO);
+    f.agents.finish("shop", usual, "xong");
+    f.implementing("Q-3"); // not done: not counted
+    java.util.Map<String, Double> cost = java.util.Map.of(small, 2.0, usual, 5.0);
+    com.devmap.agent.TokenLog log = new TokenLog();
+    cost.forEach((id, usd) -> log.append(java.nio.file.Path.of(f.projects.get("shop").dataDir()), new TokenLog.Entry(month + "-01 10:00:00",
+        id, "SA", "x", "m", 1, 1, 1, 0, 0, usd, java.util.Map.of())));
+    com.devmap.ticket.TaskService.Quality q = f.tasks.quality("shop", month);
+    assertThat(q.reopenedForBug()).isEqualTo(1);
+    assertThat(q.byLevel()).extracting(x -> x.level() + " " + x.done() + " " + x.bugAfter() + " " + Math.round(x.medianUsd()))
+        .containsExactly("LIGHT 1 1 2", "STANDARD 1 0 5"); // rounded: the scripted sessions add a few cents
+  }
 }

@@ -1081,6 +1081,30 @@ class RoomFlowTest {
     assertThat(cards(id)).anySatisfy(c -> assertThat(c.text()).contains("SA kiểm chứng lại trước khi duyệt"));
   }
 
+  /** AC-65: the commit DevMap makes itself at "Đồng ý push" is Dev's code; the PMO's still counts. */
+  @Test
+  void commitsDevMapMakesAreNotPmoEdits() throws Exception {
+    String id = implementing("R-65C");
+    fake.scripts.add(c -> "Dev xong");
+    agents.ask("shop", id, "dev", "Làm tiếp", false); // heads recorded before the commit
+    devWrote(id, Map.of(CODE + "Refund.java", "package com.shop.order.service;\n\nclass Refund {\n}\n"), true);
+    dev.gate("shop", id, Actor.DEV);
+    tasks.transition("shop", id, "verify", Actor.DEV);
+    tasks.transition("shop", id, "wait_confirm", Actor.SA);
+    assertThatThrownBy(() -> sync.confirmPush("shop", id)).hasMessageContaining("Chưa push được 1 repo"); // committed, no origin to push to
+    assertThat(dev.view("shop", id).repos().get(0).commits()).hasSize(1);
+    assertThat(sync.scanPmoChanges()).isZero();
+    assertThat(status(id)).isEqualTo(TaskStatus.WAIT_CONFIRM);
+    assertThat(cards(id)).noneSatisfy(c -> assertThat(c.text()).contains("PMO tự sửa code"));
+
+    Path repo = repos.resolve("order-service");
+    Files.writeString(repo.resolve("PMO.md"), "pmo edit\n");
+    git.run(repo, "add", "PMO.md");
+    git.run(repo, "commit", "-m", "PMO tweak");
+    AgentService.PmoChange change = agents.pmoCodeChange("shop", id);
+    assertThat(change.text()).contains("PMO tweak", "PMO.md").doesNotContain("Refund.java");
+  }
+
   // ---------------------------------------------------------------- CR-04 step 2: blocking flags, group G (AC-56 → AC-61)
 
   /** The unit-test step of the quality gate runs this shell command (cmd /c on Windows, sh -c elsewhere). */
@@ -1248,6 +1272,9 @@ class RoomFlowTest {
     assertThat(flags(id).skippedSteps()).contains("unit_test");
     dev.gate("shop", id, Actor.DEV);
     assertThat(dev.view("shop", id).repos().get(0).gatePassed()).isTrue();
+    assertThat(views.get("shop", id).gateResult()).as("SYNC-35").isEqualTo("unchecked");
+    assertThat(tasks.detail("shop", id).task().checks()).containsEntry(com.devmap.ticket.Task.GATE_UNCHECKED,
+        "thiếu môi trường: bỏ qua unit_test");
     assertThat(tasks.readDoc("shop", id, "tests.md").content()).contains("PMO bỏ qua", "unit_test");
     tasks.transition("shop", id, "verify", Actor.DEV);
     tasks.writeDoc("shop", id, "verify.md", "# Kiểm chứng\n\nKết luận: ĐẠT\n", Actor.SA);

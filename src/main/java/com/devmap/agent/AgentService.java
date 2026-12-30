@@ -584,19 +584,25 @@ public class AgentService {
     }
     try {
       refusePushing(project, id); // after closing.add: a push started meanwhile sees the closing, or this sees the push
-      closings.put(key, new RuntimeStore.Closing(id, to.code(), reason));
-      save(project);
-      halt(project, id, what);
-      Task t = finishClosing(project, id, to, reason);
-      closings.remove(key);
-      save(project);
-      return t;
-    } catch (RuntimeException e) {
-      closings.remove(key); // refused, not interrupted: nothing to finish later
-      save(project);
-      throw e;
+      return remembered(project, new RuntimeStore.Closing(id, to.code(), reason, null), () -> {
+        halt(project, id, what);
+        return finishClosing(project, id, to, reason);
+      });
     } finally {
       closing.remove(key);
+    }
+  }
+
+  /** BR-11: on disk while it runs, so a start after a crash finishes it ({@link #restore}); done or refused, nothing is left to finish. */
+  private Task remembered(String project, RuntimeStore.Closing c, java.util.function.Supplier<Task> work) {
+    String key = project + "/" + c.ticket();
+    closings.put(key, c);
+    save(project);
+    try {
+      return work.get();
+    } finally {
+      closings.remove(key);
+      save(project);
     }
   }
 
@@ -621,9 +627,11 @@ public class AgentService {
       throw new IllegalArgumentException("Không tạm dừng được ticket đang " + from.code());
     }
     refusePushing(project, id);
-    halt(project, id, "PMO tạm dừng task");
-    dropSchedules(project, id);
-    return tasks.pause(project, id, Actor.PMO);
+    return remembered(project, new RuntimeStore.Closing(id, TaskStatus.PAUSED.code(), null, null), () -> {
+      halt(project, id, "PMO tạm dừng task");
+      dropSchedules(project, id);
+      return tasks.pause(project, id, Actor.PMO);
+    });
   }
 
   /**
@@ -772,10 +780,34 @@ public class AgentService {
     if (open > 0 && keepQuestions == null) {
       throw new IllegalArgumentException("Còn " + open + " câu hỏi chờ bạn: chọn giữ hay đóng trước khi đổi trạng thái");
     }
-    halt(project, id, "PMO đổi trạng thái bằng tay");
-    dropSchedules(project, id);
-    tasks.forceStatus(project, id, to, reason, keepQuestions, Actor.PMO);
+    return remembered(project, new RuntimeStore.Closing(id, target.code(), reason, keepQuestions), () -> {
+      halt(project, id, "PMO đổi trạng thái bằng tay");
+      dropSchedules(project, id);
+      return move(project, id, target, reason, keepQuestions);
+    });
+  }
+
+  private Task move(String project, String id, TaskStatus to, String reason, Boolean keepQuestions) {
+    tasks.forceStatus(project, id, to.code(), reason, keepQuestions, Actor.PMO);
     return recheck(project, id);
+  }
+
+  /** The rest of a change of status that DevMap was stopped in; the sessions it would have stopped are gone already. */
+  private void finishMove(String project, RuntimeStore.Closing c) {
+    TaskStatus to = TaskStatus.parse(c.to());
+    TaskStatus at = tasks.detail(project, c.ticket()).task().status();
+    if (at.isClosed() || at == to) {
+      return;
+    }
+    tasks.note(project, c.ticket(), Actor.DEVMAP, to.isClosed() ? "DevMap tắt giữa lúc đóng ticket: đóng nốt"
+        : "DevMap tắt giữa lúc đổi trạng thái sang " + to.code() + ": làm nốt");
+    if (to.isClosed()) {
+      finishClosing(project, c.ticket(), to, c.reason());
+    } else if (c.reason() == null) {
+      tasks.pause(project, c.ticket(), Actor.PMO);
+    } else {
+      move(project, c.ticket(), to, c.reason(), c.keepQuestions());
+    }
   }
 
   private void refuseSame(String project, String id, TaskStatus target) {
@@ -833,24 +865,26 @@ public class AgentService {
   }
 
   /**
-   * After a restart, before anything else starts: finishes the closings it cut (SYNC-44), marks the sessions it cut as ended (SYNC-42),
-   * takes the schedules and the queue back. Nothing starts yet: {@link #goOn} does that.
+   * After a restart, before anything else starts: finishes the changes of status it cut (SYNC-44), marks the sessions it cut as ended
+   * (SYNC-42), takes the schedules and the queue back. Nothing starts yet: {@link #goOn} does that.
    */
   public void restore(String project) {
     RuntimeStore.State st = runtime.read(project);
     for (RuntimeStore.Closing c : st.closing()) {
       try {
-        if (!tasks.detail(project, c.ticket()).task().status().isClosed()) {
-          tasks.note(project, c.ticket(), Actor.DEVMAP, "DevMap tắt giữa lúc đóng ticket: đóng nốt");
-          finishClosing(project, c.ticket(), TaskStatus.parse(c.to()), c.reason());
-        }
+        finishMove(project, c);
       } catch (RuntimeException e) {
         // ticket gone
       }
     }
     interrupted(project);
-    st.retries().forEach((k, n) -> retries.put(project + "/" + k, n));
-    List<RuntimeStore.Wait> alive = st.waits().stream().filter(w -> {
+    Set<String> moved = st.closing().stream().map(RuntimeStore.Closing::ticket).collect(java.util.stream.Collectors.toSet());
+    st.retries().forEach((k, n) -> {
+      if (!moved.contains(k.substring(0, k.lastIndexOf('/')))) {
+        retries.put(project + "/" + k, n);
+      }
+    });
+    List<RuntimeStore.Wait> alive = st.waits().stream().filter(w -> !moved.contains(w.ticket())).filter(w -> {
       try {
         TaskStatus s = tasks.detail(project, w.ticket()).task().status();
         return !s.isClosed() && s != TaskStatus.PAUSED;
@@ -1673,25 +1707,10 @@ public class AgentService {
     return out;
   }
 
-  /** FR-28: commits in the repos that no Dev session made since the last one (Dev never commits; its code stays uncommitted). */
+  /** FR-28: what the PMO committed by hand since the last Dev session, for the Dev session that starts now. */
   private List<String> pmoChanges(String project, String id) {
-    Map<String, String> last = chats.read(tasks.folder(project, id)).stream().filter(m -> m.from().equals("DEV") && !m.heads().isEmpty())
-        .reduce((a, b) -> b).map(ChatMessage::heads).orElse(Map.of());
-    List<String> out = new ArrayList<>();
-    for (RepoView r : dev.view(project, id).repos()) {
-      if (r.head() == null) {
-        continue;
-      }
-      String before = last.get(r.repo());
-      Path wt = Path.of(r.worktree());
-      // a head from before a history rewrite is gone: nothing to compare against
-      List<String> commits = before == null || before.equals(r.head()) || !git.hasCommit(wt, before) ? List.of()
-          : git.log(wt, before, r.head());
-      // commits after the last Dev session are the PMO's
-      if (!commits.isEmpty()) {
-        out.add("Commit PMO tự làm ở " + r.repo() + ": " + commits + ". Đọc lại trước khi sửa tiếp.");
-      }
-    }
+    List<String> out = handWork(project, id).stream()
+        .map(h -> "Commit PMO tự làm ở " + h.repo() + ": " + h.commits() + ". Đọc lại trước khi sửa tiếp.").toList();
     if (!out.isEmpty()) {
       dev.writeChanges(project, id);
       tasks.note(project, id, Actor.DEVMAP,
@@ -1700,25 +1719,21 @@ public class AgentService {
     return out;
   }
 
-  /** FR-77: commits in the ticket worktrees after the last Dev session that no Dev session made; null when there are none. */
+  /** FR-77: the same for the scan that runs while no session does; null when there are none. */
   public PmoChange pmoCodeChange(String project, String id) {
-    Map<String, String> last = chats.read(tasks.folder(project, id)).stream().filter(m -> m.from().equals("DEV") && !m.heads().isEmpty())
-        .reduce((a, b) -> b).map(ChatMessage::heads).orElse(Map.of());
     StringBuilder text = new StringBuilder();
     StringBuilder print = new StringBuilder();
-    for (RepoView r : dev.view(project, id).repos()) {
-      String before = last.get(r.repo());
-      if (r.head() == null || before == null || before.equals(r.head()) || !git.hasCommit(Path.of(r.worktree()), before)) {
-        continue;
-      }
-      List<String> commits = git.log(Path.of(r.worktree()), before, r.head());
-      if (!commits.isEmpty()) {
-        text.append("- ").append(r.repo()).append(": ").append(clip(commits.toString(), 600)).append(", file: ")
-            .append(clip(git.changedFiles(Path.of(r.worktree()), before, r.head()).toString(), 600)).append('\n');
-        print.append(r.repo()).append('@').append(r.head()).append(';');
-      }
+    for (TicketGitService.HandWork h : handWork(project, id)) {
+      text.append("- ").append(h.repo()).append(": ").append(clip(h.commits().toString(), 600)).append(", file: ")
+          .append(clip(h.files().toString(), 600)).append('\n');
+      print.append(h.repo()).append('@').append(h.head()).append(';');
     }
     return print.isEmpty() ? null : new PmoChange(print.toString(), text.toString());
+  }
+
+  private List<TicketGitService.HandWork> handWork(String project, String id) {
+    return dev.handWork(project, id, chats.read(tasks.folder(project, id)).stream()
+        .filter(m -> m.from().equals("DEV") && !m.heads().isEmpty()).reduce((a, b) -> b).map(ChatMessage::heads).orElse(Map.of()));
   }
 
   /** AIR-03: Dev handed over → SA verifies before anything reaches the PMO. */

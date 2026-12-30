@@ -7,9 +7,11 @@ import java.util.List;
  * dev.json in a ticket folder: the worktree of each repo and what has been verified and pushed. TaskService reads it to keep
  * the gates honest: SA verification only after a passing quality gate on the current code, Done only after the verified code
  * was committed (once) and pushed. direct: PMO option, no ticket branch: code on the branch the repo has checked out, pushed there.
- * options: what the PMO picked on the create form (CR-05).
+ * options: what the PMO picked on the create form (CR-05). commits: every commit DevMap made
+ * for the ticket, so none is taken for the PMO's.
  */
-public record DevState(List<RepoWork> repos, List<String> approved, boolean direct, Options options) {
+public record DevState(List<RepoWork> repos, List<String> approved, boolean direct, Options options,
+    List<String> commits) {
 
   /**
    * CR-05: manualStart: Dev waits for the PMO's "Triển khai" instead of starting by itself once the ticket is Ready; pmoTest: the PMO
@@ -75,12 +77,13 @@ public record DevState(List<RepoWork> repos, List<String> approved, boolean dire
     }
   }
 
-  public static final DevState EMPTY = new DevState(List.of(), List.of(), false, Options.NONE);
+  public static final DevState EMPTY = new DevState(List.of(), List.of(), false, Options.NONE, List.of());
 
   public DevState {
     repos = repos == null ? List.of() : List.copyOf(repos);
     approved = approved == null ? List.of() : List.copyOf(approved);
     options = options == null ? Options.NONE : options;
+    commits = commits == null ? List.of() : List.copyOf(commits);
   }
 
   public RepoWork repo(String name) {
@@ -90,18 +93,24 @@ public record DevState(List<RepoWork> repos, List<String> approved, boolean dire
   DevState with(RepoWork work) {
     List<RepoWork> out = new ArrayList<>(repos.stream().filter(r -> !r.repo().equals(work.repo())).toList());
     out.add(work);
-    return new DevState(out, approved, direct, options);
+    return new DevState(out, approved, direct, options, commits);
   }
 
   DevState withApproved(List<String> list) {
-    return new DevState(repos, list, direct, options);
+    return new DevState(repos, list, direct, options, commits);
   }
 
   DevState withDirect(boolean value) {
-    return new DevState(repos, approved, value, options);
+    return new DevState(repos, approved, value, options, commits);
   }
 
   DevState withOptions(Options value) {
-    return new DevState(repos, approved, direct, value);
+    return new DevState(repos, approved, direct, value, commits);
+  }
+
+  DevState withCommit(String sha) {
+    List<String> out = new ArrayList<>(commits);
+    out.add(sha);
+    return new DevState(repos, approved, direct, options, out);
   }
 }
