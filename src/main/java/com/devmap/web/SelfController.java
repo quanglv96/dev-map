@@ -3,6 +3,7 @@ package com.devmap.web;
 import com.devmap.config.Project;
 import com.devmap.config.SelfConfig;
 import com.devmap.config.Trial;
+import com.devmap.self.BrdService;
 import com.devmap.self.SelfService;
 import com.devmap.self.TrialService;
 import com.devmap.self.UpdateService;
@@ -31,8 +32,10 @@ public class SelfController {
 
   private final SelfService self;
   private final UpdateService updates;
+  private final BrdService brd;
 
-  public SelfController(SelfService self, UpdateService updates) {
+  public SelfController(SelfService self, UpdateService updates, BrdService brd) {
+    this.brd = brd;
     this.self = self;
     this.updates = updates;
   }
@@ -41,6 +44,41 @@ public class SelfController {
   }
 
   public record TrialRequest(String version, boolean realAgent) {
+  }
+
+  @GetMapping("/brd")
+  public BrdService.Overview brd() {
+    return brd.overview(false);
+  }
+
+  @PostMapping("/brd/refresh")
+  public BrdService.Overview refreshBrd() {
+    return brd.overview(true);
+  }
+
+  /** SD-12: costs tokens, only on the PMO's click. */
+  @PostMapping("/brd/review")
+  public Task reviewBrd() {
+    return brd.review();
+  }
+
+  /** note: how the PMO checked it. */
+  @PostMapping("/brd/{code}/confirm")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void confirmBrd(@PathVariable String code, @RequestBody Map<String, String> req) {
+    brd.confirm(code, req.get("note"));
+  }
+
+  @DeleteMapping("/brd/{code}/confirm")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void unconfirmBrd(@PathVariable String code) {
+    brd.unconfirm(code);
+  }
+
+  /** how: code | brd | test (SD-13). */
+  @PostMapping("/brd/{code}/ticket")
+  public Task brdTicket(@PathVariable String code, @RequestBody Map<String, String> req) {
+    return brd.ticket(code, req.get("how"));
   }
 
   @GetMapping("/versions")

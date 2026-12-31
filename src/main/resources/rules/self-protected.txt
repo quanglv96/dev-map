@@ -49,6 +49,7 @@ src/main/java/com/devmap/cli/ServeCommand.java | Cập nhật, quay lại, bộ 
 src/main/java/com/devmap/tray/StartupShortcut.java | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
 src/main/java/com/devmap/launcher/** | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
 src/main/java/com/devmap/config/Trial.java | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
+src/main/java/com/devmap/rule/Brd.java | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
 src/main/java/com/devmap/self/** | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
 src/main/java/com/devmap/config/SelfConfig.java | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
 src/main/java/com/devmap/config/ProjectService.java | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ

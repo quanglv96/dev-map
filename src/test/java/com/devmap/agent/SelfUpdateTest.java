@@ -84,7 +84,8 @@ class SelfUpdateTest {
       }
     };
     sync = new SyncService(new WorkspaceRepository(f.home), f.projects, masker, new DataRepo(f.git), e -> { });
-    full = new FullCheck(f.projects, f.tasks, f.dev, f.git, f.rules, f.agents, repo, versions, Runnable::run);
+    full = new FullCheck(f.projects, f.tasks, f.dev, f.git, f.rules, f.agents, repo, versions,
+        new com.devmap.self.TestEvidence(f.home), Runnable::run);
     updates = new UpdateService(f.projects, f.tasks, f.dev, f.agents, f.sync, f.rules, f.graphs, sync, f.views, f.git, versions,
         new TrialService(versions, repo, f.git), full, version, repo, masker);
     updates.onLeave(left::incrementAndGet);

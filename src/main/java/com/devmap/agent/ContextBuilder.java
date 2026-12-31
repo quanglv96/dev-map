@@ -97,6 +97,9 @@ class ContextBuilder {
     List<String> files = mode == Mode.SIMPLIFY ? List.of("ponytail.md", "simplify.md")
         : List.of("execution.md", "workflow.md", "ponytail.md", "docs-format.md", role == Role.SA ? "sa.md" : "dev.md");
     files.forEach(f -> sb.append(resource(f)).append("\n\n"));
+    if (projects.self(project) != null && mode != Mode.SIMPLIFY) {
+      sb.append(resource("self.md")).append("\n\n"); // SD-13, SD-14
+    }
     p.cut("system:prompt", sb);
     // FR-148: static parts in a fixed order, byte-identical between calls (no time, ticket or machine path; sorted lists)
     sb.append("# Coding convention (conventions.md)\n\n");

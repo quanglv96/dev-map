@@ -1,7 +1,7 @@
 // BRD "devmap tự phát triển", S1 without a browser: which errors get "Báo lỗi devmap", what a blocked ticket and gate 2 say.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { blockedBy, fullCheckState, ticketStatus, updateQuestions } from "../../main/resources/static/assets/self.js";
+import { blockedBy, brdActions, brdCounts, fullCheckState, ticketStatus, updateQuestions } from "../../main/resources/static/assets/self.js";
 import { isInternal, localTime } from "../../main/resources/static/assets/lib.js";
 
 test("SELF-01: a 500 nobody handled is a fault to report, a refusal in plain words is not", () => {
@@ -36,4 +36,10 @@ test("SD-26: an update whose data the running build cannot read is confirmed apa
   assert.deepEqual(updateQuestions({ id: "a", previous: false, dataProblem: null }).map((q) => q.key), ["self.updateConfirm"]);
   assert.deepEqual(updateQuestions({ id: "a", previous: false, dataProblem: "x" }).map((q) => q.key), ["self.updateConfirm", "self.dataConfirm"]);
   assert.deepEqual(updateQuestions({ id: "a", previous: true, dataProblem: null }).map((q) => q.key), ["self.rollbackConfirm"]);
+});
+
+test("SD-11 SD-13: what differs comes first; a difference offers both ways, a passed row none", () => {
+  const rows = [{ state: "PASS", tests: [{}] }, { state: "DRIFT", tests: [] }, { state: "UNCHECKED", tests: [{}] }, { state: "UNCHECKED", tests: [] }];
+  assert.deepEqual(brdCounts(rows).map((c) => c.n), [1, 0, 0, 2, 1]);
+  assert.deepEqual(rows.map((r) => brdActions(r).map(([how]) => how)), [[], ["code", "brd"], [], ["test"]]);
 });

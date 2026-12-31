@@ -406,4 +406,9 @@ Trang chính, tab **devmap tự phát triển**.
    Máy khởi động chậm: `set DEVMAP_OPTS=-Ddevmap.launcher.health-seconds=120`. Trước khi cập nhật, ticket hiện "Đã xong code, chưa cập nhật".
 9. **Quay lại:** nút **Quay lại** ở bản trước. Nếu devmap không mở được: chạy `DevMap-rollback.cmd` (hoặc `devmap rollback`). `devmap versions` liệt kê các bản.
    Dữ liệu giữ nguyên; bản sao lưu nằm ở `~/.devmap/backups`.
-10. **Nhiều máy:** mỗi máy tự bấm cập nhật. Máy có devmap cũ hơn định dạng dữ liệu thì chỉ xem cho tới khi cập nhật.
+10. **Đối chiếu BRD:** mỗi yêu cầu trong `docs/BRD*.md` có một trạng thái: **Đạt** (test mang mã đó đã chạy đạt trên code hiện tại, hoặc bạn xác nhận tay),
+    **Lỗi**, **Chưa kiểm**, **Thiếu**, **Lệch**. Bấm vào một dòng để xem test hoặc chỗ trong code.
+    - Chưa có kết quả test cho code hiện tại: bấm **Chuẩn bị bản mới** để chạy bộ kiểm. **Chạy lại đối chiếu** chỉ lấy code mới và tính lại, không tốn token.
+    - **Nhờ AI xem** phân biệt Chưa kiểm, Thiếu và Lệch cho mục chưa có test. Tốn token; kết quả là tài liệu bạn duyệt trong ticket rồi mới áp dụng.
+    - Mục Lệch: chọn **Sửa code theo BRD** hoặc **Sửa BRD**. Sửa BRD thì SA đề xuất câu chữ trong brief, bạn chốt brief, devmap ghi vào file. Agent không sửa được BRD.
+11. **Nhiều máy:** mỗi máy tự bấm cập nhật. Máy có devmap cũ hơn định dạng dữ liệu thì chỉ xem cho tới khi cập nhật.

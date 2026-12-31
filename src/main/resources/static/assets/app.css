@@ -620,3 +620,6 @@ table.spec th { width: 160px; vertical-align: top; color: var(--muted); }
 
 .left-code { padding: .4rem 1rem; background: #fef9c3; color: #713f12; border-bottom: 1px solid #fde047; }
 .left-code ul, .close-facts { margin: .3rem 0; padding-left: 1.2rem; }
+.brd-DRIFT, .brd-FAIL { color: var(--danger); }
+.brd-MISSING, .brd-UNCHECKED { color: var(--warn-text); }
+.brd-PASS { color: var(--ok); }

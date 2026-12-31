@@ -58,13 +58,14 @@ public class FullCheck {
   private final AgentService agents;
   private final SelfRepository repo;
   private final VersionStore versions;
+  private final TestEvidence evidence;
   private final Executor runner;
   private final Map<String, Run> running = new ConcurrentHashMap<>();
 
   @Autowired
   public FullCheck(ProjectService projects, TaskService tasks, TicketGitService dev, GitService git, RuleService rules,
-      AgentService agents, SelfRepository repo, VersionStore versions) {
-    this(projects, tasks, dev, git, rules, agents, repo, versions, Executors.newSingleThreadExecutor(r -> {
+      AgentService agents, SelfRepository repo, VersionStore versions, TestEvidence evidence) {
+    this(projects, tasks, dev, git, rules, agents, repo, versions, evidence, Executors.newSingleThreadExecutor(r -> {
       Thread t = new Thread(r, "devmap-full-check");
       t.setDaemon(true);
       return t;
@@ -73,7 +74,7 @@ public class FullCheck {
 
   /** runner: Runnable::run in tests. */
   public FullCheck(ProjectService projects, TaskService tasks, TicketGitService dev, GitService git, RuleService rules, AgentService agents,
-      SelfRepository repo, VersionStore versions, Executor runner) {
+      SelfRepository repo, VersionStore versions, TestEvidence evidence, Executor runner) {
     this.projects = projects;
     this.tasks = tasks;
     this.dev = dev;
@@ -82,6 +83,7 @@ public class FullCheck {
     this.agents = agents;
     this.repo = repo;
     this.versions = versions;
+    this.evidence = evidence;
     this.runner = runner;
   }
 
@@ -156,7 +158,7 @@ public class FullCheck {
     }
     prepareError = null;
     String id = VersionStore.id(tree);
-    if (versions.get(id) != null) {
+    if (versions.get(id) != null && evidence.has(tree)) {
       versions.add(id, null, commit, null);
       return;
     }
@@ -202,8 +204,12 @@ public class FullCheck {
   private QualityGate.Step check(String project, String repoName, Path from, String tree, Run run) {
     SelfConfig self = projects.self(project);
     unpack(from, tree, run);
-    return QualityGate.cancellable(run.cancelled()::get, () -> rules.runCommand(project, repoName, "full_check", self.fullCommand(),
-        run.dir(), self.fullMinutes()));
+    QualityGate.Step st = QualityGate.cancellable(run.cancelled()::get, () -> rules.runCommand(project, repoName, "full_check",
+        self.fullCommand(), run.dir(), self.fullMinutes()));
+    if (!run.cancelled().get()) {
+      evidence.record(tree, run.dir()); // SD-11, also of a failed check
+    }
+    return st;
   }
 
   private boolean keep(String tree, String commit, String ticket) {

@@ -8,6 +8,7 @@ import com.devmap.git.GitService;
 import com.devmap.rule.QualityGate;
 import com.devmap.rule.RuleService;
 import com.devmap.rule.RuleService.ScopeReport;
+import com.devmap.rule.Brd;
 import com.devmap.rule.SelfRules;
 import com.devmap.secret.SecretFiles;
 import com.devmap.secret.SecretsConfig;
@@ -767,6 +768,7 @@ public class TicketGitService {
     Map<String, String> proved = new java.util.HashMap<>(); // BR-23
     for (RepoWork w : current) {
       Path wt = Path.of(w.worktree());
+      writeBrd(project, s, w);
       String code = git.workTree(wt, w.branch()); // before the run: an edit made while the gate runs is not what passed
       List<QualityGate.Result> results = new ArrayList<>(rules.runGate(project, w.repo(), wt, git.changedLines(wt, w.baseCommit()),
           commands));
@@ -1193,6 +1195,48 @@ public class TicketGitService {
    */
   public record SelfReview(List<SelfRules.Protected> protectedFiles, List<TaskService.TestNote> tests, List<String> prompts,
       String fullCheckAt) {
+  }
+
+  /**
+   * SD-13 / SELF-22: the BRD of DevMap in the worktree is what the base branch has plus the entries the PMO approved, whatever an agent
+   * wrote there. Before the gate, so nothing else can reach a push.
+   */
+  private void writeBrd(String project, Stored s, RepoWork w) {
+    if (tasks.selfConfig(project) == null) {
+      return;
+    }
+    Path wt = Path.of(w.worktree());
+    List<Brd.Change> approved = tasks.approvedBrd(s);
+    List<String> written = new ArrayList<>();
+    try {
+      java.util.Set<String> base = new java.util.TreeSet<>(git.listFiles(wt, w.baseCommit()).stream()
+          .filter(f -> Brd.FILE.matcher(f).matches()).toList());
+      for (String f : base) {
+        String want = Brd.apply(f, git.show(wt, w.baseCommit(), f), approved);
+        Path at = wt.resolve(f);
+        String now = Files.exists(at) ? Files.readString(at) : "";
+        if (!now.replace("\r\n", "\n").strip().equals(want.replace("\r\n", "\n").strip())) {
+          Files.createDirectories(at.getParent());
+          Files.writeString(at, now.contains("\r\n") ? want.replace("\r\n", "\n").replace("\n", "\r\n") : want);
+          written.add(f);
+        }
+      }
+      if (Files.isDirectory(wt.resolve("docs"))) {
+        try (var files = Files.list(wt.resolve("docs"))) {
+          files.map(p -> "docs/" + p.getFileName()).filter(f -> Brd.FILE.matcher(f).matches() && !base.contains(f)).findFirst()
+              .ifPresent(f -> {
+                throw new IllegalArgumentException(f + " là file BRD mới: chỉ PMO tạo file BRD. Bỏ file này khỏi ticket");
+              });
+        }
+      }
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException("Không ghi được BRD: " + e.getMessage(), e);
+    }
+    if (!written.isEmpty()) {
+      tasks.history(s, Actor.DEVMAP, null, "SD-13", "Ghi " + String.join(", ", written) + " theo nhánh nền"
+          + (approved.isEmpty() ? "; agent không được sửa BRD" : " và mục PMO đã chốt: "
+          + String.join(", ", approved.stream().map(Brd.Change::code).toList())));
+    }
   }
 
   /** null for a project that is not DevMap itself. */

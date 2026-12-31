@@ -11,6 +11,7 @@ import com.devmap.config.ServiceInfo;
 import com.devmap.git.GitService;
 import com.devmap.proposal.Proposal;
 import com.devmap.proposal.ProposalRepository;
+import com.devmap.rule.Brd;
 import com.devmap.rule.SelfRules;
 import com.devmap.secret.SecretMasker;
 import com.devmap.ticket.TaskRepository.Stored;
@@ -507,7 +508,8 @@ public class TaskService {
     Task task = s.task();
     if (from == TaskStatus.ANALYSIS) {
       task = raiseToFloor(project, s);
-      boolean skip = task.riskLevel() == RiskLevel.LIGHT && !implementedBefore(s);
+      requireBrdProposal(project, s);
+      boolean skip = task.riskLevel() == RiskLevel.LIGHT && !implementedBefore(s) && brdChanges(project, s).isEmpty(); // SD-14: approved
       if (to == TaskStatus.READY && !skip) {
         throw new IllegalArgumentException("Mức " + task.riskLevel() + (implementedBefore(s) ? ", ticket đã từng triển khai" : "")
             + ": phải qua Chờ chốt giải pháp (FR-102, FR-104)");
@@ -530,6 +532,7 @@ public class TaskService {
       if (to == TaskStatus.IMPLEMENT && !before) {
         throw new IllegalArgumentException("Chốt lần đầu: ticket vào hàng đợi (ready)");
       }
+      task = withBrdCodes(project, s, task);
     }
     if (from == TaskStatus.IMPLEMENT && to == TaskStatus.VERIFY) {
       requireGatePassed(project, s);
@@ -791,6 +794,66 @@ public class TaskService {
   /** Settings of the project that is DevMap itself, null for every other one. */
   public com.devmap.config.SelfConfig selfConfig(String project) {
     return projects.self(project);
+  }
+
+  // ---------------------------------------------------------------- the BRD of DevMap (SD-13, SD-14)
+
+  /** Every docs/BRD*.md of DevMap on its base branch. */
+  private java.util.Map<String, String> brdDocs(String project) {
+    java.util.Map<String, String> out = new java.util.TreeMap<>();
+    com.devmap.config.RepoConfig r = project(project).config().repos().get(0);
+    String commit = git.resolveBranch(r.dir(), r.baseBranch());
+    if (commit != null) {
+      git.listFiles(r.dir(), commit).stream().filter(f -> Brd.FILE.matcher(f).matches())
+          .forEach(f -> out.put(f, git.show(r.dir(), commit, f)));
+    }
+    return out;
+  }
+
+  private List<Brd.Change> brdChanges(String project, Stored s) {
+    return projects.self(project) == null ? List.of() : Brd.changes(repo.readDoc(s.folder(), Brief.DOC).orElse(""));
+  }
+
+  private String brdProblem(String project, Stored s, List<Brd.Change> changes) {
+    return changes.isEmpty() || projects.self(project) == null ? null : Brd.problem(changes, brdDocs(project),
+        projects.self(project).issued(), java.util.Set.of(s.task().checks().getOrDefault(Task.BRD_CODES, "").split(" ")));
+  }
+
+  /** SD-14: a new feature of DevMap names the requirement it belongs to, or proposes one. */
+  private void requireBrdProposal(String project, Stored s) {
+    if (projects.self(project) == null || !s.task().type().equals("FEAT") || docBlank(s, Brief.DOC)) {
+      return;
+    }
+    java.util.Set<String> known = new java.util.HashSet<>();
+    brdDocs(project).forEach((f, t) -> Brd.items(f, t).forEach(i -> known.add(i.code())));
+    String brief = repo.readDoc(s.folder(), Brief.DOC).orElse("");
+    if (!known.isEmpty() && Brd.changes(brief).isEmpty() && Brd.mentions(brief).stream().noneMatch(known::contains)) {
+      throw new IllegalArgumentException("SD-14: brief.md chưa nêu mã BRD nào. Dẫn mã đã có, hoặc đề xuất mục mới bằng khối ```brd "
+          + "ở mục 5");
+    }
+  }
+
+  /** The PMO approves the brief, so its BRD entries too: checked again (another ticket may have taken the number), then given for good. */
+  private Task withBrdCodes(String project, Stored s, Task task) {
+    List<Brd.Change> changes = brdChanges(project, s);
+    String problem = brdProblem(project, s, changes);
+    if (problem != null) {
+      throw new IllegalArgumentException("Chưa chốt được: " + problem);
+    }
+    List<String> fresh = changes.isEmpty() ? List.of() : Brd.fresh(changes, brdDocs(project));
+    if (fresh.isEmpty()) {
+      return task;
+    }
+    java.util.Map<String, Integer> top = new java.util.TreeMap<>(projects.self(project).issued());
+    fresh.forEach(c -> top.merge(c.substring(0, c.indexOf('-')), Integer.parseInt(c.substring(c.indexOf('-') + 1)), Math::max));
+    projects.saveSelf(project, projects.self(project).withIssued(top));
+    return task.withCheck(Task.BRD_CODES, String.join(" ", fresh));
+  }
+
+  /** The BRD entries in the brief as the PMO approved it; what was written into the brief afterwards does not count. */
+  List<Brd.Change> approvedBrd(Stored s) {
+    String v = s.task().checks().get(Task.APPROVED_BRIEF);
+    return v == null ? List.of() : Brd.changes(repo.readVersion(s.folder(), Brief.DOC, Integer.parseInt(v)).orElse(""));
   }
 
   /** SD-16: files of a DevMap ticket inside a protected zone, by the list of the DevMap that is running; empty for other projects. */
@@ -1481,6 +1544,10 @@ public class TaskService {
     String text = DocFormat.normalize(name, name.equals("verify.md") ? withSkipped(withClean(s, masked.text()),
         s.task().flags().skippedSteps()) : masked.text());
     if (name.equals(Brief.DOC) && !text.isBlank()) {
+      String brd = brdProblem(project, s, Brd.changes(text));
+      if (brd != null) {
+        throw new IllegalArgumentException("brief.md chưa ghi được: " + brd);
+      }
       text = Brief.keepTests(text, repo.readDoc(s.folder(), name).orElse(""));
     }
     if (text.equals(repo.readDoc(s.folder(), name).orElse(null))) {

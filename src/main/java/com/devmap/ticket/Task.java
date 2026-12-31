@@ -331,11 +331,14 @@ public record Task(
   /** BR-25: checks key: version of brief.md / analysis.md the PMO approved last; the next approval shows only what changed since. */
   public static final String APPROVED_BRIEF = "approved_brief";
 
+  /** SD-14, checks key: new BRD codes this ticket was given when the PMO approved its brief; they are its own in later rounds too. */
+  public static final String BRD_CODES = "brd_codes";
+
   /** Group F DONE → ANALYSIS: same code, reopened +1; a new round, so the flags of the previous one are cleared. */
   Task reopen(String now) {
     Flags fresh = Flags.NONE.withSyncPaused(flags.syncPaused()).withApprovedPlan(flags.approvedPlan());
     Map<String, String> kept = new LinkedHashMap<>(checks);
-    kept.keySet().retainAll(java.util.Set.of(GATE_UNCHECKED, APPROVED_BRIEF, FLOW, WORK, LEVEL_REASON));
+    kept.keySet().retainAll(java.util.Set.of(GATE_UNCHECKED, APPROVED_BRIEF, BRD_CODES, FLOW, WORK, LEVEL_REASON));
     return new Task(id, type, title, TaskStatus.ANALYSIS, previousStatus, riskLevel, approvalRound, 0, Map.of(), kept,
         repos, branch, version, reopened + 1, created, now, handoff, fresh, null, externalRef);
   }

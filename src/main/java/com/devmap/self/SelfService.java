@@ -173,7 +173,7 @@ public class SelfService {
       throw new IllegalArgumentException("Mức cảnh báo chi phí phải từ 1 đến 1000 USD");
     }
     SelfConfig c = projects.self(self);
-    projects.saveSelf(self, new SelfConfig(usd, c.fullCommand(), c.fullMinutes()));
+    projects.saveSelf(self, new SelfConfig(usd, c.fullCommand(), c.fullMinutes(), c.issued()));
     return projects.self(self);
   }
 

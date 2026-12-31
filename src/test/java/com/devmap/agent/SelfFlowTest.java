@@ -66,7 +66,8 @@ class SelfFlowTest {
     running = f.git.run(order, "rev-parse", "HEAD").output().strip();
     repo = new SelfRepository(f.home);
     versions = new VersionStore(f.home);
-    full = new FullCheck(f.projects, f.tasks, f.dev, f.git, f.rules, f.agents, repo, versions, Runnable::run);
+    full = new FullCheck(f.projects, f.tasks, f.dev, f.git, f.rules, f.agents, repo, versions,
+        new com.devmap.self.TestEvidence(f.home), Runnable::run);
     self = new SelfService(f.projects, f.tasks, f.dev, f.rules, f.git, f.agents, f.views, f.otherMachine, masker, repo, version, full);
   }
 

@@ -208,15 +208,89 @@ function versionSection(o, v, registered, again) {
     el("p", { class: "muted small" }, t("self.updateHint")), error);
 }
 
-/** The tab: Sức khoẻ, Đang sửa, Phiên bản. Read when it opens and on "Tải lại", nothing polls. */
+const BRD_STATES = ["DRIFT", "FAIL", "MISSING", "UNCHECKED", "PASS"];
+
+/** SD-11: rows per state, in the order the PMO should look at them. */
+export function brdCounts(rows) {
+  return BRD_STATES.map((state) => ({ state, n: rows.filter((r) => r.state === state).length }));
+}
+
+/** SD-13: what the PMO can do with a row: [how, i18n key]. A row with a test that only has to run needs no ticket. */
+export function brdActions(row) {
+  return { PASS: [], FAIL: [["code", "brd.fixCode"], ["brd", "brd.fixBrd"]], DRIFT: [["code", "brd.fixCode"], ["brd", "brd.fixBrd"]],
+    MISSING: [["code", "brd.build"], ["brd", "brd.fixBrd"]], UNCHECKED: row.tests.length ? [] : [["test", "brd.writeTest"]] }[row.state];
+}
+
+function brdRow(r, project, again) {
+  const error = el("div", { role: "alert" });
+  const place = (p) => el("li", {}, el("code", {}, p));
+  const act = (label, path, body) => actionButton(label, "link small", async () => {
+    const made = await api(`/api/self/brd/${r.code}/${path}`, { method: "POST", body });
+    if (made?.id) {
+      fill(error, el("a", { href: `/${project}#task=${encodeURIComponent(made.id)}` }, made.id));
+    } else {
+      await again();
+    }
+  }, error);
+  return el("li", {}, el("details", {},
+    el("summary", {}, el("span", { class: `badge brd-${r.state}` }, t(`brd.${r.state}`)), " ", el("strong", {}, r.code), " ",
+      el("span", { class: "small" }, r.text.replace(/[*|`]+/g, " ").replace(r.code, "").replace(/^[\s.]+/, "").slice(0, 110))),
+    el("p", { class: "small" }, r.why),
+    r.tests.length ? el("ul", { class: "small" }, r.tests.map((x) => el("li", {}, el("strong", {}, t(`brd.test.${x.result}`)), " ", x.title,
+      el("div", {}, el("code", {}, `${x.file}:${x.line}`))))) : null,
+    r.evidence.length ? el("div", { class: "small" }, t("brd.code"), el("ul", {}, r.evidence.map(place))) : null,
+    el("pre", { class: "small" }, r.text), el("div", { class: "small muted" }, `${r.file}:${r.line}`),
+    el("div", { class: "row" }, brdActions(r).map(([how, key]) => act(t(key), "ticket", { how })),
+      r.state === "UNCHECKED" || r.state === "MISSING" ? actionButton(t("brd.confirm"), "link small", async () => {
+        const note = prompt(t("brd.confirmAsk", { code: r.code }));
+        if (note) {
+          await api(`/api/self/brd/${r.code}/confirm`, { method: "POST", body: { note } });
+          await again();
+        }
+      }, error) : null,
+      r.confirmed ? actionButton(t("brd.unconfirm"), "link small", async () => {
+        await api(`/api/self/brd/${r.code}/confirm`, { method: "DELETE" });
+        await again();
+      }, error) : null), error));
+}
+
+/** SD-10 → SD-13. picked: the state shown; the first one that has rows when the PMO has not chosen. */
+function brdSection(box, o, project, picked) {
+  const error = el("div", { role: "alert" });
+  const again = async () => brdSection(box, await api("/api/self/brd"), project, picked);
+  const counts = brdCounts(o.rows);
+  const state = picked ?? counts.find((c) => c.n)?.state ?? "PASS";
+  const review = `/${project}#task=${encodeURIComponent(o.reviewTicket ?? "")}`;
+  fill(box, el("h2", {}, t("brd.title")),
+    el("p", { class: "small" }, t("brd.at", { commit: o.commit.slice(0, 8), n: o.rows.length }), " ",
+      o.testedAt ? t("brd.tested", { at: o.testedAt }) : el("span", { class: "warn" }, t("brd.notTested"))),
+    el("div", { class: "row" }, counts.map((c) => el("button", { type: "button", class: `chip ${c.state === state ? "active" : ""}`, "aria-pressed": c.state === state,
+      onclick: () => brdSection(box, o, project, c.state) }, `${t(`brd.${c.state}`)} ${c.n}`))),
+    el("ul", { class: "plain" }, o.rows.filter((r) => r.state === state).map((r) => brdRow(r, project, again))),
+    el("div", { class: "row" },
+      actionButton(t("brd.again"), "secondary", async () => brdSection(box, await api("/api/self/brd/refresh", { method: "POST" }), project, picked), error),
+      o.reviewTicket ? el("a", { href: review }, t("brd.reviewing", { id: o.reviewTicket }))
+        : o.toReview ? actionButton(t("brd.review", { n: Math.min(o.toReview, 40), of: o.toReview }), "secondary", async () => {
+          if (confirm(t("brd.reviewAsk"))) {
+            await api("/api/self/brd/review", { method: "POST" });
+            await again();
+          }
+        }, error) : null), error);
+}
+
+/** The tab: Sức khoẻ, Đối chiếu BRD, Đang sửa, Phiên bản. Read when it opens and on "Tải lại", nothing polls. */
 export async function renderSelf(box) {
   const again = () => renderSelf(box);
   try {
     const [o, versions] = await Promise.all([api("/api/self"), api("/api/self/versions")]);
     const v = o.version;
+    const brd = el("section", { class: "card" }, el("h2", {}, t("brd.title")), t("working"));
     fill(box, el("div", { class: "row" }, el("h1", { class: "grow" }, t("self.title")), actionButton(t("self.reload"), "link", again)),
-      o.project ? null : registerForm(o, again), healthList(o, again), o.project ? ticketTable(o, again) : null,
+      o.project ? null : registerForm(o, again), healthList(o, again), o.project ? brd : null, o.project ? ticketTable(o, again) : null,
       versionSection(versions, v, Boolean(o.project), again));
+    if (o.project) { // reads the whole code of the commit the first time: the rest of the tab does not wait for it
+      api("/api/self/brd").then((x) => brdSection(brd, x, o.project)).catch((err) => showError(brd, err));
+    }
   } catch (err) {
     showError(box, err);
   }

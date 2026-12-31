@@ -1239,3 +1239,26 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
 - `format.yml` trong folder dữ liệu chỉ xuất hiện khi định dạng lên số 2. Máy có devmap cũ hơn thấy số cao hơn thì chuyển sang chỉ xem, không chiếm quyền được.
 - **Quay về bản trước S2 (D-139 → D-142):** xoá `~/.devmap/launcher` rồi chạy `DevMap.cmd` với jar cũ. `~/.devmap/versions`, `backups`, `self/trial` bị bỏ qua.
   Nếu đã bật "khởi động cùng máy" thì bật lại, vì shortcut đang trỏ vào bộ khởi động.
+
+## D-143 Đối chiếu BRD bằng code (SD-10 → SD-12)
+- Đọc mọi file `docs/BRD*.md` ở commit của nhánh nền trong bản clone, không đọc thư mục nguồn của PMO. Mục = đoạn bắt đầu bằng `**MÃ.` hoặc dòng bảng `| MÃ |`.
+- Test "mang mã" khi mã nằm trong tên hoặc `@DisplayName`, hoặc tên test JS. Mã trong chú thích không tính. Khoảng mã kiểu `SD-19 → SD-21` trong tên test
+  chỉ tính hai mã được viết ra.
+- Kết quả test lấy từ báo cáo của bộ kiểm đầy đủ (`surefire-reports`, `target/js-tests.xml`), lưu theo mã cây git ở `~/.devmap/self/tests`, giữ 5 lần. Không
+  chạy lại test khi đối chiếu.
+- Một mục có nhiều test thì **mọi** test phải đạt; chỉ một test bị tắt là Chưa kiểm.
+- "Code đổi sau lần test cuối": mọi file ngoài `docs/` đổi thì mọi kết quả test hết hiệu lực. Không đoán test nào bị ảnh hưởng, vì đoán sai thì Đạt giả.
+- PMO xác nhận tay (và kết luận của AI) còn hiệu lực tới khi yêu cầu hoặc file nhắc mã đó đổi; mục không có code nào nhắc mã thì tới khi bất kỳ file
+  `src/main` nào đổi. Xác nhận lưu ở `brd.json` trong folder dữ liệu, nên theo dự án sang máy khác; kết quả test thì riêng từng máy.
+- AI chạy trong một ticket Tài liệu, tối đa 40 mục mỗi lần, PMO duyệt tài liệu rồi mới tính. Code chỉ nhận Chưa kiểm / Thiếu / Lệch; "Đạt", mã không được hỏi
+  và Lệch không chỉ ra chỗ trong code đều bị bỏ hoặc hạ xuống Chưa kiểm.
+- "Có code liên quan" khi chưa hỏi AI nghĩa là có code nhắc mã. Mục không ai nhắc hiện Thiếu kèm chữ "chưa chắc".
+
+## D-144 Sửa BRD chỉ qua PMO (SD-13, SD-14)
+- Brief đề xuất mục BRD trong khối ` ```brd FILE MÃ ` ở mục 5. Chọn mục 5 để giữ đúng 5 mục của BR-21.
+- PMO chốt brief thì devmap (không phải agent) ghi mục đó vào BRD trong nhánh của ticket. Trước mỗi lần chạy gate, devmap đặt lại các file BRD đúng bằng nhánh nền
+  cộng mục đã chốt, nên agent sửa BRD thế nào cũng mất tác dụng. Đề xuất viết thêm vào brief sau khi chốt không được tính.
+- Mã cao nhất từng cấp giữ ở `self.yml` (`issued`). Cấp ngay khi chốt brief, nên hai ticket đang làm không trùng mã; mục bị xoá khỏi BRD cũng không trả lại mã.
+- Ticket FEAT của devmap phải dẫn một mã BRD hoặc kèm đề xuất mới qua được bước phân tích. BUG và MAINT không bắt buộc.
+- Có đề xuất BRD thì ticket mức Sửa nhỏ cũng phải qua cổng chốt giải pháp.
+- **Quay về bản cũ (D-143, D-144):** `brd.json`, `self/tests` và khoá `issued` bị bản S2 bỏ qua. Bản S2 không chặn agent sửa BRD.

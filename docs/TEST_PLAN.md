@@ -681,3 +681,8 @@ Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotF
 - [ ] Bấm "Mở bản thử" và "Chuẩn bị bản mới" trên máy PMO (mở trình duyệt thật, chạy `mvn verify` thật).
 - [ ] `setup.cmd` trọn vẹn, `DevMap.cmd` có biểu tượng khay, shortcut khởi động cùng máy sau khi có bộ khởi động.
 - [ ] Bản thử với agent thật. Hai máy khác bản thật. macOS, Linux.
+
+## BRD devmap tự phát triển, S3 (D-143, D-144)
+- [x] SELF-20, 21, 22, 23, SD-11, SD-12, SD-13, SD-14: `SelfBrdTest` (agent giả lập, BRD mẫu).
+- [x] SD-10 trên hai file BRD thật, ghi mục đã chốt, không cấp lại mã: `BrdTest`. Thứ tự và nút của từng dòng: `self.test.js`.
+- [ ] "Nhờ AI xem" và ticket sửa BRD với agent thật.

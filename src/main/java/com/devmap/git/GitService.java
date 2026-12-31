@@ -470,6 +470,22 @@ public class GitService {
     }
   }
 
+  /** Path → content hash of every file in the commit. */
+  public Map<String, String> blobs(Path dir, String commit) {
+    Map<String, String> out = new java.util.TreeMap<>();
+    must(dir, "-c", "core.quotePath=false", "ls-tree", "-r", commit).lines().forEach(l -> { // "100644 blob <hash>\t<path>"
+      int tab = l.indexOf('\t');
+      out.put(l.substring(tab + 1), l.substring(0, tab).substring(l.lastIndexOf(' ', tab) + 1));
+    });
+    return out;
+  }
+
+  /** "path:line:text" of every line in the commit that matches the extended regex, under a folder. */
+  public List<String> grep(Path dir, String commit, String regex, String under) {
+    Out o = run(dir, "-c", "core.quotePath=false", "grep", "-nIE", regex, commit, "--", under); // exit 1 = no match
+    return o.ok() ? o.output().lines().map(l -> l.substring(commit.length() + 1)).toList() : List.of();
+  }
+
   /** Paths that differ between exactly these two commits, both names of a rename. */
   public List<String> differences(Path dir, String from, String to) {
     return must(dir, "-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", from, to).lines()
