@@ -670,3 +670,14 @@ Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotF
 - [ ] Với agent thật: sửa trọn một lỗi nhỏ của devmap, PMO build và khởi động lại bằng tay.
 - [ ] SELF-05 với `mvn verify` thật của devmap trong bản clone khi jar thật đang chạy: mới kiểm bằng file jar bị khoá và lệnh giả.
 - [ ] macOS, Linux.
+
+## BRD devmap tự phát triển, S2 (D-139 → D-142)
+- [x] SELF-14, 15, 16, 17, SD-22: `LauncherTest` (tiến trình thật, jar giả).
+- [x] SELF-12, 13, 14 (mở lại ticket), 15, 18, SD-26, SD-28, mục 9.2, kho phiên bản: `SelfUpdateTest`.
+- [x] SELF-11: `TrialServiceTest`. SELF-19: `self.test.js`.
+- [x] Thử thật trên home tạm, cổng 7199, jar devmap thật (31/12/2026): cập nhật sang bản cố ý làm hỏng rồi tự về bản cũ; cập nhật sang bản tốt; bản đang chọn không
+  mở được thì `rollback` mở lại được; tắt ngang lúc đang chuyển thì lần sau chạy bản cũ. Tab Phiên bản và nhãn BẢN THỬ xem trên Chrome.
+- [x] `bin\devmap.cmd`, `bin/devmap`, `DevMap-rollback.cmd`, đoạn cài bộ khởi động của `setup.cmd`: chạy với hồ sơ người dùng giả.
+- [ ] Bấm "Mở bản thử" và "Chuẩn bị bản mới" trên máy PMO (mở trình duyệt thật, chạy `mvn verify` thật).
+- [ ] `setup.cmd` trọn vẹn, `DevMap.cmd` có biểu tượng khay, shortcut khởi động cùng máy sau khi có bộ khởi động.
+- [ ] Bản thử với agent thật. Hai máy khác bản thật. macOS, Linux.

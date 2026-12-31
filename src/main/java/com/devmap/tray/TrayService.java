@@ -326,6 +326,11 @@ public class TrayService implements TrayActions {
   /** FR-67, the PMO already confirmed: free the sync locks (bounded: no network must not block quitting), stop child processes, leave. */
   @Override
   public void exit() {
+    exit(onExit);
+  }
+
+  /** leave: how the process ends once the locks are free, the child processes stopped and the icon gone. */
+  public void exit(Runnable leave) {
     background("devmap-tray-exit", () -> {
       Thread release = new Thread(sync::releaseLocks, "devmap-release-locks");
       release.setDaemon(true);
@@ -337,7 +342,7 @@ public class TrayService implements TrayActions {
       }
       ProcessHandle.current().descendants().forEach(ProcessHandle::destroy);
       stop();
-      onExit.run();
+      leave.run();
     });
   }
 

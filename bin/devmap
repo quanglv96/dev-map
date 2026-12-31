@@ -4,6 +4,9 @@ dir=$(dirname "$0")
 # in a source checkout the freshly built target/devmap.jar wins over a copied bin/devmap.jar (which may be old)
 jar="$dir/../target/devmap.jar"
 [ -f "$jar" ] || jar="$dir/devmap.jar"
+# the launcher picks the version to run and adds: rollback, versions, reset (docs/USER_GUIDE.md, section 16)
+launcher="$HOME/.devmap/launcher/launcher.jar"
+[ -f "$launcher" ] && exec java $DEVMAP_OPTS -Xmx64m "-Ddevmap.fallback=$jar" -jar "$launcher" "$@"
 # run a private copy: rebuilding target/devmap.jar under a running JVM makes its not-yet-read resources vanish (D-73)
 run=$(mktemp "${TMPDIR:-/tmp}/devmap-XXXXXX") && cp -p "$jar" "$run" || run="$jar"
 [ "$run" = "$jar" ] || trap 'rm -f "$run"' EXIT INT TERM

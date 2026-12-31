@@ -44,6 +44,16 @@ public class ProjectRepository {
   }
 
   private static final String SELF = "self.yml";
+  private static final String FORMAT = "format.yml";
+
+  /** SD-28: 1 for every folder written before there was a number. */
+  public int dataFormat(Path dir) {
+    return Files.isRegularFile(dir.resolve(FORMAT)) ? Yaml.readTree(dir.resolve(FORMAT)).path("format").asInt(1) : 1;
+  }
+
+  public void saveDataFormat(Path dir, int format) {
+    Yaml.write(dir.resolve(FORMAT), java.util.Map.of("format", format));
+  }
 
   /** SD-01: null unless this data folder is the one of the project "DevMap itself". */
   public SelfConfig self(Path dir) {

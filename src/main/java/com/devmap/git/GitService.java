@@ -433,6 +433,7 @@ public class GitService {
     if (!commit.matches("[0-9a-f]{40}") || branch.startsWith("+") || branch.startsWith("-")) {
       throw new IllegalArgumentException("Commit hoặc branch không hợp lệ: " + commit + " " + branch);
     }
+    com.devmap.config.Trial.refuse("push");
     must(dir, "push", "origin", commit + ":refs/heads/" + branch);
   }
 
@@ -467,6 +468,31 @@ public class GitService {
         must(to, "config", key, o.output().strip());
       }
     }
+  }
+
+  /** Paths that differ between exactly these two commits, both names of a rename. */
+  public List<String> differences(Path dir, String from, String to) {
+    return must(dir, "-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", from, to).lines()
+        .filter(l -> !l.isBlank()).toList();
+  }
+
+  /** First lines of the commits to has and from has not, newest first; without from, the last ones of to. */
+  public List<String> subjects(Path dir, String from, String to, int max) {
+    if (!hasCommit(dir, to)) {
+      return List.of();
+    }
+    return must(dir, "log", "--format=%h %s", "-" + max, hasCommit(dir, from) ? from + ".." + to : to).lines().toList();
+  }
+
+  /** SD-20: a folder of sample files becomes a repo without a remote, branches main and test. */
+  public void initSample(Path dir) {
+    must(dir, "init", "-q", "-b", "main");
+    must(dir, "config", "user.name", "devmap");
+    must(dir, "config", "user.email", "devmap@example.invalid");
+    must(dir, "config", "core.autocrlf", "false");
+    must(dir, "add", "-A");
+    must(dir, "commit", "-q", "-m", "initial");
+    must(dir, "branch", "test");
   }
 
   public void setOrigin(Path dir, String url) {

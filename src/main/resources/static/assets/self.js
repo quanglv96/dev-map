@@ -20,6 +20,25 @@ export function fullCheckState({ review, progress }) {
   return progress ? { key: "self.fullRunning", params: { n: progress.tests, of: progress.of, at: progress.since } } : { key: "self.fullNone", params: {} };
 }
 
+/** SELF-19: the code of a finished ticket does nothing until its build runs. */
+export function ticketStatus(x) {
+  return x.codeDone && x.running === false ? "self.notUpdated" : `status.${x.status}`;
+}
+
+/** SD-21: opens a trial; the real agent costs tokens, so it asks first. */
+export async function openTrial(version, realAgent) {
+  if (realAgent && !confirm(t("self.trialRealConfirm"))) {
+    return;
+  }
+  await api("/api/self/trial", { method: "POST", body: { version, realAgent } });
+}
+
+/** What the PMO confirms before an update (SD-26: apart when going back would lose changes). */
+export function updateQuestions(v) {
+  return [v.previous ? { key: "self.rollbackConfirm", params: { id: v.id } } : { key: "self.updateConfirm", params: { id: v.id } },
+    ...(v.dataProblem ? [{ key: "self.dataConfirm", params: { what: v.dataProblem } }] : [])];
+}
+
 /** SD-16 → SD-18 on the result card; null for a ticket that is not DevMap's. */
 export function reviewLines(self) {
   if (!self) {
@@ -28,7 +47,10 @@ export function reviewLines(self) {
   const { review } = self;
   const full = fullCheckState(self);
   const list = (title, rows, cls) => (rows.length ? el("div", { class: `self-review ${cls}` }, el("strong", {}, title), el("ul", { class: "small" }, rows)) : null);
+  const error = el("div", { role: "alert" });
   return [el("p", { class: review.fullCheckAt ? "small" : "small warn" }, t(full.key, full.params)),
+    self.version ? el("div", { class: "row" }, el("small", { class: "grow" }, trialText(self.trial)),
+      actionButton(t("self.trialOpen"), "secondary small", () => openTrial(self.version, false), error), error) : null,
     list(t("self.zones"), review.protectedFiles.map((p) => el("li", {}, el("code", {}, p.file), ` · ${p.zone}`)), "warn"),
     list(t("self.tests"), review.tests.map((w) => el("li", {}, el("code", {}, w.file), ` · ${w.what.join("; ")}`,
       el("div", {}, w.reason ? t("self.reason", { text: w.reason }) : t("self.noReason")))), "warn"),
@@ -108,7 +130,7 @@ function ticketTable(o, again) {
       el("tbody", {}, o.tickets.map((x) => el("tr", {},
         el("td", {}, el("a", { href: `/${o.project}#task=${encodeURIComponent(x.id)}` }, x.id), " ", x.title,
           x.watch ? el("span", { class: "badge", title: x.watch }, t("self.watch")) : null),
-        el("td", {}, t(`status.${x.status}`)), el("td", {}, x.codeDone ? "✓" : "–"), el("td", {}, running(x)),
+        el("td", {}, t(ticketStatus(x))), el("td", {}, x.codeDone ? "✓" : "–"), el("td", {}, running(x)),
         el("td", {}, x.costUsd.toFixed(2)))))),
   el("label", { class: "row" }, t("self.costLimit"), limit, actionButton(t("save"), "secondary", async () => {
     await api("/api/self/cost-limit", { method: "PUT", body: { usd: Number(limit.value) } });
@@ -116,17 +138,85 @@ function ticketTable(o, again) {
   }, error)), el("small", { class: "muted" }, t("self.costHint")), error);
 }
 
+/** trial: { at, data } or null. */
+function trialText(trial) {
+  return !trial ? t("self.trialNone") : trial.data ? t("self.trialData", { at: trial.at, what: trial.data }) : t("self.trialOk", { at: trial.at });
+}
+
+function versionCard(v, o, again) {
+  const error = el("div", { role: "alert" });
+  const real = el("input", { type: "checkbox" });
+  const update = async (whenIdle) => {
+    if (!updateQuestions(v).every((q) => confirm(t(q.key, q.params)))) {
+      return;
+    }
+    const r = await api("/api/self/update", { method: "POST", body: { version: v.id, whenIdle, dataLossSeen: Boolean(v.dataProblem) } });
+    if (r.started) {
+      fill(error, el("p", { class: "warn" }, t("self.updating")));
+    } else if (whenIdle) {
+      await again();
+    } else {
+      fill(error, el("p", { class: "warn" }, t("self.busy")), el("ul", { class: "small" }, r.busy.map((b) => el("li", {}, b))),
+        actionButton(t("self.whenIdle"), "secondary", () => update(true), error));
+    }
+  };
+  const may = o.launcher && !o.waiting && (v.commit || v.previous) && !v.needsTrial;
+  return el("li", {}, el("div", {}, el("strong", {}, el("code", {}, v.id)), v.ticket ? ` · ${v.ticket}` : "", ` · ${v.added} `,
+    v.current ? el("span", { class: "badge" }, t("self.current")) : v.previous ? el("span", { class: "badge" }, t("self.previous")) : null),
+  v.current ? null : [
+    el("small", {}, v.commit || v.previous ? "" : t("self.notOnBase"), v.needsTrial ? ` ${t("self.needsTrial", { why: v.needsTrial })}` : "", " ",
+      v.previous ? "" : trialText(v.triedAt ? { at: v.triedAt, data: v.dataProblem } : null)),
+    v.changes.length ? el("details", {}, el("summary", {}, t("self.changes", { n: v.changes.length })),
+      el("ul", { class: "small" }, v.changes.map((c) => el("li", {}, c)))) : null,
+    el("div", { class: "row" },
+      actionButton(t("self.trialOpen"), "secondary", async () => {
+        await openTrial(v.id, real.checked);
+        await again();
+      }, error),
+      el("label", { class: "check small" }, real, " ", t("self.trialReal")),
+      may ? actionButton(t(v.previous ? "self.rollback" : "self.update"), "primary", () => update(false), error) : null)], error);
+}
+
+/** SD-19 → SD-28: running, waiting and old versions. */
+function versionSection(o, v, registered, again) {
+  const error = el("div", { role: "alert" });
+  const failed = o.state.failed;
+  return el("section", { class: "card" }, el("h2", {}, t("self.version")),
+    el("p", {}, t("self.runs"), " ", v.commit ? el("code", {}, v.commit.slice(0, 8)) : t("self.unknown"), v.dirty ? ` ${t("self.dirty")}` : "",
+      v.built ? ` · ${v.built}` : ""),
+    o.launcher ? null : el("p", { class: "warn" }, t("self.noLauncher")),
+    failed ? el("div", { class: "self-review warn" }, el("strong", {}, t("self.failed", { id: failed, at: o.state.failedAt })),
+      el("p", {}, o.state.failedWhy), o.state.failedLog ? el("details", {}, el("summary", {}, "log"), el("pre", { class: "small" }, o.state.failedLog)) : null) : null,
+    o.waiting ? el("div", { class: "row" }, el("span", { class: "grow warn" }, t("self.waiting", { id: o.waiting, busy: o.busy.join("; ") })),
+      actionButton(t("self.cancel"), "secondary", async () => {
+        await api("/api/self/update", { method: "DELETE" });
+        await again();
+      }, error)) : null,
+    o.trial ? el("div", { class: "row" }, el("span", { class: "grow" }, t("self.trialRuns", { id: o.trial.version, port: o.trial.port })),
+      actionButton(t("self.trialStop"), "secondary", async () => {
+        await api("/api/self/trial", { method: "DELETE" });
+        await again();
+      }, error)) : null,
+    o.trialError ? el("pre", { class: "small error" }, o.trialError) : null,
+    o.versions.length ? el("ul", { class: "plain" }, o.versions.map((x) => versionCard(x, o, again))) : el("p", { class: "muted" }, t("self.noVersions")),
+    o.prepareError ? el("pre", { class: "small error" }, o.prepareError) : null,
+    !registered ? null : o.preparing ? el("p", {}, t("self.preparing", { at: o.preparing.since, n: o.preparing.tests, of: o.preparing.of }))
+      : actionButton(t("self.prepare"), "secondary", async () => {
+        await api("/api/self/versions/prepare", { method: "POST" });
+        await again();
+      }, error),
+    el("p", { class: "muted small" }, t("self.updateHint")), error);
+}
+
 /** The tab: Sức khoẻ, Đang sửa, Phiên bản. Read when it opens and on "Tải lại", nothing polls. */
 export async function renderSelf(box) {
   const again = () => renderSelf(box);
   try {
-    const o = await api("/api/self");
+    const [o, versions] = await Promise.all([api("/api/self"), api("/api/self/versions")]);
     const v = o.version;
     fill(box, el("div", { class: "row" }, el("h1", { class: "grow" }, t("self.title")), actionButton(t("self.reload"), "link", again)),
       o.project ? null : registerForm(o, again), healthList(o, again), o.project ? ticketTable(o, again) : null,
-      el("section", { class: "card" }, el("h2", {}, t("self.version")),
-        el("p", {}, v.commit ? el("code", {}, v.commit.slice(0, 8)) : t("self.unknown"), v.dirty ? ` ${t("self.dirty")}` : "", v.built ? ` · ${v.built}` : ""),
-        el("p", { class: "muted small" }, t("self.updateHint"))));
+      versionSection(versions, v, Boolean(o.project), again));
   } catch (err) {
     showError(box, err);
   }

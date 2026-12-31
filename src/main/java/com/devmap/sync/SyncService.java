@@ -3,6 +3,7 @@ package com.devmap.sync;
 import com.devmap.config.Project;
 import com.devmap.config.ProjectService;
 import com.devmap.config.Workspace;
+import com.devmap.config.Trial;
 import com.devmap.config.WorkspaceRepository;
 import com.devmap.config.Yaml;
 import com.devmap.secret.SecretFiles;
@@ -117,7 +118,7 @@ public class SyncService {
 
   /** `devmap serve`: pull first, take the lock, then a tick every 3 s. CLI commands never start it. */
   public synchronized void start() {
-    if (ticker == null) {
+    if (ticker == null && !Trial.on()) {
       ticker = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "devmap-sync");
         t.setDaemon(true);
@@ -168,7 +169,21 @@ public class SyncService {
 
   public boolean readOnly(String project) {
     ProjectSync s = syncs.get(project);
-    return s != null && s.readOnly;
+    return s != null && s.readOnly || projects.newerData(project);
+  }
+
+  /** What the PMO reads when a change is refused here. */
+  public String whyReadOnly(String project) {
+    return projects.newerData(project) ? NEWER : "Dự án đang mở ở máy khác: máy này chỉ xem. Bấm Chiếm quyền ở thanh đồng bộ để sửa.";
+  }
+
+  /** SD-28 */
+  private static final String NEWER = "Dữ liệu dự án do bản devmap mới hơn ghi: máy này chỉ xem. Cập nhật devmap ở máy này để sửa.";
+
+  /** A pull, commit or push of the project's data runs right now. */
+  public boolean syncing(String project) {
+    ProjectSync s = syncs.get(project);
+    return s != null && s.syncing;
   }
 
   public String machine() {
@@ -179,6 +194,7 @@ public class SyncService {
 
   /** `devmap data init-sync`: the project's data folder becomes a git repo with its own remote. */
   public synchronized Setup initSync(String project, String remote) {
+    Trial.refuse("đồng bộ git");
     requireSafeRemote(remote);
     Path root = dir(project);
     data.init(root, remote);
@@ -193,6 +209,7 @@ public class SyncService {
 
   /** `devmap data clone`: a new machine gets one project's data repo into dataRoot/<project> and registers it. */
   public synchronized Setup cloneProject(String remote, Path dataRoot) {
+    Trial.refuse("đồng bộ git");
     requireSafeRemote(remote);
     if (dataRoot == null || dataRoot.toString().isBlank()) {
       throw new IllegalArgumentException("Chọn folder dữ liệu để clone dự án vào");
@@ -317,6 +334,9 @@ public class SyncService {
 
   /** "Chiếm quyền": this machine writes the lock and pushes it right away; the other one notices on its next heartbeat. */
   public synchronized Status takeOver(String project) {
+    if (projects.newerData(project)) {
+      throw new IllegalArgumentException(NEWER);
+    }
     return of(requireEnabled(project)).takeOver();
   }
 
@@ -707,6 +727,9 @@ public class SyncService {
     void openLock() {
       lockOpened = true;
       pull();
+      if (newer()) {
+        return;
+      }
       Lock lock = data.readLock(root());
       if (lock != null && !mine(lock) && !expired(lock)) {
         readOnly = true;
@@ -722,7 +745,7 @@ public class SyncService {
     void heartbeat() {
       lastHeartbeat = Instant.now(clock);
       pull();
-      if (readOnly) {
+      if (readOnly || newer()) {
         return;
       }
       Lock lock = data.readLock(root());
@@ -736,6 +759,18 @@ public class SyncService {
       if (pushAllowed() && data.ahead(root()) > 0) {
         push(false); // commits made while offline
       }
+    }
+
+    /** SD-28: another machine runs a newer DevMap and wrote what this one cannot; nothing leaves this machine any more. */
+    boolean newer() {
+      if (projects.newerData(name)) {
+        readOnly = true;
+        lockChoice = false;
+        lockMessage = NEWER;
+        lastHeartbeat = Instant.now(clock);
+        return true;
+      }
+      return false;
     }
 
     Status takeOver() {

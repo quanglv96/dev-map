@@ -84,6 +84,10 @@ public final class SelfRules {
     return out;
   }
 
+  public static boolean anyProtected(Collection<String> files) {
+    return files.stream().anyMatch(f -> zone(f) != null);
+  }
+
   public static List<Protected> protectedFiles(String diff) {
     return files(diff).stream().filter(f -> zone(f) != null).map(f -> new Protected(f, zone(f))).toList();
   }

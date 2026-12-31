@@ -1024,6 +1024,16 @@ public class AgentService {
   private ChatMessage submit(String project, String id, Role role, Mode mode, String question, boolean fullScan, Trigger trigger,
       boolean withPmo, Access access) {
     refuseOverBudget(project, id);
+    if (held) { // SD-23: kept like a schedule, so it starts after the update (or when the PMO calls it off)
+      if (access != Access.ANSWER && trigger == null) {
+        RuntimeStore.Wait w = new RuntimeStore.Wait(UUID.randomUUID().toString(), id, role, RuntimeStore.RETRY, inSeconds(0), mode,
+            question, fullScan, false);
+        waits.put(w.key(project), w);
+        save(project);
+      }
+      throw new IllegalArgumentException("devmap đang chờ rảnh để cập nhật, chưa mở phiên mới"
+          + (access == Access.ANSWER ? "" : "; phiên này tự chạy sau khi cập nhật"));
+    }
     if (access != Access.ANSWER && environment != null && role == Role.DEV && mode == Mode.ASK) { // BR-29: not at the gate
       TaskStatus st = tasks.detail(project, id).task().status();
       String missing = st == TaskStatus.READY || st == TaskStatus.IMPLEMENT ? environment.before(project, id) : null;
@@ -1394,7 +1404,7 @@ public class AgentService {
 
   /** Its time has come. Dropped or replaced meanwhile (closed, paused, a newer session): nothing happens. */
   private void fire(String project, RuntimeStore.Wait w) {
-    if (!waits.remove(w.key(project), w)) {
+    if (held || !waits.remove(w.key(project), w)) {
       return;
     }
     save(project);
@@ -1858,8 +1868,23 @@ public class AgentService {
     return q.get(0).id();
   }
 
+  private volatile boolean held;
+
+  /** SD-23: on = no new session, the queue and the schedules wait as they are; off = they go on. */
+  public void hold(boolean on) {
+    held = on;
+    if (!on) {
+      waits.forEach((k, w) -> {
+        if (w.at() <= inSeconds(0)) {
+          arm(k.substring(0, k.indexOf('/')), w);
+        }
+      });
+      List.copyOf(queueRuns.keySet()).forEach(this::nextInQueue);
+    }
+  }
+
   private synchronized void nextInQueue(String project) {
-    String current = queueRuns.get(project);
+    String current = held ? null : queueRuns.get(project);
     if (current == null) {
       return;
     }

@@ -2,6 +2,7 @@ package com.devmap.graph;
 
 import com.devmap.config.Yaml;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import java.io.IOException;
@@ -19,7 +20,8 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class GraphRepository {
 
-  private static final ObjectMapper JSON = new ObjectMapper().setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
+  private static final ObjectMapper JSON = new ObjectMapper()
+      .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false).setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
 
   public Optional<RepoIndex> load(Path projectDir, String repo) {
     Path f = file(projectDir, repo);

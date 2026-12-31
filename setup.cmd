@@ -20,6 +20,14 @@ if exist "pom.xml" (
   echo   Ban phat hanh: dung bin\devmap.jar.
 )
 
+rem SD-22: the launcher is installed here and nowhere else; reset = the build made just now runs, the version before stays for going back.
+if exist "target\devmap-launcher.jar" (
+  if not exist "%USERPROFILE%\.devmap\launcher" mkdir "%USERPROFILE%\.devmap\launcher"
+  copy /y "target\devmap-launcher.jar" "%USERPROFILE%\.devmap\launcher\launcher.jar" >nul || (echo   [LOI] Khong cai duoc bo khoi dong. Tat DevMap roi chay lai. & goto :fail)
+  java "-Ddevmap.fallback=%~dp0target\devmap.jar" -jar "%USERPROFILE%\.devmap\launcher\launcher.jar" reset || goto :fail
+  echo   OK: bo khoi dong %USERPROFILE%\.devmap\launcher
+)
+
 echo [3/4] Them %~dp0bin vao PATH cua user...
 powershell -NoProfile -Command "$b='%~dp0bin'.TrimEnd('\'); $p=[Environment]::GetEnvironmentVariable('Path','User'); if ((\"$p\" -split ';') -contains $b) { '  Da co trong PATH.' } else { [Environment]::SetEnvironmentVariable('Path', ((\"$p\".TrimEnd(';') + ';' + $b).TrimStart(';')), 'User'); '  OK' }" || goto :fail
 

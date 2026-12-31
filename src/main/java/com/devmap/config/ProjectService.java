@@ -130,6 +130,25 @@ public class ProjectService {
     return workspaces.findAll().stream().map(Workspace::name).filter(n -> self(n) != null).findFirst().orElse(null);
   }
 
+  /**
+   * SD-28: the layout of the data folder. A change older builds cannot read raises it; from then on a DevMap with a lower number only
+   * shows the project.
+   */
+  public static final int DATA_FORMAT = 1;
+
+  public boolean newerData(String project) {
+    return workspaces.findAll().stream().filter(w -> w.name().equals(project)).findFirst()
+        .map(w -> projects.dataFormat(Path.of(w.dataDir())) > DATA_FORMAT).orElse(false);
+  }
+
+  /** devmap serve, before it writes to the project. */
+  public void stampFormat(String project) {
+    Path dir = Path.of(workspace(project).dataDir());
+    if (projects.dataFormat(dir) < DATA_FORMAT) {
+      projects.saveDataFormat(dir, DATA_FORMAT);
+    }
+  }
+
   /** FR-51: the PMO points a repo of the project at a folder that already exists on this machine. */
   public synchronized Project locateRepo(String project, String repoName, String path) {
     RepoConfig rc = repo(project, repoName);

@@ -96,7 +96,8 @@ public class StartupShortcut {
       Files.deleteIfExists(link());
       return;
     }
-    String jar = jar().toString();
+    com.devmap.config.Trial.refuse("khởi động cùng máy");
+    String jar = System.getProperty("devmap.launcher", jar().toString()); // SD-22: the launcher picks the version
     if (!jar.endsWith(".jar")) {
       throw new IOException("DevMap không chạy từ devmap.jar nên không tạo được shortcut");
     }

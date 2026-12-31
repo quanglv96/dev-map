@@ -116,10 +116,20 @@ public class Orchestrator {
   public void kick(String project, String id) {
     String key = project + "/" + id;
     again.add(key);
-    if (draining.contains(key)) {
+    if (held || draining.contains(key)) {
       return;
     }
     lane.execute(() -> drain(project, id));
+  }
+
+  private volatile boolean held;
+
+  /** SD-23: on = events wait in events.json; off = the lanes that were asked for meanwhile run. */
+  public void hold(boolean on) {
+    held = on;
+    if (!on) {
+      List.copyOf(again).forEach(k -> kick(k.substring(0, k.indexOf('/')), k.substring(k.indexOf('/') + 1)));
+    }
   }
 
   private void drain(String project, String id) {
@@ -129,7 +139,7 @@ public class Orchestrator {
     }
     try {
       boolean moved = false;
-      while (again.remove(key)) {
+      while (!held && again.remove(key)) {
         moved |= finished.containsKey(key);
         step(project, id, key);
       }

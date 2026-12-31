@@ -71,6 +71,16 @@ public class QualityGate {
 
   private static final ThreadLocal<RunEnv> ENV = new ThreadLocal<>();
 
+  /** Counts itself in running while the work lasts (SD-23: an update waits for it). */
+  static <T> T within(java.util.concurrent.atomic.AtomicInteger running, RunEnv env, Supplier<T> work) {
+    running.incrementAndGet();
+    try {
+      return within(env, work);
+    } finally {
+      running.decrementAndGet();
+    }
+  }
+
   /** BR-33: commands started by work on this thread get these tools and variables; nothing else on the machine sees them. */
   public static <T> T within(RunEnv env, Supplier<T> work) {
     RunEnv outer = ENV.get();

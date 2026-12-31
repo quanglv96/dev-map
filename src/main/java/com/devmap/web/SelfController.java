@@ -2,7 +2,10 @@ package com.devmap.web;
 
 import com.devmap.config.Project;
 import com.devmap.config.SelfConfig;
+import com.devmap.config.Trial;
 import com.devmap.self.SelfService;
+import com.devmap.self.TrialService;
+import com.devmap.self.UpdateService;
 import com.devmap.ticket.Task;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -14,6 +17,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -26,9 +30,71 @@ public class SelfController {
   }
 
   private final SelfService self;
+  private final UpdateService updates;
 
-  public SelfController(SelfService self) {
+  public SelfController(SelfService self, UpdateService updates) {
     this.self = self;
+    this.updates = updates;
+  }
+
+  public record UpdateRequest(String version, boolean whenIdle, boolean dataLossSeen) {
+  }
+
+  public record TrialRequest(String version, boolean realAgent) {
+  }
+
+  @GetMapping("/versions")
+  public UpdateService.Overview versions() {
+    return updates.overview();
+  }
+
+  @PostMapping("/versions/prepare")
+  public UpdateService.Overview prepare() {
+    updates.prepare();
+    return updates.overview();
+  }
+
+  @PostMapping("/trial")
+  public TrialService.Running trial(@RequestBody TrialRequest req) {
+    return updates.openTrial(req.version(), req.realAgent());
+  }
+
+  @DeleteMapping("/trial")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void stopTrial() {
+    updates.stopTrial();
+  }
+
+  /** started false: nothing happened (or it waits), busy says what runs. */
+  @PostMapping("/update")
+  public UpdateService.Started update(@RequestBody UpdateRequest req) {
+    return updates.update(req.version(), req.whenIdle(), req.dataLossSeen());
+  }
+
+  @DeleteMapping("/update")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  public void cancelUpdate() {
+    updates.cancel();
+  }
+
+  /** For the launcher: what this build can read, see {@link UpdateService#check}. */
+  @GetMapping(value = "/check", produces = "text/plain;charset=UTF-8")
+  public String check(@RequestParam(defaultValue = "") String inv) {
+    return updates.check(inv);
+  }
+
+  /** From the launcher: this build stays, it may start working. */
+  @PostMapping("/accept")
+  public String accept() {
+    updates.accept();
+    return "ok";
+  }
+
+  /** app.css imports it: the label "BẢN THỬ" on every page of a trial build, nothing otherwise. */
+  @GetMapping(value = "/trial.css", produces = "text/css;charset=UTF-8")
+  public String trialCss() {
+    return Trial.on() ? "body::before{content:\"BẢN THỬ · dữ liệu mẫu · " + System.getProperty("devmap.version", "") + "\";display:block;"
+        + "position:sticky;top:0;z-index:1000;padding:4px 12px;background:#b45309;color:#fff;font-weight:700;text-align:center}" : "";
   }
 
   @GetMapping

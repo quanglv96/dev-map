@@ -162,10 +162,17 @@ public class RuleService {
     return text.contains(code) ? text : code + ": " + text;
   }
 
+  private final java.util.concurrent.atomic.AtomicInteger running = new java.util.concurrent.atomic.AtomicInteger();
+
+  /** Gates and commands running right now, whoever asked for them. */
+  public int runningCount() {
+    return running.get();
+  }
+
   /** One shell command in a repo folder, as a gate step (mutation testing, section 9). */
   public QualityGate.Step runCommand(String project, String repoName, String name, String command, Path dir, int timeoutMinutes) {
-    return QualityGate.within(apart(project, dir, env == null ? RunEnv.NONE : env.runEnv(project, repoName, dir, dir, List.of(command))),
-        () -> QualityGate.command(name, command, dir, timeoutMinutes));
+    RunEnv at = env == null ? RunEnv.NONE : env.runEnv(project, repoName, dir, dir, List.of(command));
+    return QualityGate.within(running, apart(project, dir, at), () -> QualityGate.command(name, command, dir, timeoutMinutes));
   }
 
   /** Runs the quality gate of every service of a repo, in its folder under root (a ticket worktree or the repo itself). */
@@ -194,7 +201,7 @@ public class RuleService {
         .map(u -> {
           Rules.Quality all = effective(project, u.service()).quality();
           Rules.Quality q = commands ? related(all, root, changed) : ownChecksOnly(all);
-          return QualityGate.within(apart(project, root, env == null || !commands ? RunEnv.NONE
+          return QualityGate.within(running, apart(project, root, env == null || !commands ? RunEnv.NONE
                   : env.runEnv(project, repoName, root, u.path(), q)),
               () -> gate.run(u.service(), u.path().isEmpty() ? root : root.resolve(u.path()), q,
                   changed == null ? null : under(changed, u.path())));

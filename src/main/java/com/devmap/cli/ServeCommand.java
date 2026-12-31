@@ -3,6 +3,7 @@ package com.devmap.cli;
 import com.devmap.DevMapApplication;
 import com.devmap.agent.AgentService;
 import com.devmap.graph.GraphService;
+import com.devmap.self.UpdateService;
 import com.devmap.sync.SyncService;
 import com.devmap.telegram.TelegramService;
 import com.devmap.tray.BrowserOpener;
@@ -103,9 +104,28 @@ class ServeCommand implements Callable<Integer> {
     Files.writeString(urlFile, url + "?token=" + ctx.getBean(ServerToken.class).value() + "\n" + build() + "\n",
         StandardCharsets.UTF_8);
     Runtime.getRuntime().addShutdownHook(new Thread(() -> urlFile.toFile().delete()));
+    UpdateService updates = ctx.getBean(UpdateService.class);
+    updates.onLeave(() -> ctx.getBean(TrayService.class).exit(() -> System.exit(com.devmap.launcher.Launcher.SWITCH)));
+    updates.work(() -> work(ctx, url)); // SD-25: a build the launcher still judges only answers, it changes nothing yet
+    return 0;
+  }
+
+  private void work(ConfigurableApplicationContext ctx, String url) {
     ctx.getBean(SyncService.class).start(); // FR-48: pull, lock, auto-commit in the background; the UI is already up
     ctx.getBean(com.devmap.view.Recovery.class).start(); // BR-06: finishes what the last run left, then watches
     ctx.getBean(com.devmap.view.ViewFile.class).start(); // what `devmap task list` shows
+    ctx.getBean(com.devmap.self.SelfService.class).start();
+    Thread reopen = new Thread(() -> {
+      while (!ctx.getBean(UpdateService.class).afterFailure()) {
+        try {
+          Thread.sleep(2000); // the data repo is still being pulled
+        } catch (InterruptedException e) {
+          return;
+        }
+      }
+    }, "devmap-after-failure");
+    reopen.setDaemon(true);
+    reopen.start();
     ctx.getBean(TelegramService.class).start(); // away mode over Telegram: idle until configured and switched on
     TrayService tray = ctx.getBean(TrayService.class);
     boolean hasTray = !noTray && tray.start(() -> System.exit(0));
@@ -124,7 +144,7 @@ class ServeCommand implements Callable<Integer> {
     if (stopsWithTabs) {
       exitWhenTabsClosed(ctx);
     }
-    return 0;
+    ctx.getBean(UpdateService.class).keepShortcut(ctx.getBean(StartupShortcut.class), port);
   }
 
   /** The run token only lives in the running process; it wrote its link to serve.url, and it opens the page itself (FR-68). */

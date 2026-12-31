@@ -25,6 +25,9 @@ public class TelegramService {
 
   /** `devmap serve` only: CLI commands never talk to Telegram. */
   public void start() {
+    if (com.devmap.config.Trial.on()) {
+      return; // SD-21
+    }
     away.applyKeepAwake();
     notifier.start();
     router.start();

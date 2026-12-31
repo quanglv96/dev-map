@@ -57,6 +57,7 @@ public class TelegramClient {
 
   /** One call; longPoll = seconds the server may hold the request (getUpdates). */
   public JsonNode call(String token, String method, Map<String, ?> body, int longPoll) {
+    com.devmap.config.Trial.refuse("Telegram");
     for (int attempt = 0; ; attempt++) {
       JsonNode reply;
       try {

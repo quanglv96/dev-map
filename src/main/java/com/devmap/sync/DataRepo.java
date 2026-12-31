@@ -2,6 +2,7 @@ package com.devmap.sync;
 
 import com.devmap.git.GitService;
 import com.devmap.git.GitService.Out;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.InputStream;
@@ -48,7 +49,8 @@ public class DataRepo {
   private static final Set<String> IGNORED_DIRS = Set.of("graph", "logs", "cache", "sessions", ".git");
   private static final Pattern IGNORED_FILE = Pattern.compile(".*\\.(tmp|lock|log|bak)$");
   private static final Pattern CONFLICT = Pattern.compile("(.*)\\.conflict-[A-Za-z0-9_-]+(\\.[^./]+)?$");
-  private static final ObjectMapper JSON = new ObjectMapper();
+  private static final ObjectMapper JSON = new ObjectMapper()
+      .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
   private static final int MAX_REBASE_STEPS = 50;
 
   /** One changed path of the working tree, relative to the root with '/'. */

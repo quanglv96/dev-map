@@ -120,6 +120,32 @@
         <artifactId>spring-boot-maven-plugin</artifactId>
       </plugin>
 
+      <!-- SD-22: the launcher is a jar of its own, put in ~/.devmap/launcher by setup.cmd only -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>launcher</id>
+            <phase>package</phase>
+            <goals>
+              <goal>jar</goal>
+            </goals>
+            <configuration>
+              <classifier>launcher</classifier>
+              <includes>
+                <include>com/devmap/launcher/**</include>
+              </includes>
+              <archive>
+                <manifest>
+                  <mainClass>com.devmap.launcher.Launcher</mainClass>
+                </manifest>
+              </archive>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+
       <!-- git.properties: which commit this DevMap is built from (SD-06, SD-09); only these keys, never the committer's e-mail -->
       <plugin>
         <groupId>io.github.git-commit-id</groupId>

@@ -58,6 +58,7 @@ public class JiraClient {
 
   /** cloud: user = email, Basic auth; server: Bearer PAT (user unused). */
   public JiraClient(String url, boolean cloud, String user, String token) {
+    com.devmap.config.Trial.refuse("Jira");
     this.base = url.replaceFirst("/+$", "") + (cloud ? "/rest/api/3" : "/rest/api/2");
     this.cloud = cloud;
     this.auth = cloud ? "Basic " + Base64.getEncoder().encodeToString((user + ":" + token).getBytes(StandardCharsets.UTF_8))

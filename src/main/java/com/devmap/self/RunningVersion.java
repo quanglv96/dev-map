@@ -28,6 +28,10 @@ public class RunningVersion {
     } catch (IOException e) {
       // unknown, which the page says
     }
+    String stored = System.getProperty("devmap.commit"); // a stored version is built outside git; the launcher says what it is
+    if (stored != null && !stored.isBlank()) {
+      return new Version(stored, false, p.getProperty("git.build.time"));
+    }
     return new Version(p.getProperty("git.commit.id.full", p.getProperty("git.commit.id")), "true".equals(p.getProperty("git.dirty")),
         p.getProperty("git.build.time"));
   }

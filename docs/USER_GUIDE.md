@@ -398,4 +398,12 @@ Trang chính, tab **devmap tự phát triển**.
 4. **Duyệt kết quả một ticket devmap:** thẻ duyệt hiện riêng phần chạm vùng bảo vệ, test bị nới kèm lý do, prompt bị sửa, và tiến độ bộ kiểm đầy đủ.
    Chưa push được khi bộ kiểm chưa đạt. Phần chạm vùng bảo vệ phải xác nhận riêng, và không push được từ Telegram.
 5. **Chi phí:** ticket chạm mức cảnh báo (mặc định 15 USD quy đổi) thì dừng hỏi bạn.
-6. **Đưa bản sửa vào dùng:** push xong, tự build và khởi động lại devmap. Trước đó ticket chỉ là "Đã xong code".
+6. **Cài bộ khởi động (một lần):** tắt devmap, chạy `setup.cmd`, mở lại bằng `DevMap.cmd`. Khi bộ khởi động đổi cũng làm lại như vậy; tab không tự sửa nó.
+7. **Mở bản thử:** ở thẻ duyệt kết quả hoặc phần Phiên bản. Bản thử có nhãn cam **BẢN THỬ**, cổng riêng, dữ liệu mẫu, agent giả lập, không Telegram, Jira,
+   đồng bộ hay push. Đóng hết tab của nó thì nó tắt. "Dùng agent thật" tốn token.
+8. **Cập nhật:** push và merge xong, bấm **Chuẩn bị bản mới** (kiểm và build ở nền), rồi **Cập nhật**. Còn việc đang chạy thì devmap hiện danh sách và cho chọn
+   **Cập nhật khi rảnh**. Devmap sao lưu dữ liệu, khởi động lại, và tự về bản cũ nếu bản mới không khoẻ trong 60 giây; ticket liên quan được mở lại kèm log.
+   Máy khởi động chậm: `set DEVMAP_OPTS=-Ddevmap.launcher.health-seconds=120`. Trước khi cập nhật, ticket hiện "Đã xong code, chưa cập nhật".
+9. **Quay lại:** nút **Quay lại** ở bản trước. Nếu devmap không mở được: chạy `DevMap-rollback.cmd` (hoặc `devmap rollback`). `devmap versions` liệt kê các bản.
+   Dữ liệu giữ nguyên; bản sao lưu nằm ở `~/.devmap/backups`.
+10. **Nhiều máy:** mỗi máy tự bấm cập nhật. Máy có devmap cũ hơn định dạng dữ liệu thì chỉ xem cho tới khi cập nhật.

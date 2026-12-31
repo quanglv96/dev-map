@@ -1,7 +1,7 @@
 // BRD "devmap tự phát triển", S1 without a browser: which errors get "Báo lỗi devmap", what a blocked ticket and gate 2 say.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { blockedBy, fullCheckState } from "../../main/resources/static/assets/self.js";
+import { blockedBy, fullCheckState, ticketStatus, updateQuestions } from "../../main/resources/static/assets/self.js";
 import { isInternal, localTime } from "../../main/resources/static/assets/lib.js";
 
 test("SELF-01: a 500 nobody handled is a fault to report, a refusal in plain words is not", () => {
@@ -24,4 +24,16 @@ test("SD-05: the whole check at gate 2: passed, running with its progress, not p
   assert.deepEqual(fullCheckState({ review, progress: { since: "10:00", tests: 3, of: 90 } }),
     { key: "self.fullRunning", params: { n: 3, of: 90, at: "10:00" } });
   assert.equal(fullCheckState({ review: { fullCheckAt: "2026-12-31 10:00" }, progress: null }).key, "self.fullPassed");
+});
+
+test("SELF-19: pushed but not in the running build is not fixed", () => {
+  assert.equal(ticketStatus({ status: "done", codeDone: true, running: false }), "self.notUpdated");
+  assert.equal(ticketStatus({ status: "done", codeDone: true, running: true }), "status.done");
+  assert.equal(ticketStatus({ status: "implement", codeDone: false, running: false }), "status.implement");
+});
+
+test("SD-26: an update whose data the running build cannot read is confirmed apart", () => {
+  assert.deepEqual(updateQuestions({ id: "a", previous: false, dataProblem: null }).map((q) => q.key), ["self.updateConfirm"]);
+  assert.deepEqual(updateQuestions({ id: "a", previous: false, dataProblem: "x" }).map((q) => q.key), ["self.updateConfirm", "self.dataConfirm"]);
+  assert.deepEqual(updateQuestions({ id: "a", previous: true, dataProblem: null }).map((q) => q.key), ["self.rollbackConfirm"]);
 });

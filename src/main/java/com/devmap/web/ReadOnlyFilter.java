@@ -37,7 +37,7 @@ public class ReadOnlyFilter extends OncePerRequestFilter {
     if (!READS.contains(req.getMethod()) && m.matches() && m.group(2) == null && sync.readOnly(m.group(1))) {
       res.setStatus(LOCKED);
       res.setContentType("application/json;charset=UTF-8");
-      res.getWriter().write("{\"error\":\"Dự án đang mở ở máy khác: máy này chỉ xem. Bấm Chiếm quyền ở thanh đồng bộ để sửa.\"}");
+      res.getWriter().write("{\"error\":\"" + sync.whyReadOnly(m.group(1)) + "\"}");
       return;
     }
     chain.doFilter(req, res);

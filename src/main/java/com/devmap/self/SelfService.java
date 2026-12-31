@@ -39,8 +39,6 @@ import java.util.TreeMap;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
 /**
@@ -291,7 +289,7 @@ public class SelfService {
     repo.update(s -> {
       Map<String, String> all = new TreeMap<>(s.ignored());
       all.put(key, build);
-      return new State(s.errors(), all);
+      return new State(s.errors(), all, s.trials(), s.seenFailure());
     });
   }
 
@@ -390,8 +388,7 @@ public class SelfService {
   }
 
   /** After a start: what this build fixed, and whole checks the last stop cut off. */
-  @EventListener(ApplicationReadyEvent.class)
-  public void onReady() {
+  public void start() {
     try {
       refreshBlocked();
       String self = projects.selfProject();
@@ -403,13 +400,13 @@ public class SelfService {
     }
   }
 
-  /** Gate 2 of a DevMap ticket with the state of the whole check; null for other projects. */
-  public record Review(TicketGitService.SelfReview review, FullCheck.Progress progress) {
+  /** Gate 2 of a DevMap ticket: the whole check, the build it made (null = none) and that build's trial. Null for other projects. */
+  public record Review(TicketGitService.SelfReview review, FullCheck.Progress progress, String version, TrialService.Result trial) {
   }
 
   public Review review(String project, String id) {
     TicketGitService.SelfReview r = dev.selfReview(project, id);
-    return r == null ? null : new Review(r, full.progress(project, id));
+    return r == null ? null : new Review(r, full.progress(project, id), full.version(project, id), full.trial(project, id));
   }
 
   // ---------------------------------------------------------------- text helpers

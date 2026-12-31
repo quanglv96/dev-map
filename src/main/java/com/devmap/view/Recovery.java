@@ -82,6 +82,7 @@ public class Recovery {
 
   /** Returns the rules (INV-1 → INV-8) still broken afterwards; normally none. */
   public List<String> recover(String project) {
+    projects.stampFormat(project);
     tasks.migrateQuestions(project);
     agents.restore(project);
     tasks.settleClosed(project);

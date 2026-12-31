@@ -87,7 +87,7 @@ public class ErrorLog extends AppenderBase<ILoggingEvent> {
         List<ErrorEntry> all = new ArrayList<>(List.of(new ErrorEntry(key, type, place, message, old == null ? 1 : old.count() + 1,
             old == null ? now : old.first(), now, build, stack)));
         s.errors().stream().filter(x -> !x.key().equals(key)).limit(KEPT - 1).forEach(all::add);
-        return new State(all, s.ignored());
+        return new State(all, s.ignored(), s.trials(), s.seenFailure());
       });
     } catch (RuntimeException | StackOverflowError e) {
       // noting an error must never make another one

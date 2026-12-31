@@ -24,11 +24,14 @@ public class SelfRepository {
       String stack) {
   }
 
-  /** ignored: health item → build it was ignored on; an error seen again on a later build shows again. */
-  public record State(List<ErrorEntry> errors, Map<String, String> ignored) {
+  /**
+   * trials: version → its last trial; seenFailure: the failed update whose tickets are open again already.
+   * ignored: health item → build it was ignored on; an error seen again on a later build shows again. */
+  public record State(List<ErrorEntry> errors, Map<String, String> ignored, Map<String, TrialService.Result> trials, String seenFailure) {
     public State {
       errors = errors == null ? List.of() : List.copyOf(errors);
       ignored = ignored == null ? new TreeMap<>() : new TreeMap<>(ignored);
+      trials = trials == null ? new TreeMap<>() : new TreeMap<>(trials);
     }
   }
 
@@ -55,7 +58,7 @@ public class SelfRepository {
         LOG.warn("Không đọc được {}: {}", f, e.toString()); // only a list of errors: it starts over
       }
     }
-    return new State(null, null);
+    return new State(null, null, null, null);
   }
 
   public synchronized void update(java.util.function.UnaryOperator<State> change) {

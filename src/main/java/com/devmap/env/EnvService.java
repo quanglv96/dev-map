@@ -181,6 +181,11 @@ public class EnvService {
   }
 
   /** "JDK 21" while an install the PMO approved on this ticket runs or waits its turn, else null. */
+  /** Anything, for any ticket. */
+  public boolean installing() {
+    return !installing.isEmpty();
+  }
+
   public String installing(String project, String id) {
     return installing.get(project + "/" + id);
   }

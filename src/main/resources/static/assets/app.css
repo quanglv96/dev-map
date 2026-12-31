@@ -4,6 +4,8 @@
  *   todo grey · in progress blue · running green (pulse) · review amber · blocked red · done violet.
  * Only the look lives here; every class name is the one the scripts already set.
  */
+@import "/api/self/trial.css";
+
 :root {
   color-scheme: dark;
   --bg: #0d1117;

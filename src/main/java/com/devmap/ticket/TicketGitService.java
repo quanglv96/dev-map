@@ -1234,6 +1234,11 @@ public class TicketGitService {
 
   private final Set<String> pushing = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
+  /** Tickets ("project/id") being pushed right now. */
+  public Set<String> pushing() {
+    return Set.copyOf(pushing);
+  }
+
   /** SYNC-09: commits are leaving the machine right now; nothing may change the ticket's status meanwhile. */
   public boolean pushing(String project, String id) {
     return pushing.contains(project + "/" + id);

@@ -12,6 +12,7 @@ import com.devmap.self.FullCheck;
 import com.devmap.self.RunningVersion;
 import com.devmap.self.SelfRepository;
 import com.devmap.self.SelfService;
+import com.devmap.self.VersionStore;
 import com.devmap.ticket.RiskLevel;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService.Actor;
@@ -49,6 +50,7 @@ class SelfFlowTest {
   };
   private SelfRepository repo;
   private FullCheck full;
+  private VersionStore versions;
   private SelfService self;
   private Path order;
 
@@ -63,7 +65,8 @@ class SelfFlowTest {
     f.git.run(order, "push", "-q", "origin", "--all");
     running = f.git.run(order, "rev-parse", "HEAD").output().strip();
     repo = new SelfRepository(f.home);
-    full = new FullCheck(f.projects, f.tasks, f.dev, f.git, f.rules, f.agents, repo, Runnable::run);
+    versions = new VersionStore(f.home);
+    full = new FullCheck(f.projects, f.tasks, f.dev, f.git, f.rules, f.agents, repo, versions, Runnable::run);
     self = new SelfService(f.projects, f.tasks, f.dev, f.rules, f.git, f.agents, f.views, f.otherMachine, masker, repo, version, full);
   }
 

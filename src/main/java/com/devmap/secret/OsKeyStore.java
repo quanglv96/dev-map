@@ -1,5 +1,6 @@
 package com.devmap.secret;
 
+import com.devmap.config.Trial;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -21,7 +22,13 @@ public class OsKeyStore {
   public record Cred(String user, String secret) {
   }
 
+  /** SD-21: a trial build keeps secrets in memory and never sees the real ones. */
+  private final java.util.Map<String, Cred> pretend = new java.util.concurrent.ConcurrentHashMap<>();
+
   public Optional<Cred> load(String host) {
+    if (Trial.on()) {
+      return Optional.ofNullable(pretend.get(host));
+    }
     Out o = git("fill", "protocol=https\nhost=" + host + "\n\n");
     if (o.code != 0) {
       return Optional.empty();
@@ -32,6 +39,10 @@ public class OsKeyStore {
   }
 
   public void save(String host, String user, String secret) {
+    if (Trial.on()) {
+      pretend.put(host, new Cred(user, secret));
+      return;
+    }
     String helper = git("config", null, "--get-all", "credential.helper").text.strip();
     if (helper.isEmpty() || List.of(helper.split("\\R")).stream().allMatch(h -> h.strip().startsWith("store"))) {
       throw new IllegalStateException("Máy này chưa có kho khóa của hệ điều hành cho git (credential.helper đang "
@@ -46,6 +57,10 @@ public class OsKeyStore {
   }
 
   public void remove(String host) {
+    if (Trial.on()) {
+      pretend.remove(host);
+      return;
+    }
     git("reject", "protocol=https\nhost=" + host + "\n\n");
   }
 

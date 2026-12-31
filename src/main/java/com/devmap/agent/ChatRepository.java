@@ -2,6 +2,7 @@ package com.devmap.agent;
 
 import com.devmap.config.Yaml;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import java.io.IOException;
@@ -22,7 +23,8 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class ChatRepository {
 
-  private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+  private static final ObjectMapper JSON = new ObjectMapper()
+      .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false).enable(SerializationFeature.INDENT_OUTPUT);
 
   private record Slim(FileTime modified, List<ChatMessage> messages) {
   }

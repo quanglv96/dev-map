@@ -1206,3 +1206,36 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
 - PMO cho chạy tiếp thì mức tăng thêm một nấc.
 - **Quay về bản cũ (D-134 → D-138):** dùng lại jar cũ là được. `self.yml`, `~/.devmap/self` và các khoá mới trong `checks` bị bỏ qua; dự án devmap
   hiện như dự án thường, không còn vùng bảo vệ, nên đừng chạy ticket devmap ở bản cũ.
+
+## D-139 Bộ khởi động tách khỏi devmap (SD-22, SD-25, SD-27)
+- `devmap-launcher.jar` là một class chỉ dùng JDK, build cùng dự án, `setup.cmd` chép vào `~/.devmap/launcher`. Devmap không ghi vào đó; mã nguồn của
+  nó là vùng bảo vệ. Đổi bộ khởi động = PMO chạy lại `setup.cmd`.
+- Bộ khởi động là tiến trình cha (tối đa 64 MB heap). Devmap muốn đổi bản thì ghi `versions/request.properties` rồi thoát với mã 75.
+- Mọi file trạng thái ghi ra file tạm rồi đổi tên, mỗi bản có sha256. Mất điện giữa chừng thì lần sau vẫn chạy bản cũ; bản hỏng file thì chạy bản khác.
+- Bản mới chỉ "trả lời" cho tới khi bộ khởi động nhận: chưa đồng bộ, chưa chạy hàng đợi, chưa bật Telegram. Khoẻ = mở được trang, đọc được mọi dự án
+  bản cũ đọc được với đủ số ticket, và không sai thêm quy tắc INV. Dự án đã hỏng từ trước không làm trượt.
+- Mức 60 giây đổi bằng `DEVMAP_OPTS=-Ddevmap.launcher.health-seconds=120`. Máy thiếu RAM khởi động mất gần 40 giây.
+- `setup.cmd` build tay thì bản vừa build được dùng ngay (lệnh `reset`), bản đang chọn trước đó thành "bản trước".
+- **Khác BRD:** BRD không nói bản đang chạy lúc cài S2 là bản nào. Devmap tự cất nó thành bản `goc-…` ở lần cập nhật đầu, để luôn có đường về.
+
+## D-140 Kho phiên bản và điều kiện cập nhật (SD-23, SD-24, mục 9.2)
+- Mã bản = 12 ký tự đầu của mã cây git, nên bản đã kiểm ở ticket và code sau khi merge mà giống hệt nhau thì là một bản, không build lại.
+- Chỉ cập nhật được bản có code đã nằm trên nhánh nền ("Chuẩn bị bản mới"). Giữ 5 bản mới nhất, cộng bản đang chạy và bản trước.
+- Bắt buộc mở bản thử khi thay đổi chạm vùng bảo vệ hoặc `static/`, hoặc khi không so được với bản đang chạy. "Quay lại" bản trước thì không cần.
+- Còn phiên AI, gate, push, đồng bộ, quét chỉ mục hay đang cài công cụ thì không cập nhật, chỉ hiện danh sách. "Cập nhật khi rảnh": không mở phiên mới,
+  việc được giao trong lúc chờ lưu như lịch hẹn và tự chạy sau khi cập nhật.
+- Sao lưu vào `~/.devmap/backups` (giữ 3 lần). Quay lại **không** phục hồi bản sao lưu, để không mất ticket mới; bản sao lưu để PMO dùng khi cần.
+- Bản bị gỡ: ticket devmap đã Done nằm trong bản đó mà không nằm trong bản đang chạy được mở lại kèm lý do và log đã che; không agent nào tự chạy.
+
+## D-141 Bản thử (SD-19 → SD-21)
+- Chạy ở `~/.devmap/self/trial`, cổng trống đầu tiên từ 7071, dữ liệu mẫu dựng từ `samples/shop`, repo không có remote. Cookie đăng nhập đặt tên khác, vì
+  trình duyệt dùng chung cookie giữa các cổng của `localhost`.
+- Tắt ngay tại chỗ gọi ra ngoài: push, Jira, Telegram, đồng bộ git, shortcut khởi động. Kho khoá nằm trong bộ nhớ. Agent giả lập; chọn agent thật thì hỏi lại.
+- Bản thử vẫn đọc hạn mức tài khoản Claude để hiện trên thanh đầu trang; việc này không tốn token.
+- Đóng bản thử xong, bản đang chạy đọc lại toàn bộ dữ liệu nó ghi. Không đọc được thì báo ở cổng 2 và phải xác nhận riêng trước khi cập nhật (SD-26).
+
+## D-142 Dữ liệu giữa các bản (SD-26, SD-28)
+- Từ bản này devmap bỏ qua trường lạ trong file dữ liệu, thay vì báo lỗi. Bản cũ hơn S2 thì chưa có tính chất này.
+- `format.yml` trong folder dữ liệu chỉ xuất hiện khi định dạng lên số 2. Máy có devmap cũ hơn thấy số cao hơn thì chuyển sang chỉ xem, không chiếm quyền được.
+- **Quay về bản trước S2 (D-139 → D-142):** xoá `~/.devmap/launcher` rồi chạy `DevMap.cmd` với jar cũ. `~/.devmap/versions`, `backups`, `self/trial` bị bỏ qua.
+  Nếu đã bật "khởi động cùng máy" thì bật lại, vì shortcut đang trỏ vào bộ khởi động.

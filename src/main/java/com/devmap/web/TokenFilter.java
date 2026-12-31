@@ -25,7 +25,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Component
 public class TokenFilter extends OncePerRequestFilter {
 
-  public static final String COOKIE = "devmap_token";
+  /** Browsers share cookies between ports: a trial build must not log the PMO out of the real one. */
+  public static final String COOKIE = com.devmap.config.Trial.on() ? "devmap_trial_token" : "devmap_token";
   public static final String HEADER = "X-DevMap-Token";
   private static final Set<String> LOCAL_HOSTS = Set.of("localhost", "127.0.0.1", "[::1]", "::1");
 
