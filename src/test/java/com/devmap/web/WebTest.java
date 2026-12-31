@@ -18,6 +18,7 @@ import jakarta.servlet.http.Cookie;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -177,6 +178,7 @@ class WebTest {
 
   /** FR-01 → FR-04 through the API used by the UI. */
   @Test
+  @DisplayName("BR-03 over HTTP, within the life of a project: an old revision gets 409 and the new summary, an action code runs once")
   void projectLifecycleOverApi() throws Exception {
     String repo = tmp.resolve("repos").toString().replace('\\', '/');
     String body = """

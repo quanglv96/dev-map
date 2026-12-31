@@ -753,7 +753,7 @@ class TelegramFlowTest {
   }
 
   @Test
-  @org.junit.jupiter.api.DisplayName("INV-8 the page, the overview, Telegram and the file of the CLI say the same about every ticket")
+  @org.junit.jupiter.api.DisplayName("BR-01 INV-8 the page, the overview, Telegram and the file of the CLI say the same about every ticket")
   void everyChannelSaysTheSame() {
     ticket("Mới");
     String asks = ticket("Hỏi");
@@ -766,7 +766,12 @@ class TelegramFlowTest {
     com.devmap.view.ViewFile file = new com.devmap.view.ViewFile(s.views, s.projects, s.home);
     file.write("shop");
     List<com.devmap.view.TicketView> page = s.views.list("shop");
-    assertThat(page).hasSize(4);
+    assertThat(page).hasSize(4).allSatisfy(v -> { // the table of BR-01; null = nothing to say
+      assertThat(v.revision()).isPositive();
+      assertThat(List.of(v.updatedAt(), v.status(), v.level(), v.allowedActions(), v.blockers(), v.nextSteps())).doesNotContainNull();
+      assertThat(v.waitingOn()).isIn("ai", "pmo", "env", "queue", "quota", "none");
+      assertThat(v.gateResult()).isIn("pass", "fail", "unchecked", "not_run");
+    });
     assertThat(file.read("shop").orElseThrow().views()).isEqualTo(page);
     page.forEach(v -> assertThat(pending.of("shop", v.ticketId()).stream().map(PendingItems.Item::key).toList()).as(v.ticketId())
         .isEqualTo(v.pmoItems().stream().filter(i -> !i.kind().equals("start")).map(i -> i.key()).toList()));

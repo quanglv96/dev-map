@@ -78,7 +78,7 @@ class LauncherTest {
   }
 
   @Test
-  @DisplayName("SD-22: without a chosen version the build of the source folder runs, from a copy; an update that works is kept")
+  @DisplayName("SD-22 SD-24: without a chosen version the build of the source folder runs; an update is checked first, then kept")
   void goodUpdate() throws Exception {
     version("moi", "2026-12-31 10:00:00");
     assertThat(run("to:moi\nexit")).isZero();
@@ -110,6 +110,24 @@ class LauncherTest {
     assertThat(run("to:blind\nexit")).isZero();
     assertThat(starts()).containsExactly("tot", "blind trying", "tot");
     assertThat(state().getProperty("failed_why")).contains("không đọc được dự án shop");
+  }
+
+  @Test
+  @DisplayName("SD-24 SD-25: a build whose page does not open, or shows an error, is taken back when the time is up, with the reason")
+  void neverHealthy() throws Exception {
+    version("tot", "2026-12-30 10:00:00");
+    for (var e : java.util.Map.of("silent", "chưa mở được trang", "page500", "trang lỗi").entrySet()) {
+      Files.deleteIfExists(home.resolve("starts.txt"));
+      Files.deleteIfExists(home.resolve("serve.url"));
+      version(e.getKey(), "2026-12-31 10:00:00");
+      state("current", "tot");
+      long began = System.currentTimeMillis();
+      assertThat(run("to:" + e.getKey() + "\nexit")).isZero();
+      assertThat(System.currentTimeMillis() - began).isLessThan(30_000);
+      assertThat(starts()).containsExactly("tot", e.getKey() + " trying", "tot");
+      assertThat(state()).containsEntry("current", "tot").containsEntry("failed", e.getKey());
+      assertThat(state().getProperty("failed_why")).contains("sau 6 giây", e.getValue());
+    }
   }
 
   @Test

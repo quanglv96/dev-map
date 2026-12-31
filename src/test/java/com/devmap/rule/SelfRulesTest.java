@@ -50,7 +50,7 @@ class SelfRulesTest {
   }
 
   @Test
-  @DisplayName("SELF-09: a test deleted, switched off or with a check changed is named; a new test and a new check are not")
+  @DisplayName("SELF-09 SD-17: a test deleted, switched off or with a check changed is named; a new test and a new check are not")
   void weakenedTests() {
     String t = "src/test/java/com/devmap/XTest.java";
     assertThat(SelfRules.weakened(diff(t, "+  @Disabled(\"sau\")", "   @Test"))).singleElement()

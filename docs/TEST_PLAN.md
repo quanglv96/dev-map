@@ -686,3 +686,7 @@ Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotF
 - [x] SELF-20, 21, 22, 23, SD-11, SD-12, SD-13, SD-14: `SelfBrdTest` (agent giả lập, BRD mẫu).
 - [x] SD-10 trên hai file BRD thật, ghi mục đã chốt, không cấp lại mã: `BrdTest`. Thứ tự và nút của từng dòng: `self.test.js`.
 - [ ] "Nhờ AI xem" và ticket sửa BRD với agent thật.
+
+## S4: test cho các mã còn thiếu (D-145)
+- [x] BR-01, 03, 04, 05, 07 → 10, 12 → 14, 33, 37: `StateFlowTest`, `RestartTest`, `ClosingFlowTest`, `EnvFlowTest`, `TelegramFlowTest`, `WebTest`, `ticket.test.js`.
+- [x] SD-01, 02, 03, 06, 07, 08, 16, 17, 30: `SelfFlowTest`, `SelfRulesTest`, `SelfBrdTest`. SD-19, 20, 21: `TrialServiceTest`. SD-23, 24, 25: `SelfUpdateTest`, `LauncherTest`.

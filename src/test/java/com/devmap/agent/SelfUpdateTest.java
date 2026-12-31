@@ -75,6 +75,8 @@ class SelfUpdateTest {
     List.of("devmap.launcher", "devmap.version", "devmap.trying").forEach(System::clearProperty);
   }
 
+  private volatile boolean syncing;
+
   private void connect() {
     SecretMasker masker = new SecretMasker();
     RunningVersion version = new RunningVersion() {
@@ -83,12 +85,76 @@ class SelfUpdateTest {
         return new Version(running, false, null);
       }
     };
-    sync = new SyncService(new WorkspaceRepository(f.home), f.projects, masker, new DataRepo(f.git), e -> { });
+    sync = new SyncService(new WorkspaceRepository(f.home), f.projects, masker, new DataRepo(f.git), e -> { }) {
+      @Override
+      public boolean syncing(String project) {
+        return syncing;
+      }
+    };
     full = new FullCheck(f.projects, f.tasks, f.dev, f.git, f.rules, f.agents, repo, versions,
         new com.devmap.self.TestEvidence(f.home), Runnable::run);
     updates = new UpdateService(f.projects, f.tasks, f.dev, f.agents, f.sync, f.rules, f.graphs, sync, f.views, f.git, versions,
         new TrialService(versions, repo, f.git), full, version, repo, masker);
     updates.onLeave(left::incrementAndGet);
+  }
+
+  @Test
+  @DisplayName("SD-23: a gate, a push or a sync under way holds the update back as a session does")
+  void otherWorkIsWaitedFor() throws Exception {
+    syncing = true;
+    assertThat(updates.update("new", false, false).busy()).containsExactly("shop: đang đồng bộ");
+    syncing = false;
+
+    boolean windows = System.getProperty("os.name").startsWith("Windows");
+    Thread gate = new Thread(() -> f.rules.runCommand("shop", "order-service", "x", windows ? "ping -n 6 127.0.0.1" : "sleep 5", order, 1));
+    gate.start();
+    for (int i = 0; i < 100 && f.rules.runningCount() == 0; i++) {
+      Thread.sleep(20);
+    }
+    assertThat(updates.update("new", false, false).busy()).singleElement().asString().contains("quality gate");
+    gate.join(30_000);
+
+    String id = f.implementing("U-23");
+    f.put(id, "wait_confirm");
+    java.util.concurrent.CountDownLatch held = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+    Thread lock = new Thread(() -> {
+      synchronized (f.dev) { // git work of another ticket: the push is announced and waits
+        held.countDown();
+        StateFlowTest.await(go);
+      }
+    });
+    lock.start();
+    StateFlowTest.await(held);
+    Thread push = new Thread(() -> {
+      try {
+        f.dev.confirmPush("shop", id, Actor.PMO);
+      } catch (RuntimeException e) {
+        // nothing to push: only that it was under way counts here
+      }
+    });
+    push.start();
+    for (int i = 0; i < 200 && !f.dev.pushing("shop", id); i++) {
+      Thread.sleep(10);
+    }
+    List<String> busy = updates.update("new", false, false).busy();
+    go.countDown();
+    push.join(30_000);
+    assertThat(busy).containsExactly("shop/" + id + ": đang push");
+    assertThat(left).as("never left").hasValue(0);
+    assertThat(file(Launcher.REQUEST)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("SD-24: the data cannot be backed up: no switch, and DevMap works on")
+  void noBackupNoSwitch() throws Exception {
+    String id = f.implementing("U-24");
+    Files.writeString(f.home.resolve("backups"), "a file where the folder should be");
+    assertThatThrownBy(() -> updates.update("new", false, false)).hasMessageContaining("Không sao lưu được");
+    assertThat(left).hasValue(0);
+    assertThat(file(Launcher.REQUEST)).isEmpty();
+    f.agents.answer("shop", id, "dev", "Làm tiếp", false, true);
+    assertThat(f.fake.calls).hasSize(1);
   }
 
   private Properties file(String name) throws Exception {
@@ -111,7 +177,7 @@ class SelfUpdateTest {
   }
 
   @Test
-  @DisplayName("SELF-12: a session runs: it is not cut, the PMO sees it; when idle DevMap opens nothing new and switches after it")
+  @DisplayName("SELF-12 SD-23 SD-24: a session is not cut, the PMO sees it; idle: nothing new opens, data is backed up, then it switches")
   void busy() throws Exception {
     String id = f.implementing("U-12");
     f.fake.scripts.add(call -> {
@@ -172,7 +238,7 @@ class SelfUpdateTest {
   }
 
   @Test
-  @DisplayName("SELF-13: two tickets in the queue are still two, in the same order, after the update")
+  @DisplayName("SELF-13 SD-23: two tickets in the queue are still two, in the same order, after the update")
   void queue() throws Exception {
     String a = f.implementing("U-13A");
     String b = ready("U-13B", "payment-service");

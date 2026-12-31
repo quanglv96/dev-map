@@ -200,7 +200,7 @@ class ClosingFlowTest {
   }
 
   @Test
-  @DisplayName("SYNC-07 the review after the finish finds a problem: still done, only \"Gợi ý sau khi xong\", no question")
+  @DisplayName("SYNC-07 BR-14 the review after the finish finds a problem: still done, only \"Gợi ý sau khi xong\", no question")
   void reviewOnlySuggests() {
     String id = f.implementing("S-07");
     f.fake.scripts.add(c -> {
@@ -265,14 +265,16 @@ class ClosingFlowTest {
   }
 
   @Test
-  @DisplayName("SYNC-08 finish with 3 uncommitted files: the check names them, they stay as they are, the project shows a warning")
+  @DisplayName("SYNC-08 BR-12 BR-13 finish with 3 uncommitted files: the check names them and the questions, they stay, the project warns")
   void finishKeepsUncommittedFiles() throws Exception {
     String id = f.implementing("S-08");
     f.devWrote(id, Map.of(RoomFlowTest.CODE + "A.java", "class A {\n}\n", RoomFlowTest.CODE + "B.java", "class B {\n}\n", "NOTE.md", "x\n"),
         false);
     Path repo = f.repos.resolve("order-service");
     String head = f.git.head(repo);
+    f.tasks.ask("shop", id, Actor.DEV, null, List.of("Câu 1?", "Câu 2?"));
     AgentService.CloseCheck check = f.agents.closeCheck("shop", id);
+    assertThat(check.questions()).isEqualTo(2);
     assertThat(check.uncommitted()).singleElement().satisfies(l -> {
       assertThat(l.repo()).isEqualTo("order-service");
       assertThat(l.files()).isEqualTo(3);

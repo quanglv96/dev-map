@@ -1262,3 +1262,13 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
 - Ticket FEAT của devmap phải dẫn một mã BRD hoặc kèm đề xuất mới qua được bước phân tích. BUG và MAINT không bắt buộc.
 - Có đề xuất BRD thì ticket mức Sửa nhỏ cũng phải qua cổng chốt giải pháp.
 - **Quay về bản cũ (D-143, D-144):** `brd.json`, `self/tests` và khoá `issued` bị bản S2 bỏ qua. Bản S2 không chặn agent sửa BRD.
+
+## D-145 S4: test cho 28 mã BRD còn thiếu
+- S4 không có trong BRD tự phát triển (chỉ có S1 → S3); PMO chốt phạm vi ngày 31/12/2026: test cho 28 mã mà bảng đối chiếu báo Thiếu hoặc Chưa kiểm.
+- Test cũ chỉ được gắn mã khi đã kiểm đúng yêu cầu; thiếu phần nào thì viết thêm phần đó.
+- Hai chỗ code lệch BRD, đã sửa code theo BRD:
+  - **SD-16:** ticket từng được tự nâng mức vì lý do khác, PMO hạ xuống, rồi diff mới chạm vùng bảo vệ thì không được nâng lại. Nay chạm vùng bảo vệ luôn nâng
+    lên Sửa rủi ro và quay về cổng chốt.
+  - **SD-21:** trong bản thử, đẩy dữ liệu đồng bộ bằng tay không bị chặn nếu PMO tự thêm một folder dữ liệu có git. Nay chặn ngay ở lệnh push dữ liệu.
+- **Còn để ngỏ, BR-01:** các nút của web lấy từ `TaskService.actions`, không lấy từ `allowed_actions` của TicketView. Cả hai do server tính và server vẫn kiểm từng
+  lệnh, nhưng là hai danh sách. Chưa đổi vì đụng màn hình ticket, chờ PMO chọn.

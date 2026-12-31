@@ -79,7 +79,7 @@ class RestartTest {
   }
 
   @Test
-  @DisplayName("SYNC-43 stopped with a queue and a quota wait: same order, same time; a time that has passed runs once")
+  @DisplayName("SYNC-43 BR-05 stopped with a queue and a quota wait: same order, same time; a time that has passed runs once")
   void queueAndSchedulesSurvive() throws Exception {
     String wait = f.implementing("S-43");
     f.fake.failures = 1;
@@ -104,7 +104,7 @@ class RestartTest {
   }
 
   @Test
-  @DisplayName("SYNC-43 the queue was running: the interrupted ticket goes on first, then the rest in the PMO's order")
+  @DisplayName("SYNC-43 BR-05 the queue was running: the interrupted ticket goes on first, then the rest in the PMO's order")
   void theQueueGoesOn() throws Exception {
     String a = f.implementing("S-43A");
     String b = f.tasks.create("shop", "FEAT", "S-43B", "B", "b", false, AgentServiceTest.MANUAL).task().id();
@@ -124,6 +124,26 @@ class RestartTest {
     assertThat(f.fake.calls).extracting(x -> List.of(a, b, c).stream().filter(x.prompt()::contains).findFirst().orElse(""))
         .containsExactly(a, c, b);
     assertThat(runtime()).doesNotExist(); // the run is over: nothing left to go on with
+  }
+
+  @Test
+  @DisplayName("BR-05 stopped while a retry was scheduled: it is on disk with its time and runs once after the start")
+  void aRetryGoesOn() throws Exception {
+    String id = f.implementing("S-05");
+    f.config(f.projects.get("shop").config().room().withSelfFix(3, List.of(300)));
+    f.fake.failures = 1;
+    f.fake.failure = "mạng rớt";
+    f.agents.answer("shop", id, "dev", "Làm tiếp", false, true);
+    String at = f.views.get("shop", id).waitingUntil();
+    int calls = f.fake.calls.size();
+    assertThat(Files.readString(runtime())).contains(id, "\"retry\"");
+    restart().recover("shop");
+    assertThat(f.views.get("shop", id).waitingUntil()).isNotNull().isEqualTo(at);
+    assertThat(f.fake.calls).hasSize(calls);
+    Files.writeString(runtime(), Files.readString(runtime()).replaceAll("\"at\" : \\d+", "\"at\" : 1000"));
+    restart().recover("shop");
+    restart().recover("shop");
+    assertThat(f.fake.calls).hasSize(calls + 1);
   }
 
   @Test

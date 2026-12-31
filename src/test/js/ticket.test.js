@@ -5,6 +5,8 @@ import { answers, levelOf, steps, todo } from "../../main/resources/static/asset
 import { briefCases, changedSections, objects, requirementDoc } from "../../main/resources/static/assets/docview.js";
 import { createRegions } from "../../main/resources/static/assets/regions.js";
 import { approval } from "../../main/resources/static/assets/views/env.js";
+import DOMPurify from "../../main/resources/static/vendor/purify.es.js";
+import { closeFacts, suggestionCard } from "../../main/resources/static/assets/views/task.js";
 
 const view = (status, items = [], extra = {}) => ({ ticketId: "A", status, activity: null, waitingOn: items.length ? "pmo" : "ai", waitingReason: null,
   waitingUntil: null, nextSteps: [], gateResult: "not_run", readOnly: null, pmoItems: items.map((kind, i) => ({ key: `${kind}:${i}`, kind, title: kind,
@@ -103,4 +105,37 @@ test("BR-41: a ticket without code shows its own steps and level", () => {
   assert.equal(steps(task(null, "analysis")).length, 6);
   assert.deepEqual([levelOf(task("SCAN", "analysis")), levelOf(task(null, "analysis"))], ["SCAN", "STANDARD"]);
   assert.equal(answers(view("analysis", [], { level: "DOC", nextSteps: ["wait_confirm"] })).next.key, "next.assist.wait_confirm");
+});
+
+/** Just enough of a page for el(): text, children and what a click does. */
+function page(answer) {
+  const node = (tag) => ({ tag, kids: [], on: {}, classList: { add() {}, remove() {} }, setAttribute() {}, addEventListener(k, f) { this.on[k] = f; },
+    append(...c) { this.kids.push(...c); }, replaceChildren(...c) { this.kids = c; }, querySelectorAll: () => [], querySelector: () => null });
+  DOMPurify.sanitize = (html) => html; // needs a real DOM
+  globalThis.document = { createElement: node, createTextNode: (x) => x };
+  globalThis.location = { hash: "", pathname: "/shop" };
+  globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => answer });
+}
+const all = (n) => (n === null || typeof n !== "object" ? [] : [n, ...n.kids.flatMap(all)]);
+const words = (n) => (n === null || typeof n !== "object" ? String(n ?? "") : n.textContent ?? n.kids.map(words).join(" "));
+
+test("BR-14: what SA suggested after the finish has a button that starts a new ticket", () => {
+  page();
+  const text = "# Tóm tắt\n\n## Gợi ý sau khi xong\n\n- RefundService nhận cả số âm\n";
+  const card = suggestionCard({ id: "A", status: "done" }, text);
+  const button = all(card).find((n) => n.tag === "button");
+  button.on.click();
+  assert.equal(globalThis.location.hash, "new");
+  assert.equal(suggestionCard({ id: "A", status: "implement" }, text), null);
+  assert.equal(suggestionCard({ id: "A", status: "done" }, "# Tóm tắt\n"), null);
+});
+
+test("BR-12: the box before finishing says questions, files per repo, the gate, and that the code is not pushed", async () => {
+  page({ running: false, questions: 2, proposals: 0, uncommitted: [{ repo: "order-service", files: 3 }], gate: "not_run", pushed: false });
+  const box = closeFacts({ name: "shop" }, { id: "A" });
+  await new Promise((r) => { setTimeout(r, 20); });
+  const text = words(box);
+  assert.match(text, /2/);
+  assert.match(text, /order-service.*3|3.*order-service/);
+  assert.match(text, /CHƯA được push/);
 });

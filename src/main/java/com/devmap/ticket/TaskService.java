@@ -546,7 +546,7 @@ public class TaskService {
             + "explain_change với item là tên file test: " + String.join(", ", silent));
       }
       RiskLevel.Floor f = floor(project, s);
-      if (raises(task, f)) { // BR-38
+      if (raises(task, f, !protectedFiles(project, id).isEmpty())) { // BR-38, SD-16
         task = raised(task, f);
         if (actor != Actor.PMO) {
           return move(project, s, task.withCheck(Task.LEVEL_RAISED, s.task().riskLevel().name())
@@ -578,10 +578,13 @@ public class TaskService {
     return move(project, s, updated, actor, rule, null);
   }
 
-  /** BR-38: the diff asks for more than the ticket has, and the PMO was not told about that level yet. */
-  private static boolean raises(Task t, RiskLevel.Floor f) {
+  /**
+   * BR-38: the diff asks for more than the ticket has, and the PMO was not told about that level yet. zone: a protected zone of DevMap,
+   * raised whatever the PMO decided about an earlier raise; {@link #setRisk} does not let that one be lowered (SD-16).
+   */
+  private static boolean raises(Task t, RiskLevel.Floor f, boolean zone) {
     String told = t.checks().get(Task.LEVEL_TOLD);
-    return f.level().ordinal() > t.riskLevel().ordinal() && (told == null || f.level().ordinal() > RiskLevel.parse(told).ordinal());
+    return f.level().ordinal() > t.riskLevel().ordinal() && (zone || told == null || f.level().ordinal() > RiskLevel.parse(told).ordinal());
   }
 
   private static Task raised(Task t, RiskLevel.Floor f) {

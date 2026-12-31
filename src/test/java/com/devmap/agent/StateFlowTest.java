@@ -166,7 +166,7 @@ class StateFlowTest {
   }
 
   @Test
-  @DisplayName("SYNC-12, SYNC-13 one of three answered: two left, no session; going on with that closes the two and starts one")
+  @DisplayName("SYNC-12, SYNC-13, BR-10 one of three answered: two left, no session; going on with that closes the two and starts one")
   void partOfTheAnswers() {
     String id = asking("S-12", "Câu 1?", "Câu 2?", "Câu 3?");
     assertThat(f.agents.answerQuestions("shop", id, Map.of("PQ-2", "có"), false).left()).isEqualTo(2);
@@ -195,7 +195,65 @@ class StateFlowTest {
   }
 
   @Test
-  @DisplayName("SYNC-15 the heading \"Câu hỏi chờ PMO\" in summary.md asks nothing")
+  @DisplayName("BR-07 BR-08 ask_pmo makes a question of its own with role, session, round and time in questions.json; no document is read")
+  void aQuestionIsData() throws Exception {
+    String id = f.implementing("S-07Q");
+    f.fake.scripts.add(c -> {
+      assertThat(f.tool(c, "ask_pmo", Map.of("questions", List.of("Hoàn tối đa mấy lần?")))).doesNotStartWith("ERR");
+      return "### Câu hỏi chờ PMO\n\n1. Câu chỉ nằm trong lời văn?";
+    });
+    f.agents.answer("shop", id, "dev", "Làm tiếp", false, true);
+    Question q = f.tasks.allQuestions("shop", id).get(0);
+    assertThat(f.tasks.allQuestions("shop", id)).hasSize(1);
+    assertThat(q.id()).isEqualTo("PQ-1");
+    assertThat(q.role()).isEqualTo("DEV");
+    assertThat(f.agents.chat("shop", id).messages()).anyMatch(m -> q.session() != null && m.id() == q.session() && m.from().equals("DEV"));
+    assertThat(q.round()).isEqualTo(f.tasks.detail("shop", id).task().approvalRound());
+    assertThat(q.asked()).isNotBlank();
+    String file = Files.readString(f.tasks.folder("shop", id).resolve("questions.json"));
+    assertThat(file).contains("PQ-1", "Hoàn tối đa mấy lần?", "open").doesNotContain("lời văn");
+    f.agents.answerQuestions("shop", id, Map.of("PQ-1", "hai lần"), false);
+    Question a = f.tasks.allQuestions("shop", id).get(0);
+    assertThat(a.status()).isEqualTo(Question.ANSWERED);
+    assertThat(a.answer()).isEqualTo("hai lần");
+    assertThat(a.closed()).isNotBlank();
+  }
+
+  @Test
+  @DisplayName("BR-37 changed code is pushed only after a gate and the PMO's approval, at every level; a skipped gate stays Chưa kiểm")
+  void theFloorIsHeldByCode() throws Exception {
+    Path origin = tmp.resolve("origin.git");
+    f.git.run(tmp, "init", "--bare", "-q", origin.toString());
+    f.git.run(f.repos.resolve("order-service"), "remote", "add", "origin", origin.toString());
+    for (String level : List.of("LIGHT", "STANDARD", "DEEP")) {
+      String id = f.implementing("S-37" + level.charAt(0));
+      f.tasks.setRisk("shop", id, level, "thử", Actor.PMO);
+      f.devWrote(id, Map.of(RoomFlowTest.CODE + "F" + level + ".java", "package com.shop.order.service;\n\nclass F" + level + " {\n}\n"),
+          false);
+      assertThatThrownBy(() -> f.tasks.transition("shop", id, "verify", Actor.DEV)).as("no gate yet").isInstanceOf(RuntimeException.class);
+      f.put(id, "wait_confirm");
+      assertThatThrownBy(() -> f.dev.confirmPush("shop", id, Actor.PMO)).hasMessageContaining("chưa qua quality gate");
+      f.put(id, "implement");
+      if (level.equals("STANDARD")) {
+        f.dev.waiveGate("shop", id, "other", "máy thiếu Docker", Actor.PMO);
+      } else {
+        f.dev.gate("shop", id, Actor.DEV);
+      }
+      f.put(id, "wait_confirm");
+      for (Actor agent : List.of(Actor.DEV, Actor.SA, Actor.DEVMAP)) {
+        assertThatThrownBy(() -> f.dev.confirmPush("shop", id, agent)).hasMessageContaining("Chỉ PMO");
+      }
+      assertThat(f.git.run(origin, "for-each-ref", "--format=%(refname)").output()).doesNotContain("S-37" + level.charAt(0));
+      f.dev.confirmPush("shop", id, Actor.PMO);
+      assertThat(f.status(id)).isEqualTo(TaskStatus.DONE);
+      assertThat(f.git.run(origin, "for-each-ref", "--format=%(refname)").output()).contains("S-37" + level.charAt(0));
+      f.tasks.changed("shop", id);
+      assertThat(view(id).gateResult()).isEqualTo(level.equals("STANDARD") ? "unchecked" : "pass");
+    }
+  }
+
+  @Test
+  @DisplayName("SYNC-15 BR-08 the heading \"Câu hỏi chờ PMO\" in summary.md asks nothing")
   void aHeadingIsNoQuestion() {
     String id = f.implementing("S-15");
     f.tasks.writeDoc("shop", id, "summary.md", "# Tóm tắt\n\n### Câu hỏi chờ PMO\n\n1. Có tính phí không?\n", Actor.SA);
@@ -204,7 +262,7 @@ class StateFlowTest {
   }
 
   @Test
-  @DisplayName("SYNC-16 tickets of an older DevMap: open ones import their questions as open, closed ones as closed, once")
+  @DisplayName("SYNC-16 BR-09 tickets of an older DevMap: open ones import their questions as open, closed ones as closed, once")
   void oldQuestionsAreImportedOnce() throws Exception {
     String text = "# Tóm tắt\n\n### Câu hỏi chờ PMO\n\n1. Có tính phí\n   không?\n2. Mấy lần?\n";
     String open = f.implementing("S-16");
@@ -259,7 +317,7 @@ class StateFlowTest {
   }
 
   @Test
-  @DisplayName("SYNC-19, SYNC-21, SYNC-22 approved elsewhere: the other screen's approve or reject does nothing and gets the new state")
+  @DisplayName("SYNC-19, SYNC-21, SYNC-22, BR-03 approved elsewhere: the other screen's decision does nothing and gets the new state")
   void theFirstDecisionCounts() {
     String id = proposed("S-19");
     long seen = view(id).revision();
@@ -274,7 +332,7 @@ class StateFlowTest {
   }
 
   @Test
-  @DisplayName("SYNC-20 a double click carries the same action code: one move, one result")
+  @DisplayName("SYNC-20 BR-03 a double click carries the same action code: one move, one result")
   void aDoubleClickRunsOnce() throws Exception {
     String id = proposed("S-20");
     List<Task> results = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -355,7 +413,7 @@ class StateFlowTest {
   // ---------------------------------------------------------------- sessions and the queue
 
   @Test
-  @DisplayName("SYNC-26 a session that ended calls a tool: refused, audited, nothing changes")
+  @DisplayName("SYNC-26 BR-04 a session that ended calls a tool: refused, audited, nothing changes")
   void lateCallsAreRefused() throws Exception {
     String id = f.implementing("S-26");
     f.agents.answer("shop", id, "dev", "Làm tiếp", false, true);
@@ -464,7 +522,7 @@ class StateFlowTest {
   }
 
   @Test
-  @DisplayName("SYNC-32 pause and resume at once: one new session, the old one can write nothing")
+  @DisplayName("SYNC-32 BR-04 pause and resume at once: one new session, the old one can write nothing")
   void pauseThenResume() throws Exception {
     String id = f.implementing("S-32");
     f.config(f.projects.get("shop").config().room().withSafeStopSeconds(1));

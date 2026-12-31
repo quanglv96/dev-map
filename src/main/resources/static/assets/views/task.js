@@ -522,7 +522,7 @@ function formBox(box, title, hint, fields, sendLabel, onSend, error) {
 }
 
 /** BR-12: what closing the ticket leaves behind, read when the box opens: open questions, uncommitted files per repo, gate, push. */
-function closeFacts(project, task) {
+export function closeFacts(project, task) {
   const box = el("ul", { class: "small close-facts" }, el("li", { class: "muted" }, t("loading")));
   api(`${base(project, task.id)}/close-check`).then((c) => fill(box,
     c.running ? el("li", {}, t("close.running")) : null,
@@ -564,7 +564,7 @@ function forceBox(box, project, task, questions, error) {
 }
 
 /** BR-14: what SA suggested after the ticket was finished; the PMO turns it into a new ticket. */
-function suggestionCard(task, summary) {
+export function suggestionCard(task, summary) {
   const text = rawSection(summary, "gợi ý sau khi xong")?.join("\n").trim();
   if (task.status !== "done" || !text) {
     return null;

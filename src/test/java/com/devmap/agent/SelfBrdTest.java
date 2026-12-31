@@ -106,7 +106,7 @@ class SelfBrdTest {
   }
 
   @Test
-  @DisplayName("SELF-20 SELF-23 SD-11: only a test that ran and passed on this code makes Đạt; a failed one Lỗi, a disabled one Chưa kiểm")
+  @DisplayName("SELF-20 SELF-23 SD-11 SD-30: only a test that ran and passed here makes Đạt; failed is Lỗi, off is Chưa kiểm; no agent")
   void states() throws Exception {
     assertThat(row("SD-01").state()).as("nothing ran yet").isEqualTo("UNCHECKED");
     tested();
@@ -122,6 +122,7 @@ class SelfBrdTest {
     assertThat(row("SD-03").evidence()).containsExactly(NAMES + ":2");
     assertThat(row("SD-04").state()).isEqualTo("MISSING");
     assertThat(row("SELF-01").state()).isEqualTo("FAIL");
+    assertThat(f.fake.calls).isEmpty();
   }
 
   @Test

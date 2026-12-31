@@ -144,6 +144,11 @@ class EnvFlowTest {
     return f.flags(id).envUnavailable();
   }
 
+  /** A command nobody runs through DevMap's gate. */
+  private static String plain(List<String> command) throws IOException {
+    return new String(new ProcessBuilder(command).redirectErrorStream(true).start().getInputStream().readAllBytes());
+  }
+
   private List<String> toolFolder() throws IOException {
     if (!Files.isDirectory(toolbox.folder())) {
       return List.of();
@@ -154,7 +159,7 @@ class EnvFlowTest {
   }
 
   @Test
-  @DisplayName("SYNC-36 BR-29 no JDK: Dev does not start, one approval installs it, the ticket goes on and its gate runs with it")
+  @DisplayName("SYNC-36 BR-29 BR-33 no JDK: Dev waits, one approval installs it, only the gate runs with it, the machine stays as it was")
   void oneApprovalAndTheTicketGoesOn() throws Exception {
     String id = approved("E-36", true);
     assertThat(f.fake.calls).as("no Dev session without the environment").isEmpty();
@@ -170,7 +175,10 @@ class EnvFlowTest {
       assertThat(gate.get(0).steps()).anySatisfy(st -> assertThat(st.output()).contains("devmap-test-jdk", "jdk-17.0.9"));
       return "ok";
     });
+    Map<String, String> machine = Map.copyOf(new ProcessBuilder().environment());
     installAll(id);
+    assertThat(new ProcessBuilder().environment()).isEqualTo(machine);
+    assertThat(plain(WINDOWS ? List.of("cmd", "/c", "set") : List.of("env"))).doesNotContain(toolbox.folder().toString());
     assertThat(flag(id)).isNull();
     assertThat(f.fake.calls).as("no further click").hasSize(1);
     assertThat(f.status(id)).isEqualTo(TaskStatus.IMPLEMENT);

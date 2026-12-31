@@ -229,6 +229,7 @@ public class DataRepo {
 
   /** Never forced: a rejected push (someone pushed first) is solved by the next pull. */
   public void push(Path root) {
+    com.devmap.config.Trial.refuse("đồng bộ git"); // SD-21: also a data folder the PMO registers in the trial by hand
     Out o = git.run(root, "push", "--quiet", "origin", "HEAD:refs/heads/" + branch(root));
     if (!o.ok()) {
       throw new IllegalStateException("Push dữ liệu lỗi: " + o.output());

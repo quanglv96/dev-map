@@ -82,7 +82,7 @@ public class TrialService {
     try {
       VersionStore.delete(home());
       sampleData(home(), samples);
-      int port = freePort();
+      int port = freePort(FIRST_PORT);
       Process p = command(version, port, realAgent).start();
       Running now = new Running(version, port, realAgent, now());
       process = p;
@@ -254,8 +254,8 @@ public class TrialService {
     }
   }
 
-  private static int freePort() throws IOException {
-    for (int port = FIRST_PORT; port < FIRST_PORT + 50; port++) {
+  static int freePort(int first) throws IOException {
+    for (int port = first; port < first + 50; port++) {
       try (ServerSocket s = new ServerSocket(port, 1, InetAddress.getLoopbackAddress())) {
         return s.getLocalPort();
       } catch (IOException e) {

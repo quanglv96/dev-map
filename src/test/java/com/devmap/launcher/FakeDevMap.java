@@ -26,6 +26,9 @@ public final class FakeDevMap {
       System.exit(1);
     }
     FileChannel.open(home.resolve("serve.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE).lock();
+    if (name.equals("silent") && trying) {
+      Thread.sleep(120_000); // never opens a page; the launcher ends it
+    }
     if (trying) {
       serve(home, name);
       note(home, name + " accepted");
@@ -48,7 +51,7 @@ public final class FakeDevMap {
       boolean ok = "t0ken".equals(x.getRequestHeaders().getFirst("X-DevMap-Token"));
       String path = x.getRequestURI().getPath();
       byte[] body = (path.endsWith("/check") ? name.equals("blind") ? "khac 1 0" : "shop 3 0" : "page").getBytes();
-      x.sendResponseHeaders(ok ? 200 : 401, body.length);
+      x.sendResponseHeaders(!ok ? 401 : name.equals("page500") ? 500 : 200, body.length);
       x.getResponseBody().write(body);
       x.close();
       if (path.endsWith("/accept")) {

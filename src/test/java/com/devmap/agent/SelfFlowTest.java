@@ -102,9 +102,12 @@ class SelfFlowTest {
   // ---------------------------------------------------------------- báo lỗi
 
   @Test
-  @DisplayName("SELF-01 SELF-02: the draft has the log around the error, the version and the origin ticket, secrets masked; no AI runs")
+  @DisplayName("SELF-01 SELF-02 SD-06 SD-07: the draft has log, version, origin, session, no document; masked; no AI")
   void reportAnError() throws Exception {
     String id = coding("ORG-1");
+    f.agents.ask("shop", id, "sa", "Đang tới đâu?", false);
+    int calls = f.fake.calls.size();
+    int devmapTickets = f.projects.list().size();
     new ErrorLog(repo, masker, version).record(new StackOverflowError());
     String now = repo.read().errors().get(0).last();
     Path log = Files.createDirectories(f.home.resolve("logs")).resolve("devmap.log");
@@ -114,7 +117,10 @@ class SelfFlowTest {
     var draft = self.preview(new SelfService.ReportRequest("shop", id, "POST /api/projects/shop/tasks/ORG-1/dev/gate",
         "Internal Server Error token=ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8", now, null));
     assertThat(draft.title()).contains("StackOverflowError");
-    assertThat(draft.text()).contains(running.substring(0, 8), "shop/ORG-1", "/dev/gate", "Internal Server Error");
+    assertThat(draft.text()).contains(running.substring(0, 8), "shop/ORG-1", "/dev/gate", "Internal Server Error")
+        .containsPattern("Phiên agent gần nhất.*#\\d+ SA");
+    assertThat(f.projects.list()).as("a draft creates nothing").hasSize(devmapTickets);
+    assertThat(draft.text() + draft.attachment()).as("SD-07: no document of the other project").doesNotContain("T-1: sửa", "Hiện gạch ngang");
     assertThat(draft.attachment()).contains("gate lỗi", "Duplicates.java:57", "\"ticketId\" : \"ORG-1\"").doesNotContain("dòng cũ");
     assertThat(draft.text() + draft.attachment()).doesNotContain("Sieu-bi-mat-1", "ghp_a1B2");
     assertThat(draft.masked()).isPositive();
@@ -132,7 +138,7 @@ class SelfFlowTest {
       }
     }
     assertThat(all).contains("gate lỗi", "shop/ORG-1").doesNotContain("Sieu-bi-mat-1");
-    assertThat(f.fake.calls).isEmpty();
+    assertThat(f.fake.calls).hasSize(calls);
     // SD-09
     assertThat(f.views.get("shop", id).blockers()).anyMatch(b -> b.toString().contains("Bị chặn bởi lỗi devmap " + t.id()));
     self.unblock("shop", id);
@@ -140,7 +146,7 @@ class SelfFlowTest {
   }
 
   @Test
-  @DisplayName("SELF-03: the same error 20 times is one line that says 20, no ticket and no AI session; ignored until the next build")
+  @DisplayName("SELF-03 SD-08 SD-30: the same error 20 times is one line that says 20, no ticket, no AI; ignored until the next build")
   void sameErrorIsCounted() {
     ErrorLog log = new ErrorLog(repo, masker, version);
     for (int i = 0; i < 20; i++) {
@@ -164,7 +170,7 @@ class SelfFlowTest {
   // ---------------------------------------------------------------- bản sao riêng
 
   @Test
-  @DisplayName("SELF-04 SELF-05: DevMap is changed in its own clone; the source and the locked jar it runs from stay as they are")
+  @DisplayName("SELF-04 SELF-05 SD-01 SD-02 SD-03: an ordinary project on its own clone; the source and the locked jar stay as they are")
   void ownClone() throws Exception {
     Path source = tmp.resolve("source");
     f.git.cloneRepo(order.toString(), source);
@@ -239,7 +245,29 @@ class SelfFlowTest {
   }
 
   @Test
-  @DisplayName("SELF-09: a test switched off needs a reason from Dev, and gate 2 shows both")
+  @DisplayName("SD-16: a diff in a protected zone raises the level by itself, also when the PMO took an earlier raise back")
+  void zoneRaisesTheLevel() throws Exception {
+    shopIsDevmap("git --version");
+    String id = implementing("ZONE-2", "src/main/java/com/devmap/ui/Note.java");
+    Path entity = order.resolve("src/main/java/com/devmap/ui/Note.java");
+    Files.writeString(entity, "package com.devmap.ui;\n\nimport jakarta.persistence.Entity;\n\n@Entity\nclass Note {\n}\n");
+    f.dev.gate("shop", id, Actor.DEV);
+    assertThat(f.tasks.transition("shop", id, "verify", Actor.DEV).status()).as("schema: raised once").isEqualTo(TaskStatus.WAIT_APPROVAL);
+    f.tasks.transition("shop", id, "implement", Actor.PMO);
+    f.tasks.setRisk("shop", id, "STANDARD", "chỉ là ví dụ", Actor.PMO);
+    f.devWrote(id, Map.of(ZONE, "class " + Path.of(ZONE).getFileName().toString().replace(".java", "") + " {\n}\n"), false);
+    f.dev.gate("shop", id, Actor.DEV);
+    Task t = f.tasks.transition("shop", id, "verify", Actor.DEV);
+    assertThat(t.riskLevel()).isEqualTo(RiskLevel.DEEP);
+    assertThat(t.status()).as("the PMO approves the new level").isEqualTo(TaskStatus.WAIT_APPROVAL);
+    assertThat(f.views.get("shop", id).pmoItems().get(0).detail()).contains("vùng bảo vệ");
+    f.tasks.transition("shop", id, "implement", Actor.PMO);
+    f.dev.gate("shop", id, Actor.DEV);
+    assertThat(f.tasks.transition("shop", id, "verify", Actor.DEV).status()).as("asked once").isEqualTo(TaskStatus.VERIFY);
+  }
+
+  @Test
+  @DisplayName("SELF-09 SD-17: a test switched off needs a reason from Dev, and gate 2 shows both")
   void weakenedTest() throws Exception {
     f.devWrote("x", Map.of(TEST, "class LabelTest {\n  @Test\n  void a() {\n    assertThat(1).isEqualTo(1);\n  }\n}\n"), false);
     f.git.run(order, "add", "-A");
@@ -260,7 +288,7 @@ class SelfFlowTest {
   }
 
   @Test
-  @DisplayName("SD-05: no push before the whole check passed on this very code; a failed one goes back to Dev with the output")
+  @DisplayName("SD-05 SD-01 SD-03: usual gates; no push before the whole check, in its own folder, passed on this code; else back to Dev")
   void wholeCheck() throws Exception {
     shopIsDevmap("git --version");
     String id = implementing("FULL-1", PLAIN);
