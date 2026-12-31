@@ -623,3 +623,4 @@ table.spec th { width: 160px; vertical-align: top; color: var(--muted); }
 .brd-DRIFT, .brd-FAIL { color: var(--danger); }
 .brd-MISSING, .brd-UNCHECKED { color: var(--warn-text); }
 .brd-PASS { color: var(--ok); }
+.brd-text { white-space: pre-wrap; overflow-wrap: anywhere; }

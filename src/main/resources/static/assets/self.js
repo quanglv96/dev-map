@@ -239,7 +239,7 @@ function brdRow(r, project, again) {
     r.tests.length ? el("ul", { class: "small" }, r.tests.map((x) => el("li", {}, el("strong", {}, t(`brd.test.${x.result}`)), " ", x.title,
       el("div", {}, el("code", {}, `${x.file}:${x.line}`))))) : null,
     r.evidence.length ? el("div", { class: "small" }, t("brd.code"), el("ul", {}, r.evidence.map(place))) : null,
-    el("pre", { class: "small" }, r.text), el("div", { class: "small muted" }, `${r.file}:${r.line}`),
+    el("pre", { class: "small brd-text" }, r.text), el("div", { class: "small muted" }, `${r.file}:${r.line}`),
     el("div", { class: "row" }, brdActions(r).map(([how, key]) => act(t(key), "ticket", { how })),
       r.state === "UNCHECKED" || r.state === "MISSING" ? actionButton(t("brd.confirm"), "link small", async () => {
         const note = prompt(t("brd.confirmAsk", { code: r.code }));
