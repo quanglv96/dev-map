@@ -120,7 +120,8 @@ class SelfFlowTest {
     assertThat(draft.text()).contains(running.substring(0, 8), "shop/ORG-1", "/dev/gate", "Internal Server Error")
         .containsPattern("Phiên agent gần nhất.*#\\d+ SA");
     assertThat(f.projects.list()).as("a draft creates nothing").hasSize(devmapTickets);
-    assertThat(draft.text() + draft.attachment()).as("SD-07: no document of the other project").doesNotContain("T-1: sửa", "Hiện gạch ngang");
+    assertThat(draft.text() + draft.attachment()).as("SD-07: no document of the other project")
+        .doesNotContain("T-1: sửa", "Hiện gạch ngang");
     assertThat(draft.attachment()).contains("gate lỗi", "Duplicates.java:57", "\"ticketId\" : \"ORG-1\"").doesNotContain("dòng cũ");
     assertThat(draft.text() + draft.attachment()).doesNotContain("Sieu-bi-mat-1", "ghp_a1B2");
     assertThat(draft.masked()).isPositive();

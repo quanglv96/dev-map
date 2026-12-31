@@ -661,6 +661,43 @@ class StateFlowTest {
   }
 
   @Test
+  @DisplayName("BR-01 allowed_actions is the one list of buttons: what it holds at every status, and pause works where it is listed")
+  void theButtonsOfEveryStatus() throws Exception {
+    String id = f.implementing("S-01B");
+    Map<String, List<String>> own = new java.util.LinkedHashMap<>();
+    own.put("analysis", List.of("continue", "pause"));
+    own.put("wait_approval", List.of("approve", "reject", "pause"));
+    own.put("ready", List.of("implement", "pause"));
+    own.put("implement", List.of("continue", "pull_base", "implement", "run_gate", "waive_gate", "pause"));
+    own.put("verify", List.of("continue", "pause"));
+    own.put("wait_confirm", List.of("push", "reject", "verbose", "pause"));
+    for (var e : own.entrySet()) {
+      f.put(id, e.getKey());
+      f.tasks.changed("shop", id);
+      List<String> want = new ArrayList<>(e.getValue());
+      want.addAll(List.of("finish", "cancel", "level", "sync_pause", "handoff", "force_status"));
+      assertThat(view(id).allowedActions()).as(e.getKey()).containsExactlyInAnyOrderElementsOf(want);
+      f.agents.pause("shop", id);
+      assertThat(view(id).allowedActions()).contains("resume").doesNotContain("pause");
+    }
+    f.put(id, "done");
+    f.tasks.changed("shop", id);
+    assertThat(view(id).allowedActions()).containsExactly("report_bug", "add_logic", "force_status");
+    f.put(id, "cancelled");
+    f.tasks.changed("shop", id);
+    assertThat(view(id).allowedActions()).containsExactly("restore", "force_status");
+
+    String running = f.implementing("S-01C");
+    f.fake.scripts.add(c -> {
+      assertThat(view(running).allowedActions()).contains("pause", "pull_base")
+          .doesNotContain("implement", "run_gate", "waive_gate", "handoff", "continue");
+      return "ok";
+    });
+    f.agents.answer("shop", running, "dev", "Làm tiếp", false, true);
+    assertThat(f.fake.calls).isNotEmpty();
+  }
+
+  @Test
   @DisplayName("SYNC-45 another machine holds the project: only shown, with that machine and the time of the data")
   void theOtherMachineIsNamed() {
     String id = proposed("S-45");

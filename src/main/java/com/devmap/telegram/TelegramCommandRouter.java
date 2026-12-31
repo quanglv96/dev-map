@@ -17,7 +17,6 @@ import com.devmap.telegram.TelegramNotifier.Ref;
 import com.devmap.ticket.Task;
 import com.devmap.ticket.TaskService;
 import com.devmap.ticket.TaskService.Actor;
-import com.devmap.ticket.TaskStatus;
 import com.devmap.view.TicketGuard;
 import com.devmap.view.TicketView;
 import com.devmap.view.TicketViews;
@@ -485,15 +484,15 @@ public class TelegramCommandRouter {
 
   private void showActions(String project, String id, Integer edit) {
     Task t = tasks.detail(project, id).task();
+    TicketView v = views.get(project, id);
     List<Option> acts = new ArrayList<>(List.of(new Option("💬 Hỏi SA", "ask_sa", null), new Option("💬 Hỏi Dev", "ask_dev", null)));
-    if (t.status().isPausable()) {
+    if (v.allowedActions().contains("pause")) { // BR-01
       acts.add(new Option("⏸ Tạm dừng", "pause", null));
     }
-    if (t.status() == TaskStatus.PAUSED) {
+    if (v.allowedActions().contains("resume")) {
       acts.add(new Option("▶️ Tiếp tục", "resume", null));
     }
     acts.add(new Option("📄 Xem tóm tắt", "summary", null));
-    TicketView v = views.get(project, id);
     String html = TelegramNotifier.header(PendingItems.WHITE, project, id, title(project, id)) + "\n" + TelegramNotifier.statusName(
         t.status()) + (v.waitingReason() == null ? "" : "\n" + TelegramClient.html(pending.clean(v.waitingReason(),
             projects.get(project).config().secrets())));

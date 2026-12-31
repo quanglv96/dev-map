@@ -1,7 +1,7 @@
 // A ticket: create form, room tabs (the Documents tab opens the reader page), right column with status and PMO decisions.
 import { t } from "../i18n.js";
 import { STATUSES, WAITS_FOR_PMO, actionButton, api, diffView, el, fill, markdown, reportBug, showError } from "../lib.js";
-import { LEVELS, acProgress, actionButtons, answers, gateBadge, gateQuestion, isAssist, levelOf, steps, tone } from "../flow.js";
+import { LEVELS, acProgress, allows, answers, barButtons, gateBadge, gateQuestion, isAssist, levelOf, steps, tone } from "../flow.js";
 import { briefCases, requirementDoc } from "../docview.js";
 import { createRegions } from "../regions.js";
 import { chatOpen, placeChat, renderChat, updateChat } from "./chat.js";
@@ -418,9 +418,9 @@ async function confirmPush(project, task, dev, self) {
   rerender();
 }
 
-/** D-106: repos whose gate the PMO can skip right now: Dev step, no session running, code not passed. */
-function waivableRepos(task, dev, activity) {
-  return task.status === "implement" && !activity.working?.[task.id]
+/** D-106: repos whose gate the PMO can skip right now: the server offers it and the code has not passed. */
+function waivableRepos(task, dev, view) {
+  return allows(view, "waive_gate")
     ? dev.repos.filter((r) => task.repos.includes(r.repo) && !r.gatePassed).map((r) => r.repo) : [];
 }
 
@@ -453,13 +453,12 @@ function blockedCard(project, task, error) {
 /** FR-121 head of the room: code and title, plain status label, risk level (click to change), menu "⋯". */
 function roomHead(project, detail, view, dev, activity, boxes, error) {
   const task = detail.task;
-  const closed = task.status === "done" || task.status === "cancelled";
-  // 10.1 (3): nothing greyed out; a closed ticket shows its level as text
+  // 10.1 (3): nothing greyed out; a level that cannot change now is text
   // code that exists keeps the ticket a code ticket (BR-36)
   const now = levelOf(task);
   const why = task.checks?.level_reason;
   const open = isAssist(task) || (!dev.repos.length && ["new", "analysis", "wait_approval"].includes(task.status));
-  const risk = closed ? el("span", { class: "muted", title: why }, t(`risk.${now}`))
+  const risk = !allows(view, "level") ? el("span", { class: "muted", title: why }, t(`risk.${now}`))
     : el("select", { class: "risk-pick", "aria-label": t("riskLevel"), title: why ?? t("riskLevel") },
       LEVELS.filter((r) => open || !["ASK", "DOC", "SCAN"].includes(r)).map((r) => el("option", { value: r, selected: r === now }, t(`risk.${r}`))));
   risk.addEventListener("change", () => post(project, task.id, "/risk", { level: risk.value }, error));
@@ -468,32 +467,30 @@ function roomHead(project, detail, view, dev, activity, boxes, error) {
     jiraChip(jiraConfig, task.externalRef),
     el("span", { class: `label ${tone(view)}` }, t(tone(view) === "block" ? "disp.blocked" : `disp.${view.status}`)),
     risk,
-    roomMenu(project, detail, dev, activity, boxes, risk, error));
+    roomMenu(project, detail, view, dev, activity, boxes, risk, error));
 }
 
-/** 10.7 menu "⋯": only what can be done now; Dev tools of the implement step live here too (outside the CR table). */
-function roomMenu(project, detail, dev, activity, boxes, risk, error) {
+/** 10.7 menu "⋯": only what the ticket's summary lists now (BR-01); Dev tools of the implement step live here too (outside the CR table). */
+function roomMenu(project, detail, view, dev, activity, boxes, risk, error) {
   const task = detail.task;
-  const from = task.status;
-  const closed = from === "done" || from === "cancelled";
-  const running = Boolean(activity.working?.[task.id]);
-  const queued = activity.queueRunning && (from === "ready" || activity.queueTicket === task.id);
+  const can = (code) => allows(view, code);
+  const queued = activity.queueRunning && (task.status === "ready" || activity.queueTicket === task.id);
   const call = (path, body) => () => post(project, task.id, path, body, error);
   const items = [
-    closed ? null : [t("menu.risk"), () => risk.focus()],
-    !closed && dev.repos.length && !dev.direct && !running ? [t("handoff"), () => handoffReview(boxes.review, project, task, error)] : null,
-    closed ? null : [t(task.flags?.syncPaused ? "menu.syncResume" : "menu.syncPause"),
+    !can("level") ? null : [t("menu.risk"), () => risk.focus()],
+    can("handoff") ? [t("handoff"), () => handoffReview(boxes.review, project, task, error)] : null,
+    !can("sync_pause") ? null : [t(task.flags?.syncPaused ? "menu.syncResume" : "menu.syncPause"),
       call("/room/pause", { paused: !task.flags?.syncPaused })],
-    closed ? null : [t("finishTask"), () => finishBox(boxes.form, project, task, error)],
-    closed ? null : [t("cancelTask"), () => cancelBox(boxes.form, project, task, error)],
+    !can("finish") ? null : [t("finishTask"), () => finishBox(boxes.form, project, task, error)],
+    !can("cancel") ? null : [t("cancelTask"), () => cancelBox(boxes.form, project, task, error)],
     [t("menu.history"), openDoc(project, task.id, "history.md")],
     [t("self.report"), () => reportBug({ project, ticket: task.id })],
     queued ? [t("implementPause"), () => window.dispatchEvent(new Event("queue-pause"))] : null,
-    from === "implement" && !running && !queued ? [t("implement"), call("/implement")] : null,
-    from === "implement" && dev.repos.length ? [t("runGate"), call("/dev/gate")] : null,
-    from === "implement" ? [t("pullBase"), call("/dev/start")] : null,
-    from === "implement" && dev.repos.length && !running ? [t("waiveGate"), () => waiveBox(boxes.form, project, task, dev, error)] : null,
-    [t("forceStatus"), () => forceBox(boxes.form, project, task, detail.questions.length, error)],
+    task.status === "implement" && can("implement") ? [t("implement"), call("/implement")] : null,
+    can("run_gate") ? [t("runGate"), call("/dev/gate")] : null,
+    can("pull_base") ? [t("pullBase"), call("/dev/start")] : null,
+    can("waive_gate") ? [t("waiveGate"), () => waiveBox(boxes.form, project, task, dev, error)] : null,
+    !can("force_status") ? null : [t("forceStatus"), () => forceBox(boxes.form, project, task, detail.questions.length, error)],
     task.status === "cancelled" ? null : jiraMenuItem(jiraConfig, project, task, error)
   ].filter(Boolean);
   const menu = el("details", { class: "menu" }, el("summary", { "aria-label": t("menu.more"), title: t("menu.more") }, "⋯"),
@@ -635,19 +632,17 @@ function reopenBox(box, project, task, kind, error) {
 }
 
 /** The moves of table 10.7 that are not on the "Việc cần bạn" card: pause, resume, restore, report a bug, add logic. */
-function actionBar(project, detail, boxes, error) {
-  const task = detail.task;
-  const label = { paused: t("act.paused"), resume: t("act.resume"), restore: t("act.analysis.cancelled"), reportBug: t("reportBug"),
-    addLogic: t("addLogic") };
+function actionBar(project, task, view, boxes, error) {
+  const label = { pause: t("act.paused"), resume: t("act.resume"), restore: t("act.analysis.cancelled"), report_bug: t("reportBug"),
+    add_logic: t("addLogic") };
   const run = {
-    paused: () => post(project, task.id, "/pause", {}, error),
+    pause: () => post(project, task.id, "/pause", {}, error),
     resume: () => post(project, task.id, "/resume", {}, error),
     restore: () => post(project, task.id, "/restore", {}, error),
-    reportBug: () => reopenBox(boxes.form, project, task, "bug", error),
-    addLogic: () => reopenBox(boxes.form, project, task, "logic", error)
+    report_bug: () => reopenBox(boxes.form, project, task, "bug", error),
+    add_logic: () => reopenBox(boxes.form, project, task, "logic", error)
   };
-  return actionButtons(task.status, detail.actions).filter((k) => run[k])
-    .map((k) => actionButton(label[k], ["resume", "restore"].includes(k) ? "primary" : "secondary", run[k], error));
+  return barButtons(view).map((k) => actionButton(label[k], ["resume", "restore"].includes(k) ? "primary" : "secondary", run[k], error));
 }
 
 /** FR-122 step bar: ● done, ◐ now (with what the agent is doing), ○ not yet; LIGHT skips approval; rounds "×2". */
@@ -794,7 +789,7 @@ function cardContext(project, d) {
       goTab(id, "chat");
     }
   };
-  const waivable = waivableRepos(task, dev, d.activity);
+  const waivable = waivableRepos(task, dev, view);
   const approved = Number(task.checks?.approved_brief) || null;
   const confirming = task.status === "wait_confirm";
   const risk = t(`risk.${levelOf(task)}`);
@@ -919,12 +914,11 @@ export async function renderTask(mid, right, project, id, state) {
     state.masked = 0;
   }
 
-  const running = Boolean(activity.working?.[id]);
   const queued = activity.queueRunning && (task.status === "ready" || activity.queueTicket === id);
-  regions.draw("head", [detail, dev, tone(view), running, queued, jiraConfig], () => roomHead(project, detail, view, dev, activity, boxes, error));
+  regions.draw("head", [detail, dev, tone(view), view.allowedActions, queued, jiraConfig], () => roomHead(project, detail, view, dev, activity, boxes, error));
   regions.draw("answers", view, () => answerLines(view));
   regions.draw("steps", [task, detail.rounds, activity.doing?.[id]], () => stepBar(detail, activity));
-  regions.draw("actions", [detail.actions, task.status, task.pushState], () => actionBar(project, detail, boxes, error));
+  regions.draw("actions", view.allowedActions, () => actionBar(project, task, view, boxes, error));
   drawNotes();
   drawCards(project, d);
   regions.draw("conflicts", (syncStatus()?.conflicts ?? []).filter((c) => c.ticket === id), () => {
@@ -949,7 +943,7 @@ export async function renderTask(mid, right, project, id, state) {
       : page.tab === null && d.outputs.length && task.status !== "analysis" ? "output" : "chat";
   }
   drawTabs(project, id, names, questions.length);
-  const gate = waivableRepos(task, dev, activity).length;
+  const gate = waivableRepos(task, dev, view).length;
   try {
     await drawTab(project, d, questions, gate ? (q) => cardContext(project, d).waive(q) : null);
   } catch (err) {
@@ -974,7 +968,7 @@ function drawCards(project, d) {
     drawCards(project, d);
   };
   const ctx = cardContext(project, d);
-  regions.draw("todo", [view.pmoItems, view.readOnly, detail, dev, d.requirement, d.verify, d.env, d.self, chosen(view, page.picked)?.key, ctx.waivable], () => {
+  regions.draw("todo", [view.pmoItems, view.allowedActions, view.readOnly, detail, dev, d.requirement, d.verify, d.env, d.self, chosen(view, page.picked)?.key, ctx.waivable], () => {
     const box = el("div");
     page.pinned = todoCard(box, view, ctx, page.picked, pick, error);
     return box;

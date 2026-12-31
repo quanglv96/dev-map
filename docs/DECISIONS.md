@@ -1272,3 +1272,13 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
   - **SD-21:** trong bản thử, đẩy dữ liệu đồng bộ bằng tay không bị chặn nếu PMO tự thêm một folder dữ liệu có git. Nay chặn ngay ở lệnh push dữ liệu.
 - **Còn để ngỏ, BR-01:** các nút của web lấy từ `TaskService.actions`, không lấy từ `allowed_actions` của TicketView. Cả hai do server tính và server vẫn kiểm từng
   lệnh, nhưng là hai danh sách. Chưa đổi vì đụng màn hình ticket, chờ PMO chọn.
+
+## D-146 BR-01: một danh sách nút cho mỗi ticket
+- Thanh hành động, menu "⋯", ô đổi mức và nút trên thẻ "Việc cần bạn" chỉ hiện khi mã nút có trong `allowed_actions` của TicketView; Telegram (Tạm dừng, Tiếp tục)
+  cũng đọc danh sách này. Trước đây web tự tính từ trạng thái và `TaskService.actions`.
+- `allowed_actions` thêm: `implement` và `pull_base` (Dev triển khai), `handoff`, `level`, `sync_pause`. `run_gate`, `waive_gate` chỉ có khi đã có worktree.
+- `TaskService.actions` chỉ còn cho biết "Chốt" dẫn tới trạng thái nào. Xem lịch sử, Jira, Báo lỗi devmap và tạm dừng cả hàng đợi không phải lệnh trên ticket nên
+  không nằm trong danh sách.
+- Khác trước: khi đang push hoặc đang đóng ticket, và khi máy khác giữ quyền ghi, các nút này không hiện. Lúc chờ chốt hoặc chờ duyệt, "Tạm dừng" vẫn hợp lệ nhưng
+  web không hiện, theo bảng 10.7.
+- Thay phần "còn để ngỏ" của D-145.

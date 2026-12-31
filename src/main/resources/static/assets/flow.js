@@ -137,16 +137,17 @@ export function acProgress(analysis, verify) {
   return { total: ids.length, passed: ids.filter((x) => proven.has(x)).length };
 }
 
-/**
- * FR-127 action bar: exactly the buttons of table 10.7 for the current status, nothing greyed out (AC-71).
- * The server lists the moves (TaskService.actions); Done adds "Báo bug · Bổ sung logic".
- */
-export function actionButtons(status, actions) {
-  if (status === "done") {
-    return ["reportBug", "addLogic"];
-  }
-  return actions.map((a) => (a.feedback ? `reject.${status}` : a.pmoGate ? `approve.${status}` : a.to === "analysis" ? "restore" : a.to));
-}
+/** BR-01: whether the server lists this button for the ticket now. */
+export const allows = (view, code) => view.allowedActions.includes(code);
+
+/** FR-127 action bar: the buttons of table 10.7 the ticket's summary lists now, nothing greyed out (AC-71);
+ * decisions are on the card, and while one waits the table has no "Tạm dừng". */
+const BAR = ["pause", "resume", "restore", "report_bug", "add_logic"];
+export const barButtons = (view) => BAR.filter((code) => allows(view, code) && !(code === "pause" && allows(view, "reject")));
+
+/** The button an item of "Việc cần bạn" stands for; null = its own endpoint decides. Not listed now (a push is under way): no buttons. */
+export const itemAction = (kind, assist) => ({ approve: "approve", confirm: assist ? "accept" : "push", question: "answer", start_dev: "implement",
+  start: "analyze", stalled: "continue" })[kind] ?? null;
 
 /** D-106: a question whose answer is "skip the gate"; same rule as GATE_QUESTION in ProposalService. */
 export const gateQuestion = (q) => /\bgate\b/i.test(q) && /bỏ qua|skip|waive/i.test(q);

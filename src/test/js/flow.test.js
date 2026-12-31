@@ -2,7 +2,7 @@
 // Runs in mvn verify (npm test) with the project-local Node.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { acProgress, actionButtons, dormant, gateQuestion, grouped, headline, steps, tone, workState }
+import { acProgress, allows, barButtons, itemAction, dormant, gateQuestion, grouped, headline, steps, tone, workState }
   from "../../main/resources/static/assets/flow.js";
 import { needsPmo } from "../../main/resources/static/assets/store.js";
 
@@ -49,17 +49,22 @@ test("BR-17: the line names what the ticket waits for, not the step it sits in",
   assert.equal(workState(view("A", "implement", [{ kind: "env" }])).cls, "error");
 });
 
-test("AC-71: action bar = table 10.7 for every status, nothing else", () => {
-  const a = (to, pmoGate = false, feedback = false) => ({ to, pmoGate, feedback });
-  // the actions as TaskService.actions sends them
-  assert.deepEqual(actionButtons("implement", [a("paused")]), ["paused"]);
-  assert.deepEqual(actionButtons("wait_approval", [a("ready", true), a("analysis", false, true)]),
-    ["approve.wait_approval", "reject.wait_approval"]);
-  assert.deepEqual(actionButtons("wait_confirm", [a("done", true), a("implement", false, true)]),
-    ["approve.wait_confirm", "reject.wait_confirm"]);
-  assert.deepEqual(actionButtons("done", []), ["reportBug", "addLogic"]);
-  assert.deepEqual(actionButtons("paused", [a("resume")]), ["resume"]);
-  assert.deepEqual(actionButtons("cancelled", [a("analysis")]), ["restore"]);
+test("AC-71 BR-01: the action bar is what the summary lists, in the order of table 10.7, nothing else", () => {
+  const bar = (...allowedActions) => barButtons({ allowedActions });
+  assert.deepEqual(bar("pull_base", "implement", "pause", "finish", "cancel", "force_status"), ["pause"]);
+  assert.deepEqual(bar("approve", "reject", "pause", "finish"), []); // on the card
+  assert.deepEqual(bar("report_bug", "add_logic", "force_status"), ["report_bug", "add_logic"]);
+  assert.deepEqual(bar("resume", "finish"), ["resume"]);
+  assert.deepEqual(bar("restore", "force_status"), ["restore"]);
+  assert.deepEqual(bar(), []); // being pushed, or held by another machine
+});
+
+test("BR-01: a decision on the card has its button only while the summary lists it", () => {
+  assert.equal(itemAction("confirm", false), "push");
+  assert.equal(itemAction("confirm", true), "accept");
+  assert.equal(itemAction("agent_error", false), null);
+  assert.equal(allows({ allowedActions: ["push"] }, itemAction("confirm", false)), true);
+  assert.equal(allows({ allowedActions: [] }, itemAction("approve", false)), false);
 });
 
 test("FR-122: steps, LIGHT skips approval, rounds, paused shows where it stopped", () => {

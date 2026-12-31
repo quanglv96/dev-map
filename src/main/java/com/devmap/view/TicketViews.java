@@ -14,6 +14,7 @@ import com.devmap.proposal.Proposal;
 import com.devmap.proposal.ProposalService;
 import com.devmap.sync.SyncService;
 import com.devmap.sync.SyncService.SyncChanged;
+import com.devmap.ticket.DevState;
 import com.devmap.ticket.Question;
 import com.devmap.ticket.Level;
 import com.devmap.ticket.OutputService;
@@ -371,7 +372,10 @@ public class TicketViews {
     };
   }
 
-  /** Codes the UI maps to buttons; the server still checks each call. Nothing changes a ticket that is being pushed or closed. */
+  /**
+   * BR-01: the one list of buttons of a ticket; page and Telegram show none that is not in it (D-146). The server still checks each call.
+   * Nothing changes a ticket that is being pushed or closed.
+   */
   private List<String> actions(String project, Task t, List<PmoItem> items, boolean working) {
     if (dev.pushing(project, t.id()) || agents.closing(project, t.id())) {
       return List.of();
@@ -395,14 +399,25 @@ public class TicketViews {
         || kinds.contains("needs_pmo") || kinds.contains("env"))) {
       out.add("continue");
     }
-    if (t.status() == TaskStatus.IMPLEMENT && !working) {
-      out.addAll(List.of("run_gate", "waive_gate"));
+    DevState code = tasks.devState(project, t.id());
+    boolean started = !code.repos().isEmpty();
+    if (t.status() == TaskStatus.IMPLEMENT) {
+      out.add("pull_base");
+      if (!working && !(agents.queueRunning(project) && t.id().equals(agents.queueTicket(project)))) {
+        out.add("implement");
+      }
+      if (!working && started) {
+        out.addAll(List.of("run_gate", "waive_gate"));
+      }
     }
     if (t.status().isPausable()) {
       out.add("pause");
     }
     if (!t.status().isClosed()) {
-      out.addAll(List.of("finish", "cancel"));
+      out.addAll(List.of("finish", "cancel", "level", "sync_pause"));
+      if (started && !code.direct() && !working) {
+        out.add("handoff");
+      }
     }
     out.add("force_status");
     return List.copyOf(out);
@@ -560,7 +575,8 @@ public class TicketViews {
   /** Tickets whose line depends on others: waiting for a turn, a repo or another ticket. */
   private void touchWaiting(String project) {
     views.forEach((key, v) -> {
-      if (key.startsWith(project + "/") && (v.status().equals(TaskStatus.READY.code()) || v.waitingOn().equals("queue"))) {
+      if (key.startsWith(project + "/") && (v.status().equals(TaskStatus.READY.code())
+          || v.status().equals(TaskStatus.IMPLEMENT.code()) || v.waitingOn().equals("queue"))) {
         touch(project, v.ticketId(), SOON);
       }
     });

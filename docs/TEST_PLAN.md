@@ -690,3 +690,6 @@ Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotF
 ## S4: test cho các mã còn thiếu (D-145)
 - [x] BR-01, 03, 04, 05, 07 → 10, 12 → 14, 33, 37: `StateFlowTest`, `RestartTest`, `ClosingFlowTest`, `EnvFlowTest`, `TelegramFlowTest`, `WebTest`, `ticket.test.js`.
 - [x] SD-01, 02, 03, 06, 07, 08, 16, 17, 30: `SelfFlowTest`, `SelfRulesTest`, `SelfBrdTest`. SD-19, 20, 21: `TrialServiceTest`. SD-23, 24, 25: `SelfUpdateTest`, `LauncherTest`.
+
+## BR-01: một danh sách nút (D-146)
+- [x] BR-01 `StateFlowTest.theButtonsOfEveryStatus` (danh sách ở từng trạng thái, lúc AI đang chạy), `flow.test.js` (thanh hành động, nút trên thẻ).

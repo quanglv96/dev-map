@@ -2,7 +2,7 @@
 // important first: plain words, one main button that settles it, the rest one click away as "còn n việc".
 import { t } from "../i18n.js";
 import { actionButton, el, fill } from "../lib.js";
-import { gateQuestion, todo } from "../flow.js";
+import { allows, gateQuestion, itemAction, todo } from "../flow.js";
 import { envChoices } from "./env.js";
 
 const RED = ["env", "agent_error", "base_conflict", "sync_conflict", "overlap", "needs_pmo", "dependency", "stalled"];
@@ -94,8 +94,10 @@ export function todoCard(box, view, ctx, picked, pick, error) {
     c.more = [...c.more, { label: t("waiveGate"), run: () => ctx.waive(item.kind === "question" ? item.title : ""), cls: "secondary" },
       { label: t("runGate"), run: ctx.runGate, cls: "secondary" }, { label: t("gateCard.log"), run: ctx.gateLog, cls: "link" }];
   }
-  const main = actionButton(c.main.label, "primary", c.main.run, error);
-  const more = c.more.map((b) => actionButton(b.label, b.cls, b.run, error));
+  const action = itemAction(item.kind, ctx.assist);
+  const can = !action || allows(view, action);
+  const main = can ? actionButton(c.main.label, "primary", c.main.run, error) : null;
+  const more = !can ? [] : c.more.map((b) => actionButton(b.label, b.cls, b.run, error));
   const rest = todo(view).filter((i) => i !== item);
   fill(box, el("section", { class: `card decision ${RED.includes(item.kind) ? "block" : "wait"}`, "aria-label": t("todo.title") },
     el("small", { class: "muted" }, t("todo.title")),
@@ -105,5 +107,5 @@ export function todoCard(box, view, ctx, picked, pick, error) {
     rest.length ? el("details", { class: "todo-rest" }, el("summary", { class: "small" }, t("todo.rest", { n: rest.length })),
       el("ul", { class: "small" }, rest.map((i) => el("li", {}, i.kind === "question" ? choices(i, ctx).title : i.title, " ",
         el("button", { type: "button", class: "link small", onclick: () => pick(i.key) }, t("todo.pick")))))) : null));
-  return { main, reject: ["approve", "confirm"].includes(item.kind) ? more[1] : null };
+  return !can ? null : { main, reject: ["approve", "confirm"].includes(item.kind) ? more[1] : null };
 }

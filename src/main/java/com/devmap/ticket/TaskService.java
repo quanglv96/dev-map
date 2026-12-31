@@ -347,6 +347,7 @@ public class TaskService {
    * pause, resume and restore have their own calls and show here as pseudo-targets (paused, resume, analysis from cancelled).
    * Cancel (menu "⋯") and "Báo bug / Bổ sung logic" (DONE) are not listed.
    */
+  /** Where a decision leads ("Chốt" → ready or implement). Which buttons show is TicketView.allowedActions (BR-01). */
   static List<Action> actions(TaskStatus from, boolean before) {
     return switch (from) {
       case WAIT_APPROVAL -> List.of(new Action(before ? TaskStatus.IMPLEMENT.code() : TaskStatus.READY.code(), true),
