@@ -228,13 +228,13 @@ public class QualityGate {
     }
   }
 
-  // ponytail: ~/.devmap/tools even when devmap.home points elsewhere; pass the home in if a PMO moves it
   /** Where installed Gradle/Maven distributions are looked for: the wrappers' own download caches, then DevMap's tools folder. */
   static List<Path> toolRoots() {
     Path home = Path.of(System.getProperty("user.home"));
     String gradleHome = System.getenv("GRADLE_USER_HOME");
     return List.of(gradleHome == null ? home.resolve(".gradle/wrapper/dists") : Path.of(gradleHome, "wrapper", "dists"),
-        home.resolve(".m2/wrapper/dists"), home.resolve(".devmap/tools"));
+        home.resolve(".m2/wrapper/dists"),
+        Path.of(System.getProperty("devmap.home", home.resolve(".devmap").toString()), "tools"));
   }
 
   /**

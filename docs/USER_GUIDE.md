@@ -386,3 +386,16 @@ nhập PIN trong form trước khi push.
 **Bảo mật**: chat với bot Telegram **không mã hoá đầu cuối**. DevMap chỉ gửi tóm tắt, mã AC, tên repo; không gửi code, diff, log, kết quả
 truy vấn DB, đường dẫn máy, nội dung `.env`; mọi chữ đều qua lớp che bí mật. Chỉ chat riêng của admin được xử lý; tin từ chat khác bị bỏ qua.
 Nhật ký bảo mật xem ở cuối thẻ Telegram. Nhiều máy cùng dùng một bot: chỉ máy đang giữ khoá đồng bộ phản hồi và gửi tin.
+
+## 16. devmap tự phát triển
+Trang chính, tab **devmap tự phát triển**.
+
+1. **Đăng ký:** chọn folder dữ liệu và nguồn code (thư mục git hoặc địa chỉ git) rồi bấm **Đăng ký**. devmap clone code vào `~/.devmap/self/devmap` và chỉ
+   sửa ở đó. Nếu một dự án khác đang dùng repo devmap thì phải gỡ repo khỏi dự án đó trước.
+2. **Báo lỗi devmap:** có ở menu "⋯" của mọi ticket, cạnh thông báo lỗi nội bộ, và trong phần Sức khoẻ (**Tạo ticket sửa**). Đọc và sửa nháp trước khi
+   tạo. Đánh dấu "bị chặn bởi lỗi này" thì ticket gốc hiện mã BUG và báo khi bản đang chạy đã có bản sửa.
+3. **Sức khoẻ:** lỗi nội bộ (gộp, kèm số lần), ticket đứng, phiên lặp cùng lỗi, chi phí bất thường. **Bỏ qua ở bản này** ẩn mục đó tới bản sau.
+4. **Duyệt kết quả một ticket devmap:** thẻ duyệt hiện riêng phần chạm vùng bảo vệ, test bị nới kèm lý do, prompt bị sửa, và tiến độ bộ kiểm đầy đủ.
+   Chưa push được khi bộ kiểm chưa đạt. Phần chạm vùng bảo vệ phải xác nhận riêng, và không push được từ Telegram.
+5. **Chi phí:** ticket chạm mức cảnh báo (mặc định 15 USD quy đổi) thì dừng hỏi bạn.
+6. **Đưa bản sửa vào dùng:** push xong, tự build và khởi động lại devmap. Trước đó ticket chỉ là "Đã xong code".

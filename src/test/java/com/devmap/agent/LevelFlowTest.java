@@ -211,6 +211,29 @@ class LevelFlowTest {
   }
 
   @Test
+  @DisplayName("SELF-00: after the PMO skipped the gate SA can finish the verification, Sửa rủi ro too (looped back to Dev on 30/12/2026)")
+  void waivedGateGoesOnToThePmo() {
+    String id = coding("L-40", RiskLevel.DEEP);
+    f.fake.scripts.add(c -> {
+      f.tool(c, "write_file", Map.of("repo", "order-service", "path", LABEL, "content", LABEL_CODE));
+      return "Gate không chạy được"; // no gate at all: no evidence of it to link
+    });
+    f.agents.implement("shop", id);
+    f.dev.waiveGate("shop", id, "env", "máy không có JDK", Actor.PMO);
+    f.fake.scripts.add(c -> {
+      assertThat(c.prompt()).contains("PMO đã cho đi tiếp khi chưa có kết quả gate", "máy không có JDK");
+      String proof = f.tasks.detail("shop", id).docs().stream().filter(d -> d.endsWith("-gate-waived.md")).findFirst().orElseThrow();
+      f.tool(c, "write_ticket_doc", Map.of("name", "verify.md", "content", "# Verify\n\n- AC-1: Chưa kiểm " + proof
+          + "\n- AC-2: Chưa kiểm " + proof + "\n\n## Thay đổi ngoài AC\nkhông có\n\n## Chỗ gọi đã kiểm\nkhông có\n\n"
+          + "## Kịch bản xuyên service\nkhông có service khác\n"));
+      assertThat(f.tool(c, "set_status", Map.of("to", "wait_confirm"))).contains("wait_confirm");
+      return "ok";
+    });
+    f.agents.continueWork("shop", id);
+    assertThat(task(id).status()).isEqualTo(TaskStatus.WAIT_CONFIRM);
+  }
+
+  @Test
   @DisplayName("Sửa thường: approved twice, SA verifies")
   void aUsualChangeIsApprovedTwice() {
     String id = coding("L-STD", RiskLevel.STANDARD);

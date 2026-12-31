@@ -26,11 +26,13 @@ final class Duplicates {
   private record Pos(String file, int index) {
   }
 
-  private static final Pattern TOKEN = Pattern.compile("\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'"
+  /** Strings are matched with possessive quantifiers: a plain (a|b)* recurses once per character and a long literal overflows the stack. */
+  private static final Pattern TOKEN = Pattern.compile("\"(?:[^\"\\\\\\n]++|\\\\.)*+\"|'(?:[^'\\\\\\n]++|\\\\.)*+'"
       + "|[\\p{L}_$][\\w$]*|\\d[\\w.]*|\\S");
-  private static final Pattern COMMENT = Pattern.compile("\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|(/\\*.*?\\*/|//[^\\n]*)",
+  private static final Pattern COMMENT = Pattern.compile(
+      "\"(?:[^\"\\\\\\n]++|\\\\.)*+\"|'(?:[^'\\\\\\n]++|\\\\.)*+'|(/\\*.*?\\*/|//[^\\n]*)",
       Pattern.DOTALL);
-  private static final Pattern HASH_COMMENT = Pattern.compile("\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|(#[^\\n]*)");
+  private static final Pattern HASH_COMMENT = Pattern.compile("\"(?:[^\"\\\\\\n]++|\\\\.)*+\"|'(?:[^'\\\\\\n]++|\\\\.)*+'|(#[^\\n]*)");
   private static final Pattern IMPORT = Pattern.compile("^(package|import|from|using|export \\* from)\\b.*");
 
   private Duplicates() {

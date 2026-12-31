@@ -47,8 +47,15 @@ function actionHeaders(path, method) {
   return headers;
 }
 
+/** SD-06: the last thing the PMO asked the server for, for a bug report. */
+let lastAction = null;
+export const lastActionText = () => lastAction;
+
 /** A refusal because the ticket moved on carries .view, its summary now (already in the store). */
 export async function api(path, { method = "GET", body } = {}) {
+  if (method !== "GET" && !/^\/api\/self|\/sync\/pull$/.test(path)) { // sync/pull: the page itself asks for it
+    lastAction = `${method} ${path.split("?")[0]}`;
+  }
   const res = await fetch(path, {
     method,
     headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...actionHeaders(path, method) },
@@ -60,6 +67,8 @@ export async function api(path, { method = "GET", body } = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.error || `${res.status} ${res.statusText}`);
+    err.internal = isInternal(res.status, data);
+    err.at = localTime();
     if (res.status === 409 && data.view) {
       err.view = data.view;
       guard?.put(data.view);
@@ -68,6 +77,12 @@ export async function api(path, { method = "GET", body } = {}) {
   }
   return data;
 }
+
+/** A fault of DevMap, not a refusal in plain words (which says internal: false). */
+export const isInternal = (status, data) => status >= 500 && data.internal !== false;
+
+/** "yyyy-MM-dd HH:mm:ss" of this machine, which is the server's too. */
+export const localTime = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace("T", " ");
 
 /** el("div", {class: "x", onclick: fn}, "text", child) – text is always set as text, never HTML. */
 export function el(tag, attrs = {}, ...children) {
@@ -150,8 +165,14 @@ export async function working(button, run, error) {
   }
 }
 
+/** SD-06 "Báo lỗi devmap"; loaded when used, most pages never need it. */
+export async function reportBug(about) {
+  (await import("./self.js")).openReport(about);
+}
+
 export function showError(target, err) {
-  target.replaceChildren(err ? el("p", { class: "error" }, err.message || String(err)) : "");
+  target.replaceChildren(err ? el("p", { class: "error" }, err.message || String(err), err.internal ? [" ", el("button", { type: "button",
+    class: "link", onclick: () => reportBug({ error: err.message, at: err.at }) }, t("self.report"))] : null) : "");
 }
 
 /**

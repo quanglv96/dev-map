@@ -10,13 +10,18 @@
 <body>
   <header class="topbar">
     <strong>DevMap</strong>
+    <nav>
+      <a class="tab" href="#" id="tab-home" data-i18n="projects"></a>
+      <a class="tab" href="#self" id="tab-self" data-i18n="self.title"></a>
+    </nav>
     <span class="spacer"></span>
     <details class="usage-box" id="quota"></details>
     <span id="away" class="row"></span>
     <label><span class="sr-only" data-i18n="language"></span><select id="lang"></select></label>
   </header>
   <div id="away-banner"></div>
-  <main class="home settings">
+  <main class="home" id="self" hidden></main>
+  <main class="home settings" id="home">
     <div id="settings-nav"></div>
     <div class="settings-body" id="settings-body">
       <div class="settings-block">

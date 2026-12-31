@@ -648,7 +648,7 @@ public class AgentService {
     Task t = close(project, id, "PMO kết thúc task", TaskStatus.DONE, reason);
     if (!t.repos().isEmpty()) {
       dev.writeChanges(project, id);
-      if (env.getProperty("devmap.agent.review-after-finish", Boolean.class, true)) {
+      if (env.getProperty("devmap.agent.review-after-finish", Boolean.class, true) && overBudget(project, id) == null) {
         submit(project, id, Role.SA, Mode.REVIEW, FINISH_REVIEW, false, null, false);
       }
     }
@@ -1023,6 +1023,7 @@ public class AgentService {
 
   private ChatMessage submit(String project, String id, Role role, Mode mode, String question, boolean fullScan, Trigger trigger,
       boolean withPmo, Access access) {
+    refuseOverBudget(project, id);
     if (access != Access.ANSWER && environment != null && role == Role.DEV && mode == Mode.ASK) { // BR-29: not at the gate
       TaskStatus st = tasks.detail(project, id).task().status();
       String missing = st == TaskStatus.READY || st == TaskStatus.IMPLEMENT ? environment.before(project, id) : null;
@@ -1135,6 +1136,68 @@ public class AgentService {
     });
     return msg;
   }
+
+  private static final String COST = "Chi phí ticket đã tới mức cảnh báo";
+
+  /**
+   * SD-29: a DevMap ticket that reached its cost limit opens no session, whoever asks for it, until the PMO clears the flag; that
+   * raises the limit by one more step.
+   */
+  // ponytail: looked at between sessions; one running session may pass the limit, its cost is only known when it ends
+  private void refuseOverBudget(String project, String id) {
+    String why = overBudget(project, id);
+    if (why == null) {
+      return;
+    }
+    Task t = tasks.detail(project, id).task();
+    if (!t.status().isClosed() && t.flags().needsPmo() == null) {
+      tasks.flags(project, id, f -> f.withNeedsPmo(why), Actor.DEVMAP, "SD-29 " + why);
+    }
+    throw new IllegalArgumentException(why);
+  }
+
+  /** What to tell the PMO when the ticket reached its limit, else null. */
+  private String overBudget(String project, String id) {
+    com.devmap.config.SelfConfig self = projects.self(project);
+    if (self == null) {
+      return null;
+    }
+    String raised = tasks.detail(project, id).task().checks().get(Task.COST_LIMIT);
+    double limit = raised == null ? self.costLimitUsd() : Math.max(Double.parseDouble(raised), self.costLimitUsd());
+    double spent = tokens(project, id, null).total().costUsd();
+    return spent < limit ? null : String.format(Locale.ROOT, "%s: %.2f / %.2f USD quy đổi. Cho chạy tiếp thì mức tăng thêm %.2f USD", COST,
+        spent, limit, self.costLimitUsd());
+  }
+
+  /** SD-09: the PMO starts a ticket again that was stuck on a DevMap bug this DevMap has the fix of. */
+  private void unblock(String project, String id) {
+    Task t = tasks.detail(project, id).task();
+    if (t.checks().getOrDefault(Task.DEVMAP_BUG, "").endsWith(" fixed")) {
+      tasks.check(project, id, Task.DEVMAP_BUG, null, Actor.PMO);
+    }
+  }
+
+  /** SD-05: the whole check failed after Dev handed over: Dev fixes it, or the PMO decides when that happened too often. */
+  public void fullCheckFailed(String project, String id, String text) {
+    halt(project, id, "bộ kiểm đầy đủ không đạt");
+    TaskStatus at = tasks.detail(project, id).task().status();
+    if (at != TaskStatus.VERIFY && at != TaskStatus.WAIT_CONFIRM) {
+      return; // SA or the PMO sent it back meanwhile
+    }
+    tasks.transition(project, id, TaskStatus.IMPLEMENT.code(), Actor.DEVMAP);
+    card(project, id, ChatMessage.Card.notice("important", "Bộ kiểm đầy đủ (mvn verify) không đạt, trả về Dev sửa."));
+    int n = 1 + Integer.parseInt(tasks.detail(project, id).task().checks().getOrDefault(FULL_FAILS, "0"));
+    tasks.check(project, id, FULL_FAILS, String.valueOf(n), Actor.DEVMAP);
+    if (n > projects.get(project).config().room().maxSelfFix()) {
+      tasks.flags(project, id, f -> f.withNeedsPmo("Bộ kiểm đầy đủ (mvn verify) không đạt " + n + " lần"), Actor.DEVMAP,
+          "SD-05 bộ kiểm đầy đủ không đạt " + n + " lần: chờ PMO");
+      return;
+    }
+    submit(project, id, Role.DEV, Mode.ASK, "Quality gate đạt nhưng bộ kiểm đầy đủ (mvn verify) không đạt. Sửa rồi bàn giao lại.\n\n"
+        + text, false, null, false);
+  }
+
+  private static final String FULL_FAILS = "self_full_fails";
 
   /** Sessions DevMap starts by itself on a code ticket; a ticket without code gets its own words instead (BR-41). */
   private static final Set<String> CODE_STEPS = Set.of(AUTO_ANALYZE, REANALYZE, REVISE, RESUME_SA, STALLED_SA, RETRY_SA);
@@ -1422,6 +1485,12 @@ public class AgentService {
    * (FR-109): the agent of its current step starts again.
    */
   public Task clearFlag(String project, String id, String flag) {
+    unblock(project, id);
+    String why = tasks.detail(project, id).task().flags().needsPmo();
+    if (flag.equals("needs_pmo") && why != null && why.startsWith(COST)) { // SD-29: the PMO allows one more step
+      tasks.check(project, id, Task.COST_LIMIT, String.format(Locale.ROOT, "%.2f",
+          tokens(project, id, null).total().costUsd() + projects.self(project).costLimitUsd()), Actor.PMO);
+    }
     Task t = tasks.clearFlag(project, id, flag, Actor.PMO);
     if (!flag.equals("depends_on") && !busy(project, id)) {
       restart(project, id, t, RETRY_DEV, RETRY_SA);
@@ -1477,6 +1546,7 @@ public class AgentService {
    */
   public Task continueWork(String project, String id) {
     requireIdle(project, id);
+    unblock(project, id);
     Task t = tasks.detail(project, id).task();
     restart(project, id, t, STALLED_DEV, STALLED_SA);
     return t;

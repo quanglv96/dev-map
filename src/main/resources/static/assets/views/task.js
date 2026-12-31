@@ -1,6 +1,6 @@
 // A ticket: create form, room tabs (the Documents tab opens the reader page), right column with status and PMO decisions.
 import { t } from "../i18n.js";
-import { STATUSES, WAITS_FOR_PMO, actionButton, api, diffView, el, fill, markdown, showError } from "../lib.js";
+import { STATUSES, WAITS_FOR_PMO, actionButton, api, diffView, el, fill, markdown, reportBug, showError } from "../lib.js";
 import { LEVELS, acProgress, actionButtons, answers, gateBadge, gateQuestion, isAssist, levelOf, steps, tone } from "../flow.js";
 import { briefCases, requirementDoc } from "../docview.js";
 import { createRegions } from "../regions.js";
@@ -11,6 +11,7 @@ import { chosen, todoCard } from "./todo.js";
 import { renderConflicts, syncStatus } from "../sync.js";
 import { jiraCard, jiraChip, menuItem as jiraMenuItem, statusHint } from "./jira.js";
 import { remindedLater } from "../away.js";
+import { blockedBy, reviewLines } from "../self.js";
 
 const selectedTab = new Map(); // ticket → the tab the PMO chose, for the next time it is opened
 const typedAnswers = new Map(); // project/ticket/question → answer not sent yet
@@ -392,19 +393,26 @@ function verboseBox(slot, project, id, error) {
 }
 
 /** FR-125: the one confirmation of the normal flow, listing what goes where; FR-126 a retry pushes only the repos not pushed. */
-async function confirmPush(project, task, dev) {
+async function confirmPush(project, task, dev, self) {
   const todo = dev.repos.filter((r) => (r.commits.length || r.uncommitted.length) && task.pushState?.[r.repo] !== "PUSHED");
   const list = todo.map((r) => `• ${r.repo} → origin/${r.branch}`).join("\n");
   if (!confirm(t("pushConfirm", { id: task.id, list: list || t("nothingToPush") }))) {
     return;
   }
+  const zones = self?.review.protectedFiles ?? [];
+  if (zones.length && !confirm(t("self.zonesConfirm", { list: zones.map((z) => `• ${z.file} (${z.zone})`).join("\n") }))) { // SD-16
+    return;
+  }
   try {
-    await api(`${base(project, task.id)}/dev/push`, { method: "POST" });
+    await api(`${base(project, task.id)}/dev/push${zones.length ? "?zonesSeen=true" : ""}`, { method: "POST" });
     const after = await api(base(project, task.id));
     if (after.task.status === "verify") {
       say(task.id, t("baseMovedReverify"));
     }
   } catch (err) {
+    if (err.internal) {
+      reportBug({ project, ticket: task.id, error: err.message, at: err.at });
+    }
     say(task.id, err.message); // which repo failed: stays until the PMO closes it
   }
   rerender();
@@ -425,6 +433,21 @@ function feedbackCard(project, task, error) {
   return el("section", { class: "card note" },
     el("p", {}, t(`feedback.${fb.route}`), fb.guessed ? [" · ", link(t("feedback.change"), () => post(project, task.id, "/reroute", undefined, error))] : null),
     el("p", { class: "muted small" }, `“${fb.text}”`));
+}
+
+/** SD-09: this ticket is stuck on a bug of DevMap; the PMO goes on when the DevMap that runs has the fix. */
+function blockedCard(project, task, error) {
+  const bug = blockedBy(task.checks?.devmap_bug);
+  if (!bug || task.status === "done" || task.status === "cancelled") {
+    return null;
+  }
+  return el("section", { class: "card note" }, el("p", {}, t(bug.fixed ? "self.blockedFixed" : "self.blocked"), " ",
+    el("a", { href: `/${bug.project}#task=${encodeURIComponent(bug.id)}` }, bug.id)),
+  el("div", { class: "row" }, bug.fixed ? actionButton(t("todo.goOn"), "primary", () => post(project, task.id, "/continue", undefined, error)) : null,
+    actionButton(t("self.unblock"), "link small", async () => {
+      await api(`/api/self/blocked/${encodeURIComponent(project)}/${encodeURIComponent(task.id)}`, { method: "DELETE" });
+      rerender();
+    }, error)));
 }
 
 /** FR-121 head of the room: code and title, plain status label, risk level (click to change), menu "⋯". */
@@ -464,6 +487,7 @@ function roomMenu(project, detail, dev, activity, boxes, risk, error) {
     closed ? null : [t("finishTask"), () => finishBox(boxes.form, project, task, error)],
     closed ? null : [t("cancelTask"), () => cancelBox(boxes.form, project, task, error)],
     [t("menu.history"), openDoc(project, task.id, "history.md")],
+    [t("self.report"), () => reportBug({ project, ticket: task.id })],
     queued ? [t("implementPause"), () => window.dispatchEvent(new Event("queue-pause"))] : null,
     from === "implement" && !running && !queued ? [t("implement"), call("/implement")] : null,
     from === "implement" && dev.repos.length ? [t("runGate"), call("/dev/gate")] : null,
@@ -743,15 +767,16 @@ async function readTicket(project, id, turn) {
   const detail = await api(base(project, id));
   const doc = requirementDoc(detail.docs);
   const has = (name) => (detail.docs.includes(name) ? readDoc(project, id, name) : "");
-  const [dev, info, activity, requirement, verify, summary, env, outputs, know] = await Promise.all([
+  const [dev, info, activity, requirement, verify, summary, env, outputs, know, self] = await Promise.all([
     api(`${base(project, id)}/dev`).catch(() => ({ repos: [] })),
     api(`/api/projects/${encodeURIComponent(project)}`),
     api(`/api/projects/${encodeURIComponent(project)}/agents`).catch(() => ({ working: {}, questions: {}, failed: [] })),
     has(doc), has("verify.md"), has("summary.md"),
     view.pmoItems.some((i) => i.kind === "env") ? api(`${base(project, id)}/env`).catch(() => null) : null,
     isAssist(detail.task) ? api(`${base(project, id)}/outputs`) : [],
-    isAssist(detail.task) ? api(`/api/projects/${encodeURIComponent(project)}/knowledge`).catch(() => null) : null]);
-  return turn === lastRender ? { view, detail, doc, dev, info, activity, requirement, verify, summary, env, outputs,
+    isAssist(detail.task) ? api(`/api/projects/${encodeURIComponent(project)}/knowledge`).catch(() => null) : null,
+    ["verify", "wait_confirm"].includes(detail.task.status) ? api(`/api/self/review/${encodeURIComponent(project)}/${encodeURIComponent(id)}`).catch(() => null) : null]);
+  return turn === lastRender ? { view, detail, doc, dev, info, activity, requirement, verify, summary, env, outputs, self,
     suggestions: know?.suggestions.filter((s) => s.source === id) ?? [] } : null;
 }
 
@@ -763,7 +788,7 @@ function cardContext(project, d) {
   const id = task.id;
   const run = (path, body) => post(project, id, path, body, error);
   const reject = () => feedbackBox(boxes.form, project, id, error);
-  const push = () => confirmPush(project, task, dev);
+  const push = () => confirmPush(project, task, dev, d.self);
   const approve = async () => {
     if (await run("/transition", { to: detail.actions.find((a) => a.pmoGate).to })) {
       goTab(id, "chat");
@@ -788,7 +813,7 @@ function cardContext(project, d) {
     jira: () => jiraModal(id, page.jiraContent),
     approveNote: [t("card.riskRepos", { risk, n: task.repos.length, repos: task.repos.join(", ") || "–" }),
       approved && approved < (view.docs?.[doc] ?? 0) ? t("brief.changedSince", { n: approved }) : null].filter(Boolean).join(" · "),
-    confirmLines: isAssist(task) ? d.outputs.map((o) => `${o.title} · ${o.name} v${o.versions}`) : confirming ? confirmLines(project, detail, dev, requirement, verify) : [],
+    confirmLines: isAssist(task) ? d.outputs.map((o) => `${o.title} · ${o.name} v${o.versions}`) : confirming ? [reviewLines(d.self), confirmLines(project, detail, dev, requirement, verify)] : [],
     openBrief: () => openBrief({ project, id, doc, approved, title: t(confirming ? "card.result" : "card.proposal"),
       note: t("card.riskRepos", { risk, n: task.repos.length, repos: task.repos.join(", ") || "–" }),
       links: [link(`▸ ${t("card.viewPlan")}`, openDoc(project, id, "plan.md")),
@@ -949,12 +974,18 @@ function drawCards(project, d) {
     drawCards(project, d);
   };
   const ctx = cardContext(project, d);
-  regions.draw("todo", [view.pmoItems, view.readOnly, detail, dev, d.requirement, d.verify, d.env, chosen(view, page.picked)?.key, ctx.waivable], () => {
+  regions.draw("todo", [view.pmoItems, view.readOnly, detail, dev, d.requirement, d.verify, d.env, d.self, chosen(view, page.picked)?.key, ctx.waivable], () => {
     const box = el("div");
     page.pinned = todoCard(box, view, ctx, page.picked, pick, error);
     return box;
   });
-  regions.draw("side", [detail.task.feedback, detail.task.status, detail.task.handoff, d.summary], () => [feedbackCard(project, detail.task, error),
+  clearTimeout(page.checking);
+  if (d.self?.progress) { // SD-05: the count of finished test classes is no event, look again while this page is open
+    page.checking = setTimeout(() => page?.id === detail.task.id && rerender(), 15000);
+  }
+  regions.draw("side", [detail.task.feedback, detail.task.status, detail.task.handoff, d.summary, detail.task.checks?.devmap_bug, d.self], () => [
+    blockedCard(project, detail.task, error), detail.task.status === "verify" && d.self ? el("section", { class: "card note" }, reviewLines(d.self)) : null,
+    feedbackCard(project, detail.task, error),
     suggestionCard(detail.task, d.summary), renderHandoff(project, detail.task)]);
 }
 

@@ -1016,7 +1016,7 @@ class AgentTools {
       throw new IllegalArgumentException("verify.md có thay đổi ngoài AC: trả về Dev (implement), không cho qua kiểm chứng");
     }
     if (t.riskLevel() == RiskLevel.DEEP) {
-      if (t.checks().get("mutation") == null) {
+      if (t.checks().get("mutation") == null && !t.checks().containsKey(Task.GATE_UNCHECKED)) { // no gate, no mutation run either
         throw new IllegalArgumentException("Mức DEEP: chạy run_mutation trước khi kiểm chứng đạt");
       }
       if (section(verify, "kịch bản xuyên service") == null) {

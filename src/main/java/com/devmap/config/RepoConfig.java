@@ -47,6 +47,10 @@ public record RepoConfig(String name, String path, String baseBranch, List<Servi
     return new RepoConfig(name, p, baseBranch, services, remote);
   }
 
+  public RepoConfig withServices(List<ServiceInfo> s) {
+    return new RepoConfig(name, path, baseBranch, s, remote);
+  }
+
   public RepoConfig withRemote(String r) {
     return new RepoConfig(name, path, baseBranch, services, r);
   }

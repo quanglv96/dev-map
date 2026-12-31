@@ -114,8 +114,9 @@ public class DevController {
   }
 
   @PostMapping("/dev/push")
-  public TicketGitService.View push(@PathVariable String project, @PathVariable String id) {
-    return orchestrator.confirmPush(project, id);
+  public TicketGitService.View push(@PathVariable String project, @PathVariable String id,
+      @RequestParam(defaultValue = "false") boolean zonesSeen) {
+    return orchestrator.confirmPush(project, id, zonesSeen);
   }
 
   /** FR-55: what the handoff will commit and push, for the confirmation card. */

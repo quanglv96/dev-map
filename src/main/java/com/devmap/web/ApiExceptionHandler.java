@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -15,6 +17,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 /** Turns service exceptions into {"error": "..."} the UI can show as is. */
 @RestControllerAdvice
 public class ApiExceptionHandler {
+
+  private static final Logger LOG = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
   @ExceptionHandler(IllegalArgumentException.class)
   public ResponseEntity<Map<String, String>> badRequest(IllegalArgumentException e) {
@@ -44,8 +48,22 @@ public class ApiExceptionHandler {
   }
 
   @ExceptionHandler({UncheckedIOException.class, IllegalStateException.class})
-  public ResponseEntity<Map<String, String>> failure(RuntimeException e) {
-    return error(HttpStatus.INTERNAL_SERVER_ERROR, e);
+  public ResponseEntity<Map<String, Object>> failure(RuntimeException e) {
+    boolean internal = internal(e);
+    if (internal) {
+      LOG.error("Lỗi nội bộ", e);
+    }
+    return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+        .body(Map.of("error", String.valueOf(e.getMessage()), "internal", internal));
+  }
+
+  /**
+   * DevMap's own IllegalStateException is an answer in plain words ("còn thay đổi chưa commit"); one a library threw, and any I/O that
+   * failed under it, is a fault worth reporting (SD-06). Everything not handled here reaches the servlet container, which logs it.
+   */
+  static boolean internal(RuntimeException e) {
+    StackTraceElement[] at = e.getStackTrace();
+    return e instanceof UncheckedIOException || at.length == 0 || !at[0].getClassName().startsWith("com.devmap.");
   }
 
   /** A browser tab closed under an open SSE stream: the client is gone, nothing to answer or log. */

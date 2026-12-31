@@ -654,13 +654,18 @@ public class Orchestrator {
    * the PMO's retry, never an automatic one.
    */
   public TicketGitService.View confirmPush(String project, String id) {
+    return confirmPush(project, id, false);
+  }
+
+  /** zonesSeen: see {@link TicketGitService#confirmPush(String, String, Actor, boolean)}. */
+  public TicketGitService.View confirmPush(String project, String id, boolean zonesSeen) {
     if (tasks.detail(project, id).task().status() == TaskStatus.WAIT_CONFIRM) {
       if (onNewBase(project, id)) {
         return dev.view(project, id);
       }
     }
     try {
-      return dev.confirmPush(project, id, Actor.PMO);
+      return dev.confirmPush(project, id, Actor.PMO, zonesSeen);
     } catch (TicketGitService.PushFailed e) {
       if (e.rejected()) {
         tasks.transition(project, id, TaskStatus.IMPLEMENT.code(), Actor.DEVMAP);

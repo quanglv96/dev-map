@@ -58,7 +58,7 @@ final class CleanCheck {
   }
 
   /** A check that cannot run never blocks a ticket (NFR-20): it is listed as skipped. */
-  static Part broken(RepoWork w, RuntimeException e) {
+  static Part broken(RepoWork w, Throwable e) {
     return new Part(w.repo(), 0, 0, 0, null, null, 0, null, null, List.of("cổng gọn lỗi, không chấm: " + e));
   }
 

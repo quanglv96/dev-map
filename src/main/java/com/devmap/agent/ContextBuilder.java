@@ -333,6 +333,13 @@ class ContextBuilder {
         tail.put("approved", "\n## File PMO đã duyệt qua thẻ duyệt (không tính là lệch phạm vi)\n\n" + String.join(", ", approved)
             + "\n");
       }
+      String waived = t.checks().get(Task.GATE_UNCHECKED);
+      if (waived != null) { // the PMO's decision: sending the ticket back for want of a test run would undo it
+        tail.put("waived", "\n## PMO đã cho đi tiếp khi chưa có kết quả gate\n\nLý do: " + waived + ". Kiểm bằng đọc code. AC chưa có lần "
+            + "chạy test nào thì ghi kết quả \"" + Brief.UNCHECKED + "\" và dẫn file evidence/…-gate-waived.md hoặc lần gate gần nhất. "
+            + "**Không trả về Dev chỉ vì thiếu kết quả test hay thiếu môi trường**, không hỏi PMO chạy gate; chỉ trả về khi code sai, "
+            + "thiếu hoặc ngoài phạm vi.\n");
+      }
     }
     tail.put("questions", questions(project, id, question, mode));
     tail.put("notes", notes(notes));

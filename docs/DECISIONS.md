@@ -1167,3 +1167,42 @@ Tóm tắt để cập nhật SRS ở `docs/CHANGE-TELEGRAM.md`. Package `com.de
 - Ticket đang triển khai: mở mọi repo mở được rồi mới báo các repo lỗi. Ticket còn Sẵn sàng: vẫn dừng ở repo lỗi đầu tiên.
 - Lỗi pull nói rõ local và origin lệch mấy commit. DevMap không tự sửa nhánh bị lệch: đó là lịch sử git của PMO.
 - Repo mới thêm có file chưa commit vẫn bị từ chối, để thay đổi của PMO không lẫn vào commit của ticket.
+
+## D-134 Gate lỗi 500 và vòng lặp sau khi bỏ qua gate (điều kiện bắt đầu của BRD devmap tự phát triển)
+- **Lỗi 500:** regex tìm chuỗi trong `Duplicates` đệ quy theo độ dài chuỗi, một dòng có chuỗi dài làm tràn stack. Đổi sang regex không quay lui;
+  mọi lỗi bất ngờ của phần Clean trong gate thành "không kiểm được" thay vì lỗi 500.
+- **Vòng lặp:** bỏ qua gate không để lại file bằng chứng nên `verify.md` không bao giờ hợp lệ, SA bị trả về mãi. Bỏ qua gate nay ghi
+  `evidence/<giờ>-gate-waived.md`, prompt kiểm chứng nói rõ, và mức Sửa rủi ro không đòi mutation khi gate "Chưa kiểm".
+
+## D-135 devmap là một dự án của chính nó (SD-01 → SD-05)
+- **Ngoại lệ của D-91:** devmap làm việc trong bản clone riêng `~/.devmap/self/devmap`, `origin` trỏ về remote thật. Thư mục nguồn PMO đang dùng
+  và `target/devmap.jar` đang chạy không bị đụng.
+- Dự án là devmap khi folder dữ liệu có `self.yml` (mức chi phí, lệnh kiểm đầy đủ, số phút). File riêng để bản cũ vẫn đọc được `config.yml`.
+- Gate trong lúc code chỉ chạy test liên quan: `{related_tests}` trong lệnh unit test. Bộ đầy đủ `mvn -B verify` chạy nền một lần khi Dev bàn giao,
+  trên bản xuất của đúng cây file đó ở `~/.devmap/self/verify`.
+- **Khác BRD:** cổng 2 có thể mở khi bộ đầy đủ còn chạy, nhưng nút push bị từ chối tới khi bộ này đạt trên đúng code đó. Không đạt thì trả về Dev kèm log;
+  quá `max_self_fix` lần thì chờ PMO.
+- SELF-06: mọi lệnh gate của dự án devmap có `JAVA_TOOL_OPTIONS=-Ddevmap.home=<repo>/target/gate-home`.
+- SD-04 không cần luật mới: devmap là một repo, mà mỗi repo chỉ một ticket được checkout.
+
+## D-136 Vùng bảo vệ và test bị nới (SD-15 → SD-18)
+- Danh sách ở `rules/self-protected.txt` **trong jar đang chạy**; diff sửa danh sách không đổi được cách kiểm. `SelfRulesTest` kiểm mọi dòng còn khớp file thật.
+- Chạm vùng bảo vệ: mức Sửa rủi ro, PMO cũng không hạ được; không bỏ qua gate, bước gate hay môi trường; push cần xác nhận riêng trên trang ticket
+  (không push được từ Telegram).
+- Test bị xoá, tắt, bớt hoặc đổi dòng kiểm được dò bằng regex trên diff. Dev phải ghi lý do bằng `explain_change` mới bàn giao được. Dò dư (viết lại
+  một dòng kiểm tương đương) là chấp nhận được, chỉ tốn một dòng lý do.
+- Sửa prompt: push xong ticket mang nhãn "Cần theo dõi".
+
+## D-137 Báo lỗi devmap và Sức khoẻ (SD-06 → SD-09, SD-30)
+- Lỗi có ngoại lệ ghi ở mức ERROR được gộp theo loại + vị trí trong code devmap, lưu ở `~/.devmap/self/state.json`. Chỉ đếm, không tạo ticket, không gọi AI.
+- 500 do devmap chủ ý từ chối (`IllegalStateException` từ code devmap) không có nút báo lỗi; mọi 500 khác có.
+- Nháp được che bí mật hai lần: lúc xem trước và lúc tạo. Log lấy từ 2 phút trước tới 1 phút sau lỗi.
+- "Đã xong code" và "Đang chạy ở bản này" là hai mốc: mốc sau tìm mã ticket trong lịch sử của commit đã build ra bản đang chạy (`git.properties`),
+  nên squash hoặc rebase vẫn nhận ra nếu commit còn ghi mã ticket.
+- Ticket gốc bị chặn giữ ở `checks.devmap_bug`.
+
+## D-138 Mức cảnh báo chi phí (SD-29)
+- Mặc định 15 USD quy đổi mỗi ticket devmap, đổi trong tab. Kiểm trước mỗi phiên, vì chi phí chỉ biết khi phiên kết thúc: một phiên có thể vượt mức.
+- PMO cho chạy tiếp thì mức tăng thêm một nấc.
+- **Quay về bản cũ (D-134 → D-138):** dùng lại jar cũ là được. `self.yml`, `~/.devmap/self` và các khoá mới trong `checks` bị bỏ qua; dự án devmap
+  hiện như dự án thường, không còn vùng bảo vệ, nên đừng chạy ticket devmap ở bản cũ.

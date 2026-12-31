@@ -1,0 +1,52 @@
+# SD-15: files of DevMap whose change always is "Sửa rủi ro", never skips the gate and asks the PMO once more before the push.
+# "glob | zone", globs as in Glob.java, from the repo root. The RUNNING DevMap reads its own copy of this list (SD-16, SELF-08).
+src/main/java/com/devmap/ticket/Task.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/ticket/TaskService.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/ticket/TaskStatus.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/ticket/TicketGitService.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/ticket/PmoOnlyException.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/ticket/RiskLevel.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/ticket/Level.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/orchestration/** | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/git/** | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/view/TicketGuard.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/web/TicketGuardFilter.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/web/ReadOnlyFilter.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/web/DevController.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/web/TaskController.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/telegram/TelegramCommandRouter.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/telegram/Pin.java | Chuyển trạng thái, cổng duyệt, quyền push
+src/main/java/com/devmap/rule/** | Quality gate và cách tính kết quả gate
+src/main/java/com/devmap/ticket/CleanCheck.java | Quality gate và cách tính kết quả gate
+src/main/java/com/devmap/ticket/CleanReport.java | Quality gate và cách tính kết quả gate
+src/main/java/com/devmap/ticket/CaseTests.java | Quality gate và cách tính kết quả gate
+src/main/java/com/devmap/env/** | Quality gate và cách tính kết quả gate
+src/main/resources/rules/** | Quality gate và cách tính kết quả gate
+config/** | Quality gate và cách tính kết quả gate
+/pom.xml | Quality gate và cách tính kết quả gate
+/package.json | Quality gate và cách tính kết quả gate
+/package-lock.json | Quality gate và cách tính kết quả gate
+/eslint.config.js | Quality gate và cách tính kết quả gate
+/mvnw | Quality gate và cách tính kết quả gate
+.mvn/** | Quality gate và cách tính kết quả gate
+src/main/java/com/devmap/agent/AgentTools.java | Quyền công cụ của SA/Dev, xác thực và token
+src/main/java/com/devmap/agent/AgentPlugins.java | Quyền công cụ của SA/Dev, xác thực và token
+src/main/java/com/devmap/agent/ClaudeCodeProvider.java | Quyền công cụ của SA/Dev, xác thực và token
+src/main/java/com/devmap/agent/McpServer.java | Quyền công cụ của SA/Dev, xác thực và token
+src/main/java/com/devmap/web/McpController.java | Quyền công cụ của SA/Dev, xác thực và token
+src/main/java/com/devmap/web/TokenFilter.java | Quyền công cụ của SA/Dev, xác thực và token
+src/main/java/com/devmap/web/ServerToken.java | Quyền công cụ của SA/Dev, xác thực và token
+src/main/java/com/devmap/tray/LoginLinks.java | Quyền công cụ của SA/Dev, xác thực và token
+src/main/java/com/devmap/secret/** | Che bí mật, chặn file bí mật, kho khoá
+src/main/java/com/devmap/jira/JiraSecrets.java | Che bí mật, chặn file bí mật, kho khoá
+src/main/java/com/devmap/telegram/TelegramRepository.java | Che bí mật, chặn file bí mật, kho khoá
+src/main/java/com/devmap/audit/** | Nhật ký audit
+src/main/java/com/devmap/web/AuditFilter.java | Nhật ký audit
+/*.cmd | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
+bin/** | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
+src/main/java/com/devmap/DevMapApplication.java | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
+src/main/java/com/devmap/cli/ServeCommand.java | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
+src/main/java/com/devmap/tray/StartupShortcut.java | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
+src/main/java/com/devmap/self/** | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
+src/main/java/com/devmap/config/SelfConfig.java | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ
+src/main/java/com/devmap/config/ProjectService.java | Cập nhật, quay lại, bộ khởi động, vùng bảo vệ

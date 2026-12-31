@@ -298,6 +298,15 @@ public record Task(
         repos, branch, version, n, created, updated, handoff, flags, feedback, externalRef);
   }
 
+  /** SD-09: checks key: "project/BUG-n" of the DevMap bug this ticket is stuck on; " fixed" follows once this DevMap has the fix. */
+  public static final String DEVMAP_BUG = "devmap_bug";
+  /** SD-05: checks key of a DevMap ticket: "fingerprint time" of the code the whole check passed on. */
+  public static final String FULL_CHECK = "self_full_check";
+  /** SD-29: checks key of a DevMap ticket: the cost in USD the PMO let it go to. */
+  public static final String COST_LIMIT = "self_cost_limit";
+  /** SD-18: checks key of a DevMap ticket: the agent prompts its pushed code changed. */
+  public static final String PROMPTS = "self_prompts";
+
   /** SYNC-35: checks key: why the PMO skipped the gate; kept past DONE and a reopen, gone once a real gate passes. */
   public static final String GATE_UNCHECKED = "gate_unchecked";
   /**

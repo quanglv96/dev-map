@@ -21,10 +21,16 @@ class CliTest {
   @TempDir
   Path tmp;
 
+  private final String before = System.getProperty("devmap.home");
+
   @AfterEach
   void tearDown() {
     Core.close();
-    System.clearProperty("devmap.home");
+    if (before == null) {
+      System.clearProperty("devmap.home");
+    } else {
+      System.setProperty("devmap.home", before); // the quality gate of DevMap itself sets one (SELF-06)
+    }
   }
 
   private String run(int expectedCode, String... args) {

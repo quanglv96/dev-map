@@ -176,6 +176,12 @@ public class TicketViews {
       why = w.why();
       position = w.position();
     }
+    String bug = settled ? null : t.checks().get(Task.DEVMAP_BUG);
+    if (bug != null) { // SD-09
+      String no = bug.substring(bug.indexOf('/') + 1).replace(" fixed", "");
+      blockers.add(new Blocker("Bị chặn bởi lỗi devmap " + no, bug.endsWith(" fixed") ? "Bản devmap đang chạy đã có bản sửa: bấm Chạy tiếp"
+          : "Chờ " + no + " xong và devmap được cập nhật"));
+    }
     items.sort(Comparator.comparingInt(i -> TicketView.KINDS.indexOf(i.kind())));
     if (!settled && asksJira(project, id)) {
       items.add(item("jira", String.valueOf(t.version()), "Đẩy ticket lên Jira?", null, null, t.updated()));

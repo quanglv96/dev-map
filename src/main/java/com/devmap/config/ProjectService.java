@@ -115,6 +115,21 @@ public class ProjectService {
     return get(name);
   }
 
+  /** SD-01: settings of the project that is DevMap itself, null for every other project. */
+  public SelfConfig self(String project) {
+    return workspaces.findAll().stream().filter(w -> w.name().equals(project)).findFirst()
+        .map(w -> projects.self(Path.of(w.dataDir()))).orElse(null);
+  }
+
+  public synchronized void saveSelf(String project, SelfConfig self) {
+    projects.saveSelf(Path.of(workspace(project).dataDir()), self);
+  }
+
+  /** The project "DevMap itself" on this machine, null while the PMO has not registered it. */
+  public String selfProject() {
+    return workspaces.findAll().stream().map(Workspace::name).filter(n -> self(n) != null).findFirst().orElse(null);
+  }
+
   /** FR-51: the PMO points a repo of the project at a folder that already exists on this machine. */
   public synchronized Project locateRepo(String project, String repoName, String path) {
     RepoConfig rc = repo(project, repoName);

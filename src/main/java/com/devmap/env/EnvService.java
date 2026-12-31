@@ -298,6 +298,7 @@ public class EnvService {
 
   /** BR-31 "Bỏ qua gate": Dev works without the environment, the result carries "Chưa kiểm" (BR-28). */
   public Task skip(String project, String id) {
+    tasks.requireMaySkipGate(project, id);
     List<String> names = new ArrayList<>(missing(project, id).stream().map(EnvService::label).toList());
     if (names.isEmpty()) {
       names.add("môi trường test");

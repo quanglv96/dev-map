@@ -459,6 +459,38 @@ public class GitService {
     must(parent, "clone", "-q", "--", url, target.toAbsolutePath().toString());
   }
 
+  /** Name and e-mail set in this clone only: a commit made in to is by the same person. */
+  public void copyIdentity(Path from, Path to) {
+    for (String key : List.of("user.name", "user.email")) {
+      Out o = run(from, "config", "--local", key);
+      if (o.ok() && !o.output().isBlank()) {
+        must(to, "config", key, o.output().strip());
+      }
+    }
+  }
+
+  public void setOrigin(Path dir, String url) {
+    must(dir, "remote", "set-url", "origin", url);
+  }
+
+  /** Every file of a commit or tree as a zip, without touching the working folder. */
+  public void archive(Path dir, String tree, Path zip) {
+    must(dir, "archive", "--format=zip", "-o", zip.toAbsolutePath().toString(), tree);
+  }
+
+  /**
+   * SD-09: the history of commit has a commit that names the ticket and is not older than the ticket's own last one: it was merged,
+   * squashed or rebased in, whatever its sha became. Null when this clone does not know one of the commits.
+   */
+  public Boolean contains(Path dir, String commit, String ticket, String last) {
+    if (!hasCommit(dir, commit) || !hasCommit(dir, last)) {
+      return null;
+    }
+    String since = must(dir, "show", "-s", "--format=%cI", last).strip();
+    return !must(dir, "log", "-1", "--format=%H", "-E", "--grep=(^|[^A-Za-z0-9-])" + ticket + "([^0-9]|$)", "--since=" + since, commit)
+        .isBlank();
+  }
+
   public boolean hasOrigin(Path dir) {
     return run(dir, "remote", "get-url", "origin").ok();
   }

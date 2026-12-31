@@ -164,7 +164,7 @@ public class RuleService {
 
   /** One shell command in a repo folder, as a gate step (mutation testing, section 9). */
   public QualityGate.Step runCommand(String project, String repoName, String name, String command, Path dir, int timeoutMinutes) {
-    return QualityGate.within(env == null ? RunEnv.NONE : env.runEnv(project, repoName, dir, dir, List.of(command)),
+    return QualityGate.within(apart(project, dir, env == null ? RunEnv.NONE : env.runEnv(project, repoName, dir, dir, List.of(command))),
         () -> QualityGate.command(name, command, dir, timeoutMinutes));
   }
 
@@ -192,12 +192,37 @@ public class RuleService {
         .collect(Collectors.toSet());
     return units.stream().filter(u -> touched.isEmpty() || touched.contains(u))
         .map(u -> {
-          Rules.Quality q = commands ? effective(project, u.service()).quality() : ownChecksOnly(effective(project, u.service()).quality());
-          return QualityGate.within(env == null || !commands ? RunEnv.NONE : env.runEnv(project, repoName, root, u.path(), q),
+          Rules.Quality all = effective(project, u.service()).quality();
+          Rules.Quality q = commands ? related(all, root, changed) : ownChecksOnly(all);
+          return QualityGate.within(apart(project, root, env == null || !commands ? RunEnv.NONE
+                  : env.runEnv(project, repoName, root, u.path(), q)),
               () -> gate.run(u.service(), u.path().isEmpty() ? root : root.resolve(u.path()), q,
                   changed == null ? null : under(changed, u.path())));
         })
         .toList();
+  }
+
+  /** SD-05: in a unit test command, the test classes that belong to the changed files. */
+  public static final String RELATED = "{related_tests}";
+
+  private static Rules.Quality related(Rules.Quality q, Path root, Map<String, Set<Integer>> changed) {
+    return q.unitTestCommand() == null || !q.unitTestCommand().contains(RELATED) ? q
+        : new Rules.Quality(q.layering(), q.staticAnalysis(), q.staticCommands(), q.unitTest(), q.unitTestCommand().replace(RELATED,
+            changed == null ? "*" : SelfRules.related(root, changed.keySet())), q.integrationTest(), q.integrationTestCommand(),
+            q.timeoutMinutes());
+  }
+
+  /**
+   * SELF-06: DevMap's own build and tests get a home of their own, or a test that forgets to set one would read and write the
+   * projects of the DevMap that is running this gate.
+   */
+  private RunEnv apart(String project, Path root, RunEnv env) {
+    if (projects.self(project) == null) {
+      return env;
+    }
+    Map<String, String> vars = new LinkedHashMap<>(env.vars());
+    vars.merge("JAVA_TOOL_OPTIONS", "\"-Ddevmap.home=" + root.resolve("target").resolve("gate-home") + "\"", (a, b) -> a + " " + b);
+    return new RunEnv(vars, env.path(), env.hidden());
   }
 
   /** The entries of changed under a service folder, keyed relative to it. */

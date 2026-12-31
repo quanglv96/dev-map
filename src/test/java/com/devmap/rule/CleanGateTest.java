@@ -199,6 +199,17 @@ class CleanGateTest {
   }
 
   @Test
+  void longStringOnOneLineDoesNotOverflow() throws Exception { // the gate answered HTTP 500 (StackOverflowError) on 30/12/2026
+    String longText = "x".repeat(200_000);
+    write(SRC + "service/Data.java", "package com.shop.order.service;\n\npublic class Data {\n  static final String D = \"" + longText
+        + "\"; // note\n}\n");
+    assertThat(check().created()).extracting(CleanGate.Created::symbol).contains("Data");
+    assertThat(Duplicates.withoutComments("a.java", "a = \"" + longText + "\\\" // kept\"; // gone")).endsWith("// kept\"; ");
+    assertThat(Duplicates.withoutComments("a.py", "a = '" + longText + "' # gone")).endsWith("' ");
+    assertThat(Duplicates.withoutComments("a.java", "a = \"open " + longText + " // gone")).endsWith("x ");
+  }
+
+  @Test
   void bigDiffStaysFarUnderAMinute() throws Exception { // NFR-18
     StringBuilder body = new StringBuilder("package com.shop.order.service;\n\npublic class Big {\n");
     for (int i = 0; i < 120; i++) {

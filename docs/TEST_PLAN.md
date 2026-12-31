@@ -662,3 +662,11 @@ Kiểm thủ công với **bot thật** (tạo bot riêng để test với @BotF
 
 ## Một repo pull lỗi không chặn repo khác (D-133)
 - [x] `TicketGitServiceTest.aRepoThatCannotBePulledDoesNotKeepTheOthersClosed`.
+
+## BRD devmap tự phát triển, S1 (D-134 → D-138)
+- [x] Điều kiện bắt đầu: `CleanGateTest.longStringOnOneLineDoesNotOverflow`, `LevelFlowTest.waivedGateGoesOnToThePmo`.
+- [x] SELF-01, 02, 03, 04, 05, 06, 07, 09, 10, SD-04, SD-05, SD-29: `SelfFlowTest` (agent giả lập, dữ liệu tạm).
+- [x] SELF-07, 08, 09, SD-15, SD-18, chọn test liên quan: `SelfRulesTest`. Nút báo lỗi, ticket bị chặn, tiến độ bộ kiểm: `self.test.js`.
+- [ ] Với agent thật: sửa trọn một lỗi nhỏ của devmap, PMO build và khởi động lại bằng tay.
+- [ ] SELF-05 với `mvn verify` thật của devmap trong bản clone khi jar thật đang chạy: mới kiểm bằng file jar bị khoá và lệnh giả.
+- [ ] macOS, Linux.

@@ -5,6 +5,7 @@ import { renderTraySettings } from "./tray.js";
 import { mountAway } from "./away.js";
 import { mountQuota } from "./quota.js";
 import { renderTelegramSettings } from "./telegram.js";
+import { renderSelf } from "./self.js";
 
 applyI18n();
 mountLangSwitch(document.getElementById("lang"));
@@ -185,6 +186,20 @@ events.addEventListener("sync", (e) => {
     loadProjects();
   }
 });
+
+/** #self = the tab "devmap tự phát triển"; anything else = the projects. */
+function showTab() {
+  const self = location.hash === "#self";
+  document.getElementById("self").hidden = !self;
+  document.getElementById("home").hidden = self;
+  document.getElementById("tab-self").classList.toggle("active", self);
+  document.getElementById("tab-home").classList.toggle("active", !self);
+  if (self) {
+    renderSelf(document.getElementById("self"));
+  }
+}
+window.addEventListener("hashchange", showTab);
+showTab();
 loadOverview();
 renderTraySettings(document.getElementById("tray-settings"));
 renderTelegramSettings(document.getElementById("telegram-settings"));

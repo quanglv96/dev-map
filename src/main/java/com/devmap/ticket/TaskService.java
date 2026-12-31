@@ -11,6 +11,7 @@ import com.devmap.config.ServiceInfo;
 import com.devmap.git.GitService;
 import com.devmap.proposal.Proposal;
 import com.devmap.proposal.ProposalRepository;
+import com.devmap.rule.SelfRules;
 import com.devmap.secret.SecretMasker;
 import com.devmap.ticket.TaskRepository.Stored;
 import com.github.difflib.DiffUtils;
@@ -532,6 +533,15 @@ public class TaskService {
     }
     if (from == TaskStatus.IMPLEMENT && to == TaskStatus.VERIFY) {
       requireGatePassed(project, s);
+      if (s.task().checks().containsKey(Task.GATE_UNCHECKED)) {
+        requireMaySkipGate(project, id); // skipped while the ticket did not touch a protected zone yet
+      }
+      List<String> silent = actor == Actor.PMO ? List.of() : weakenedTests(project, s).stream().filter(w -> w.reason() == null)
+          .map(TestNote::file).toList();
+      if (!silent.isEmpty()) {
+        throw new IllegalArgumentException("SD-17: test bị xoá, tắt hoặc nới điều kiện phải có lý do cho PMO đọc ở cổng 2. Gọi "
+            + "explain_change với item là tên file test: " + String.join(", ", silent));
+      }
       RiskLevel.Floor f = floor(project, s);
       if (raises(task, f)) { // BR-38
         task = raised(task, f);
@@ -766,6 +776,58 @@ public class TaskService {
   }
 
   RiskLevel.Floor floor(String project, Stored s) {
+    String diff = diffText(project, s);
+    RiskLevel.Floor f = RiskLevel.floor(s.task().repos(), diff, project(project).config().room().sensitiveModules());
+    List<SelfRules.Protected> zones = projects.self(project) == null ? List.of() : SelfRules.protectedFiles(diff);
+    return zones.isEmpty() ? f : new RiskLevel.Floor(RiskLevel.DEEP, "chạm vùng bảo vệ của devmap: " + zones.get(0).zone() + " ("
+        + zones.get(0).file() + (zones.size() > 1 ? " và " + (zones.size() - 1) + " file khác" : "") + ")");
+  }
+
+  /** What Dev has per repo: worktree, branch, commits. */
+  public DevState devState(String project, String id) {
+    return devState(project, stored(project, id));
+  }
+
+  /** Settings of the project that is DevMap itself, null for every other one. */
+  public com.devmap.config.SelfConfig selfConfig(String project) {
+    return projects.self(project);
+  }
+
+  /** SD-16: files of a DevMap ticket inside a protected zone, by the list of the DevMap that is running; empty for other projects. */
+  public List<SelfRules.Protected> protectedFiles(String project, String id) {
+    return projects.self(project) == null ? List.of() : SelfRules.protectedFiles(diffText(project, stored(project, id)));
+  }
+
+  /** SD-16 / SELF-10: no way around the gate for a protected zone. */
+  public void requireMaySkipGate(String project, String id) {
+    List<SelfRules.Protected> zones = protectedFiles(project, id);
+    if (!zones.isEmpty()) {
+      throw new IllegalArgumentException("Không bỏ qua gate được: ticket sửa vùng bảo vệ của devmap (" + zones.get(0).zone() + ": "
+          + zones.get(0).file() + "). Xử lý cho gate chạy đạt, hoặc bỏ phần sửa này khỏi ticket");
+    }
+  }
+
+  /** SD-17: a test that checks less now, with the reason Dev wrote for it in changes.md (null = none yet). */
+  public record TestNote(String file, List<String> what, String reason) {
+  }
+
+  public List<TestNote> weakenedTests(String project, String id) {
+    return weakenedTests(project, stored(project, id));
+  }
+
+  private List<TestNote> weakenedTests(String project, Stored s) {
+    if (projects.self(project) == null) {
+      return List.of();
+    }
+    java.util.Map<String, String> reasons = CleanReport.reasons(repo.readDoc(s.folder(), "changes.md").orElse(null));
+    return SelfRules.weakened(diffText(project, s)).stream().map(w -> {
+      String name = w.file().substring(w.file().lastIndexOf('/') + 1).replaceFirst("\\.\\w+$", "");
+      return new TestNote(w.file(), w.what(), reasons.entrySet().stream().filter(e -> e.getKey().contains(name)).findFirst()
+          .map(java.util.Map.Entry::getValue).orElse(null));
+    }).toList();
+  }
+
+  String diffText(String project, Stored s) {
     StringBuilder text = new StringBuilder();
     for (DevState.RepoWork w : devState(project, s).repos()) {
       Path wt = Path.of(w.worktree());
@@ -777,7 +839,7 @@ public class TaskService {
         }
       }
     }
-    return RiskLevel.floor(s.task().repos(), text.toString(), project(project).config().room().sensitiveModules());
+    return text.toString();
   }
 
   /** Leaving ANALYSIS: the level never stays below the hard rule (FR-103); the PMO may lower it again at the gate. */
@@ -812,6 +874,9 @@ public class TaskService {
       return t;
     }
     RiskLevel.Floor f = floor(project, s);
+    if (want.ordinal() < f.level().ordinal() && !protectedFiles(project, id).isEmpty()) { // SD-16: not even the PMO
+      throw new IllegalArgumentException("Không hạ mức được: " + f.reason());
+    }
     RiskLevel to = actor == Actor.PMO ? want : want.max(f.level());
     String why = (reason == null || reason.isBlank() ? "" : ", " + masker.mask(reason.strip()).text())
         + (to != want ? " (luật cứng: " + f.reason() + ")" : "");
@@ -1005,6 +1070,7 @@ public class TaskService {
     if (step == null || step.isBlank()) {
       throw new IllegalArgumentException("Chưa chọn bước bỏ qua");
     }
+    requireMaySkipGate(project, id);
     Stored s = stored(project, id);
     List<String> steps = new ArrayList<>(s.task().flags().skippedSteps());
     if (!steps.contains(step.strip())) {

@@ -43,6 +43,17 @@ public class ProjectRepository {
     }
   }
 
+  private static final String SELF = "self.yml";
+
+  /** SD-01: null unless this data folder is the one of the project "DevMap itself". */
+  public SelfConfig self(Path dir) {
+    return Files.isRegularFile(dir.resolve(SELF)) ? Yaml.read(dir.resolve(SELF), SelfConfig.class) : null;
+  }
+
+  public void saveSelf(Path dir, SelfConfig self) {
+    Yaml.write(dir.resolve(SELF), self);
+  }
+
   /** FR-52: keeps the config.yml from before the migration as config.yml.bak (first migration only). */
   public void backup(Path dir) {
     Path bak = dir.resolve(CONFIG + ".bak");

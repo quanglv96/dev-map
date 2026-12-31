@@ -8,6 +8,7 @@ import com.devmap.git.GitService;
 import com.devmap.rule.QualityGate;
 import com.devmap.rule.RuleService;
 import com.devmap.rule.RuleService.ScopeReport;
+import com.devmap.rule.SelfRules;
 import com.devmap.secret.SecretFiles;
 import com.devmap.secret.SecretsConfig;
 import com.devmap.ticket.DevState.RepoWork;
@@ -736,6 +737,10 @@ public class TicketGitService {
   /** trial: DevMap tries the simplified code (FR-243); a failure is rolled back by the caller, so it is no self-fix attempt of Dev. */
   private List<QualityGate.Result> gate(String project, String id, Actor actor, boolean trial) {
     QualityGate.checkCancelled(); // the session may have ended while this call waited for the lock
+    boolean guarded = !tasks.protectedFiles(project, id).isEmpty(); // SD-16: what the PMO skipped before does not count here
+    if (guarded && environment != null) {
+      tasks.check(project, id, EnvService.SKIP, null, Actor.DEVMAP);
+    }
     String missing = environment == null ? null : environment.before(project, id);
     if (missing != null) { // BR-29: no command could run; the card asks the PMO
       return List.of(new QualityGate.Result("Môi trường", List.of(new QualityGate.Step("environment", "", false, -1, 0, missing))));
@@ -753,7 +758,7 @@ public class TicketGitService {
     }
     current.forEach(this::requireCheckedOut); // before any step runs: gates take minutes, fail now rather than after the first repo
     List<QualityGate.Result> all = new ArrayList<>();
-    List<String> skipped = s.task().flags().skippedSteps();
+    List<String> skipped = guarded ? List.of() : s.task().flags().skippedSteps();
     List<String> outputs = new ArrayList<>();
     StringBuilder md = new StringBuilder("# Test và quality gate – " + id + "\n\n_Chạy lúc " + now() + "_\n"
         + (skipped.isEmpty() ? "" : "\n_PMO bỏ qua (môi trường test không chạy được): " + skipped + "_\n"));
@@ -871,7 +876,7 @@ public class TicketGitService {
     try {
       part = CleanCheck.run(git, w, code, plan.items(), plan.columns().contains("create"), clean, s.task().riskLevel(),
           t -> tasks.masked(t, secrets));
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | StackOverflowError e) { // odd source text must not take the whole gate down (HTTP 500)
       part = CleanCheck.broken(w, e);
     }
     results.add(CleanCheck.step(part, reasons(s), System.currentTimeMillis() - t0));
@@ -1135,6 +1140,7 @@ public class TicketGitService {
     if (s.task().status() != TaskStatus.IMPLEMENT) {
       throw new IllegalArgumentException("Chỉ bỏ qua gate khi ticket đang Dev triển khai");
     }
+    tasks.requireMaySkipGate(project, id);
     DevState dev = tasks.devState(project, s);
     StringBuilder heads = new StringBuilder();
     for (String name : s.task().repos()) {
@@ -1151,6 +1157,9 @@ public class TicketGitService {
     String note = "PMO bỏ qua quality gate (" + heads + "): " + why;
     String tests = repo.readDoc(s.folder(), "tests.md").orElse("# Test và quality gate – " + id + "\n");
     tasks.writeDoc(project, id, "tests.md", tests + "\n## PMO bỏ qua gate – " + now() + "\n\n" + note + "\n", Actor.DEVMAP);
+    // without a file to link, no AC could be tied to anything and SA could only send the ticket back to Dev (AC-67)
+    tasks.evidence(project, id, "gate-waived", note + "\n\nGate không chạy trên code này. AC dẫn tới file này là \"" + Brief.UNCHECKED
+        + "\", không phải \"Đạt\".");
     tasks.history(s, actor, null, "quality gate, PMO duyệt ngoại lệ", note);
     tasks.caseTests(project, id, cases -> cases.stream().filter(c -> c.test().equals(Brief.WAITING))
         .collect(java.util.stream.Collectors.toMap(Brief.Case::id, c -> Brief.UNCHECKED, (a, b) -> a)));
@@ -1165,11 +1174,61 @@ public class TicketGitService {
    * never forced); then the ticket is Done. A retry after a failed push only pushes: the commit is already there.
    */
   public View confirmPush(String project, String id, Actor actor) {
+    return confirmPush(project, id, actor, false);
+  }
+
+  /** zonesSeen: the PMO confirmed the protected zones of a DevMap ticket on their own (SD-16). */
+  public View confirmPush(String project, String id, Actor actor, boolean zonesSeen) {
     pushing.add(project + "/" + id); // before the lock: a close that comes now already waits its turn
     try {
-      return push(project, id, actor);
+      return push(project, id, actor, zonesSeen);
     } finally {
       pushing.remove(project + "/" + id);
+    }
+  }
+
+  /**
+   * Gate 2 of a DevMap ticket: protected zones (SD-16), tests that check less (SD-17), changed prompts (SD-18), and when the whole
+   * check passed on exactly this code (SD-05; null = not yet).
+   */
+  public record SelfReview(List<SelfRules.Protected> protectedFiles, List<TaskService.TestNote> tests, List<String> prompts,
+      String fullCheckAt) {
+  }
+
+  /** null for a project that is not DevMap itself. */
+  public SelfReview selfReview(String project, String id) {
+    if (tasks.selfConfig(project) == null) {
+      return null;
+    }
+    Stored s = tasks.stored(project, id);
+    String[] full = s.task().checks().getOrDefault(Task.FULL_CHECK, "").split(" ", 2);
+    return new SelfReview(tasks.protectedFiles(project, id), tasks.weakenedTests(project, id),
+        SelfRules.prompts(tasks.diffText(project, s)), full.length == 2 && full[0].equals(DocFormat.hash(fingerprint(project, id)))
+            ? full[1] : null);
+  }
+
+  /** SD-05: the whole check passed on the code with this fingerprint. */
+  public void fullCheckPassed(String project, String id, String fingerprint) {
+    tasks.check(project, id, Task.FULL_CHECK, DocFormat.hash(fingerprint) + " " + now(), Actor.DEVMAP);
+  }
+
+  private void requireSelfReady(String project, Stored s, SelfReview self, boolean zonesSeen, Actor actor) {
+    boolean waived = s.task().checks().containsKey(Task.GATE_UNCHECKED); // BRD §9.1: allowed for ordinary parts only
+    if (waived) {
+      tasks.requireMaySkipGate(project, s.task().id());
+    } else if (self.fullCheckAt() == null) {
+      throw new IllegalArgumentException("Chưa push được: bộ kiểm đầy đủ (mvn verify) chưa đạt trên code hiện tại. Xem tiến độ trên thẻ "
+          + "duyệt kết quả");
+    }
+    if (!self.protectedFiles().isEmpty()) {
+      if (!zonesSeen) {
+        throw new IllegalArgumentException("Ticket sửa vùng bảo vệ của devmap: xác nhận riêng phần này trên trang ticket trước khi push");
+      }
+      tasks.history(s, actor, null, "SD-16 vùng bảo vệ", "PMO xác nhận riêng phần chạm vùng bảo vệ: "
+          + String.join(", ", self.protectedFiles().stream().map(SelfRules.Protected::file).toList()));
+    }
+    if (!self.prompts().isEmpty()) {
+      tasks.check(project, s.task().id(), Task.PROMPTS, String.join(", ", self.prompts()), Actor.DEVMAP);
     }
   }
 
@@ -1180,13 +1239,17 @@ public class TicketGitService {
     return pushing.contains(project + "/" + id);
   }
 
-  private synchronized View push(String project, String id, Actor actor) {
+  private synchronized View push(String project, String id, Actor actor, boolean zonesSeen) {
     if (actor != Actor.PMO) {
       throw new PmoOnlyException("Chỉ PMO được xác nhận push");
     }
     Stored s = tasks.stored(project, id);
     if (s.task().status() != TaskStatus.WAIT_CONFIRM) {
       throw new IllegalArgumentException("Chỉ push khi ticket đang chờ PMO xác nhận");
+    }
+    SelfReview self = selfReview(project, id);
+    if (self != null) {
+      requireSelfReady(project, s, self, zonesSeen, actor);
     }
     DevState dev = tasks.devState(project, s);
     java.util.Map<String, String> state = new java.util.LinkedHashMap<>();
